@@ -611,13 +611,17 @@ It refuses any folder it did not make, so it never touches a real base.
   rail and the list so the card takes the whole window; the text column keeps
   a readable width. There, `Ctrl+F` shows what the search finds in a small list
   under it — the index's own results — chosen with ↑ ↓ (or the mouse) and
-  opened with Enter, Esc to put it away, without leaving the wide card. A long LOG or NOTES field is read one page per view
-  inside the card: each page holds what fits on screen and starts at an entry
-  or paragraph (`‹ ›` beside the title, PageUp/PageDown, a sideways swipe or
-  Shift+wheel over it, or the wheel over it once the card is at its end); the
-  LOG opens on the newest. Otherwise the wheel and the touchpad scroll the card,
-  whatever field is under the pointer. **View › Long texts › Continuous**
-  makes them scroll instead.
+  opened with Enter, Esc to put it away, without leaving the wide card.
+- **Corridor and rooms**: a card is a corridor -- its name (which wraps
+  instead of being cut, with the id above it), its short fields, and a door
+  for each long field (NOTES, GLOSS, LOG, TASKS, LINKS, URLS...). A closed
+  door is one line: the field's title and what is inside (`+  NOTES  8 lines
+  · first line…`). A click on it opens the room alone, over the whole card,
+  with the text at the card's height -- the only thing that may scroll; what
+  belongs to the field comes with it (the LOG's `+ log`), and the LOG opens
+  on the newest. The title (`‹  NOTES  record's name`) or Esc goes back to
+  the corridor. Every record opens with its doors closed; a save keeps you
+  in the room.
 - **Search**, the "indexer": results come in alphabetic order, paged, each with its register number, with operators of search:
 
   ```
@@ -1090,7 +1094,19 @@ Ideas that span several sections:
   keyring (as for `sign`). Importing another monad is future work.
 - **Long texts are markdown**: `textfield(..., pages=True)` (every NOTES and the
   draft's text) gets `MarkdownKeys`, and `fit(opening=True)` paints it before
-  the pages are measured. The text stored stays plain.
+  it is measured. The text stored stays plain.
+- **Rooms** (`make_room`, beside `textfield`): every field that `autogrow`
+  grows is a room. Its door is the title packed just before it (a hint in
+  the title's font may sit between); `room_isolate` takes everything else of
+  the card out of view, level by level, and `room_restore` puts it back as it
+  was; `room_fill` gives the text the card's height (`t.room_lines`, read by
+  `autogrow`'s cap). `close_rooms` runs on every `open_record`: a new record
+  closes every door, the same record (a save, a draft getting its id) keeps
+  the open one open. Cards are no longer paged (`long_text` is always
+  continuous) and nothing caps a field's height but `ROOM_MAX_LINES`. The
+  NAME is `NameField`, a Text that answers the Entry calls the cards make;
+  it is made on first use, since Tkinter is imported only when a window
+  opens.
 - **Motion** (`# ==== motion`): the timings are constants there, and `tween`
   follows the clock. Animate a tag's colour, not a Text's options: `configure`
   on a Text costs ~20 times as much per frame.
@@ -1189,10 +1205,9 @@ Force pushes are run by the owner, not by Claude.
   there on every system); do not switch wheel handlers on Enter/Leave --
   a click could leave one off.
   Over a card the vertical wheel scrolls the card, whatever field is under
-  the pointer; a long (paged) field turns its pages with a sideways swipe or
-  Shift+wheel, or with the wheel once the card is at its end (a new gesture,
-  so one that only reaches the end does not spill into page turns). A field
-  that scrolls inside (Continuous, `ui.max_rows`) does the same; `text_wheel`
+  the pointer; an open room's text, the one field that may scroll inside,
+  scrolls with the wheel once the card is at its end (a new gesture, so one
+  that only reaches the end does not spill into it); `text_wheel`
   replaces Tk's own Text wheel so a card's field never scrolls by itself, and
   a `TCombobox` has no wheel at all -- it changed a record's type in passing
   (`python tools/dropdown_check.py <folder>` lists, read-only from the logs,
