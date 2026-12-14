@@ -1,8 +1,7 @@
 @echo off
 rem ------------------------------------------------------------------
-rem Double-click to open Kustos's Tk window (the window of before the
-rem web page; it keeps the monads, the timeline and the logbook until
-rem the page has them).
+rem Double-click to open Kustos's Tk window: the program as it was
+rem before the web page, which _kustos.cmd opens. Both can be open.
 rem ------------------------------------------------------------------
 setlocal
 cd /d "%~dp0"
