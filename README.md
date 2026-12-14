@@ -51,7 +51,14 @@ the path finder with its steps written out.
 ## How to use
 
 1. Download `_kustos.py` and `_kustos.cmd` onto an empty folder.
-2. Open `_kustos.cmd` to start using (or `_kustos_logbook.cmd` to read the base as a logbook, read-only; inside the app, `Ctrl+B` opens the logbook on the current entry and `Enter` in the logbook brings an entry back to the app). The empty folder will be the locus of files.
+2. Open `_kustos.cmd` to start using: it serves the web page on 127.0.0.1:8585
+   and opens it in Firefox (or in your browser, when Firefox is not there); a
+   second double-click reuses the page already served. `_kustos_tk.cmd` opens
+   the Tk window, which still has the monads, the timeline and the logbook
+   (`_kustos_logbook.cmd` reads the base as a logbook, read-only; inside the
+   window, `Ctrl+B` opens the logbook on the current entry and `Enter` in the
+   logbook brings an entry back). Both can be open on the same base. The empty
+   folder will be the locus of files.
    On Windows you can also make a shortcut to `pythonw.exe "<folder>\_kustos.py"` with
    `kustos.ico` as its icon (`python tools/make_icon.py` draws it) and pin it to the
    Start menu or the taskbar.
@@ -62,8 +69,8 @@ the path finder with its steps written out.
 `tools\demo.cmd` (from a copy of this repository: double-click it, or in
 PowerShell type `.\tools\demo.cmd`) opens Kustos on a base of
 invented records, the same as the web demo's, in `%TEMP%\kustos_demo`, apart
-from your own folder: to try a change, to compare the window with the web page
-on the same records (`tools\demo.cmd web`), or to take pictures you can share.
+from your own folder: to try a change, to compare the web page with the window
+on the same records (`tools\demo.cmd tk`), or to take pictures you can share.
 It always runs the repository's program; its records are kept, with anything
 you add to them, until `tools\demo.cmd fresh`. `pt` or `en` sets the language.
 It refuses any folder it did not make, so it never touches a real base.
@@ -372,8 +379,16 @@ It refuses any folder it did not make, so it never touches a real base.
   <empty folder>`.
 - **Web version** (`python _kustos.py web`): the whole base in the browser,
   laid out for a phone as much as for a desk, served by Kustos itself on
-  127.0.0.1 only; it stops two minutes after the page is closed (`--stay`
-  keeps it up). Search with the same operators as the window, the five
+  127.0.0.1 only, on port 8585 unless `--port` says otherwise (a second
+  `web` finds the page already served there and only opens it); it stops two
+  minutes after the page is closed (`--stay` keeps it up). `--browser firefox`
+  opens it in Firefox, `--browser edge` in an Edge window of its own. The
+  page is set in Times New Roman, as the window, and on a wide screen has the
+  window's rail on the left: work, calendar, circles, tags, kind, language,
+  domain, source type, health and things, each with how many of the search's
+  records it holds; a click puts its words in the search (`kind:concept`,
+  `dom:c_…`, `due:2026-12-20`, `is:todo`, `circle:none`…), a second takes
+  them out. Search with the same operators as the window, the five
   collections as tabs, every record readable and editable, new records of
   every kind, and on the card quick entries: a line in a person's LOG, a
   reading, a session; tick a task and it goes to the log. The fields hold the
@@ -635,7 +650,13 @@ It refuses any folder it did not make, so it never touches a real base.
   atype:card                        an account's type (checking, savings, card, wallet…)
   is:reobserved crit:kinship        observed twice or more in 12 months / by that criterion
   is:proposed                       a proposal (an import, the bulk entry) not signed yet
+  kind:concept kind:measure         a verbete's kind, a health record's or a thing's type
+  is:todo is:doing is:waiting       people with a task in that state (is:untagged: no tags)
+  due:2026-12-20 circle:none        a task due that day / people in none of the circles
+  is:attention dom:c_…              things that need attention / a domain by its id
   ```
+
+  A value with `_` also reads as one with spaces: `type:página_web`, `status:in_use`.
 
   The search always runs over the whole base. The rail keeps every category
   visible and its numbers count what the search finds (categories with nothing
@@ -691,7 +712,7 @@ python _kustos.py reobserve <id>           a record's observations: who, when, w
 python _kustos.py observe                  how much is observed again; criteria without a concept
 python _kustos.py logbook                  the base as a logbook (read-only)
 python _kustos.py peritia [--no-open] [--port N]   the web version, opened on its Skills page
-python _kustos.py web [--stay] [--no-open] [--port N]   the whole base, in the browser (phone or desk)
+python _kustos.py web [--stay] [--no-open] [--port N] [--browser firefox|edge]   the whole base, in the browser
 python _kustos.py web --serve [--port N] [--allow-host NAME]   the same, behind a login
 python _kustos.py passwd [--no-code | --status | --logout-all | --remove]
 python _kustos.py service [install | status | stop | start | restart | remove]   Windows: web --serve at every login
@@ -1174,7 +1195,7 @@ The rules, in order:
 4. Commit with an English message ending in
    `Co-Authored-By: Claude <noreply@anthropic.com>`, then push.
 5. Copy to the instance (`tools\update-instance.cmd`, or copy
-   `_kustos.py`, `_kustos.cmd`, `_kustos_logbook.cmd`, `_kustos_peritia.cmd`,
+   `_kustos.py`, `_kustos.cmd`, `_kustos_tk.cmd`, `_kustos_logbook.cmd`, `_kustos_peritia.cmd`,
    `_kustos_serve.cmd`, `_kustos_backup.cmd`, `kustos.ico`,
    `kustos_basemap.json`) **only when
    Kustos is closed** — check that no `python`/`pythonw` process is running, or

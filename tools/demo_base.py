@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PROGRAM = ("_kustos.py", "_kustos.cmd", "_kustos_logbook.cmd", "_kustos_peritia.cmd", "kustos.ico",
+PROGRAM = ("_kustos.py", "_kustos.cmd", "_kustos_tk.cmd", "_kustos_logbook.cmd", "_kustos_peritia.cmd", "kustos.ico",
            "kustos_basemap.json")
 MARK = ".kustos-demo"
 
@@ -45,9 +45,9 @@ def main(argv):
         return 2
     folder = Path(argv[0]).resolve()
     words = {a.lower() for a in argv[1:]}
-    odd = words - {"fresh", "pt", "en", "web"}       # web: for demo.cmd, which opens the page
+    odd = words - {"fresh", "pt", "en", "web", "tk"}   # web, tk: for demo.cmd, which opens them
     if odd:
-        print("Only these words are understood: fresh, pt, en, web. Not: " + " ".join(sorted(odd)))
+        print("Only these words are understood: fresh, pt, en, web, tk. Not: " + " ".join(sorted(odd)))
         print("Nothing was done.")
         return 2
     if folder == REPO or REPO in folder.parents or folder in REPO.parents:
@@ -356,6 +356,7 @@ def build(K, folder):
         "Steering | guiding a course by small corrections: κυβερνήτης (grc)")
     K.save_bulk_concepts(plan, "")
     K.sign_proposals([e["id"] for e in K.load_json()["entries"] if e.get("name") == "Feedforward"])
+    K.cmd_domains(["--links", "--apply"])     # the DOMAINS words above become in_domain links
     # ---- a second observator: Ben Okoro (invented). His person is a name and
     # nothing else; two concepts are signed by him, as if typed in his name,
     # and Ada aligns three of hers with them, one of each kind. Each alignment
