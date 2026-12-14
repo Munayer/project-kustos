@@ -391,7 +391,9 @@ It refuses any folder it did not make, so it never touches a real base.
   them out.
   On a desk (900 px and wider) the page wears the window's look: a menu bar
   (File, Base, View, Help) and the INDEX bar on top, the rail with the
-  collections, the list as one line a row, the card's fields between rules,
+  collections (and the people's dates coming up in the next 45 days, from
+  their birthday:/death: tags), the list as one line a row (its next rows
+  come by themselves as it is scrolled), the card's fields between rules,
   the interface in the theme's monospace and the text in Times New Roman, and
   the status line at the bottom; a phone keeps the page as it was.
   Its menu (`⋯`, or the menu bar) also opens the **timeline** (everything dated, in lanes,

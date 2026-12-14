@@ -12231,6 +12231,39 @@ def web_list(data, q, coll, offset=0, limit=WEB_ROWS):
             "summary": summary(data) if not offset else None}
 
 
+UPCOMING_DAYS = 45            # how far ahead the rail's DATES look
+
+
+def upcoming_dates(people, today=None):
+    """The dates in the people's tags (birthday:1990-12-20, death:-03-02...)
+    that come round in the next UPCOMING_DAYS days: [days from today, MM-DD,
+    label], soonest first; one entry a day, its people named."""
+    today = today or datetime.now().date()
+    found = {}
+    for p in people:
+        for t in p.get("tags", []):
+            key, _, when = t.partition(":")
+            m = re.fullmatch(r"(?:\d{4})?-?(\d{2})-(\d{2})", when)
+            if key not in DATE_KEYWORDS or not m:
+                continue
+            month, day = int(m.group(1)), int(m.group(2))
+            for year in (today.year, today.year + 1):
+                try:
+                    d = datetime(year, month, day).date()
+                except ValueError:          # 02-29 in a common year
+                    continue
+                if d >= today:
+                    break
+            else:
+                continue
+            ahead = (d - today).days
+            if ahead <= UPCOMING_DAYS:
+                md = f"{month:02d}-{day:02d}"
+                found.setdefault((ahead, md), []).append(f"{p.get('name') or p['id']} ({tr(key)})")
+    return [(ahead, md, ("> " if not ahead else "") + md + " · " + "; ".join(names))
+            for (ahead, md), names in sorted(found.items())]
+
+
 def web_rail(data, base, searching):
     """The window's rail for the page: groups of items, each a label, how many
     of what the search finds it holds, the search words that pick it and the
@@ -12270,6 +12303,9 @@ def web_rail(data, base, searching):
             item(("! " if d < today else "> " if d == today else "") + d, n_day.get(d, 0),
                  "due:" + d, "people", late=d < today)
             for d in sorted({t["due"] for p in every for t in dated_tasks(p)})])
+        group(tr("DATES"), [item(label, sum(1 for p in people if any(md in t for t in p.get("tags", []))),
+                                 "tag:" + md, "people", late=days == 0)
+                            for days, md, label in upcoming_dates(every)])
         group(tr("CIRCLES"), [item(tr(c), sum(1 for p in people if c in p.get("circles", [])),
                                    "circle:" + c, "people") for c in CIRCLES]
               + [item(tr("no circle"), sum(1 for p in people if not p.get("circles")),
@@ -14682,7 +14718,9 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   html, body { height: 100%; }
   body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden;
          background: var(--paper); font-size: 14px; }
-  #app { flex: 1; min-height: 0; height: auto; grid-template-columns: minmax(300px, 380px) 1fr; }
+  #app { flex: 1; min-height: 0; height: auto; grid-template-columns: 180px minmax(260px, 320px) 1fr; }
+  #rail { display: block; overflow-y: auto; border-right: 1px solid var(--rule); padding: 6px 0 28px; }
+  .tabs { display: none; }               /* the rail's COLLECTIONS take their place */
   #desk { display: block; flex: none; background: var(--wash); border-bottom: 1px solid var(--rule); }
   .menubar { display: flex; padding: 1px 6px; border-bottom: 1px solid var(--rule); background: var(--paper); }
   .menubar button { border: 0; background: transparent; padding: 3px 9px; font: 13px var(--mono); color: var(--ink); }
@@ -14760,8 +14798,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   .cite, .md pre { border-radius: 0; }
 }
 @media (min-width: 1200px) {
-  #app { grid-template-columns: 200px minmax(300px, 380px) 1fr; }
-  .tabs { display: none; }               /* the rail's COLLECTIONS take their place */
+  #app { grid-template-columns: 210px minmax(300px, 380px) 1fr; }
 }
 </style>
 </head>
@@ -14878,7 +14915,7 @@ function renderRail(groups) {
     `<button data-act="railcoll" data-coll="${esc(it.coll)}" aria-pressed="${it.on}">` +
     `<span class="l">${esc(it.label)}</span><span class="n">${it.n}</span></button>`).join("") : `<h3>${esc(g.h)}</h3>` + g.items.map(it =>
     `<button data-act="rail" data-tok="${esc(it.tok)}" data-coll="${esc(it.coll)}" ` +
-    `aria-pressed="${railOn(it.tok)}" class="${it.dim ? "dim" : ""}${it.late ? " late" : ""}">` +
+    `aria-pressed="${railOn(it.tok)}" class="${it.dim ? "dim" : ""}${it.late ? " late" : ""}" title="${esc(it.label)}">` +
     `<span class="l">${esc(it.label)}</span><span class="n">${it.n}</span></button>`).join("")).join("");
 }
 function railPick(tok, coll) {
@@ -17743,7 +17780,7 @@ document.addEventListener("click", e => {
     if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
     api("api/theme", {theme: b.dataset.k}).then(() => location.reload(), e => toast(e.message, 4000));
   }
-  else if (act === "more") loadList(true);
+  else if (act === "more") moreSoon();
   else if (act === "back") back();
   else if (act === "edit") startEdit();
   else if (act === "cancel") { if (!S.rec.id) { S.dirty = false; back(); } else { S.edit = null; S.dirty = false; renderRecord(); } }
@@ -17877,7 +17914,28 @@ document.addEventListener("keydown", e => {
    the search, the status line. The search and the observator move between
    the phone's header and the desk's bars as the width crosses 900 px. */
 const DESK = matchMedia("(min-width: 900px)");
+/* the list's next rows come by themselves when its end is near (the button
+   stays, for a keyboard); one fetch at a time, and again while the end is
+   still in sight */
+let moreBusy = false, moreSeen = null;
+async function moreSoon() {
+  const b = $("#moreBtn");
+  if (moreBusy || b.hidden) return;
+  moreBusy = true;
+  try { await loadList(true); } finally { moreBusy = false; }
+  requestAnimationFrame(() => {
+    const box = DESK.matches ? $("#listpane").getBoundingClientRect() : {bottom: innerHeight};
+    if (!b.hidden && b.getBoundingClientRect().top < box.bottom + 800) moreSoon();
+  });
+}
+function moreWatch() {
+  if (moreSeen) moreSeen.disconnect();
+  moreSeen = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) moreSoon(); },
+    {root: DESK.matches ? $("#listpane") : null, rootMargin: "0px 0px 800px 0px"});
+  moreSeen.observe($("#moreBtn"));
+}
 function deskPlace() {
+  moreWatch();
   const q = $("#q"), o = $("#observator");
   if (DESK.matches) { $("#qslot").appendChild(q); if (o) $("#obsslot").appendChild(o); }
   else { $(".top .bar").after(q); if (o) $(".top .brand").after(o); }
@@ -34010,6 +34068,12 @@ def main():
 # must match on both sides.
 
 PT = {
+    "DATES": "DATAS",
+    "birthday": "aniversário",
+    "deathday": "morte",
+    "death": "morte",
+    "funeral": "funeral",
+    "born": "nascimento",
     "INDEX": "ÍNDICE",
     "+ new": "+ novo",
     "Keys of the page": "Teclas da página",
