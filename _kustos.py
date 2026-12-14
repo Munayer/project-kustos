@@ -11592,6 +11592,10 @@ WEB_KIND_LABEL = {"person": "person", "org": "organization", "concept": "concept
 # the strings the page's script shows, translated when the page is built
 WEB_STRINGS = (
     "People", "Verba", "Sources", "Corpus", "Drafts", "Res", "All", "Theme",
+    "File", "Base", "View", "Help", "INDEX", "{n} records", "+ new", "dust off", "COLLECTIONS",
+    "Shortcuts", "Keys of the page", "search", "new record", "edit the card", "read the long texts",
+    "close, or back", "turn the pages, choose a line, open it", "the logbook's chapters",
+    "the timeline: today, when registered, everything",
     "observed by {name}", "unsigned", "no observator", "observator: {name} · {id}",
     "Search", "New", "Edit", "Save", "Cancel", "Delete", "Back", "More",
     "Saved.", "Deleted. The previous version is in the log.", "Nothing found.",
@@ -12223,7 +12227,8 @@ def web_list(data, q, coll, offset=0, limit=WEB_ROWS):
                     "n": r.get("reg_n") or 0, "warn": warn})
     return {"counts": {c: len(base[c]) for c in COLLS}, "total": len(rows),
             "offset": offset, "rows": out, "order": "index" if filtered else "register",
-            "rail": web_rail(data, base, bool((q or "").strip())) if not offset else None}
+            "rail": web_rail(data, base, bool((q or "").strip())) if not offset else None,
+            "summary": summary(data) if not offset else None}
 
 
 def web_rail(data, base, searching):
@@ -12694,10 +12699,10 @@ def web_theme(data):
     wanted = (data.get("ui") or {}).get("font_mono") or ""
     if re.fullmatch(r"[A-Za-z0-9 ._-]{1,60}", wanted):      # the window's typeface, quoted safely
         mono = f'"{wanted}", ' + mono
-    # Times New Roman for the text and the interface, as the window
+    # as the window: the interface in the monospace, the text in Times New Roman
     serif = mono if pal["mono_only"] else \
         '"Times New Roman", "Liberation Serif", "DejaVu Serif", Georgia, serif'
-    sans = serif
+    sans = mono
     css = (f"--paper: {pal['card']}; --wash: {pal['shell']}; --rule: {pal['rule']};\n"
            f"  --ink: {pal['ink']}; --soft: {pal['soft']}; --faint: {pal['faint']};\n"
            f"  --accent: {pal['stamp']}; --warn: {pal['oxide']};\n"
@@ -14446,6 +14451,7 @@ button { cursor: pointer; }
 /* the timeline */
 .tl canvas { cursor: grab; }
 /* the settings: link types */
+#desk, #status { display: none; }
 .rels td, .rels th { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--rule); }
 .rels { border-collapse: collapse; width: 100%; font-size: 15px; margin-top: 10px; }
 .rels .m { font: 13px var(--mono); color: var(--soft); white-space: nowrap; }
@@ -14670,9 +14676,102 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 #lq { width: 100%; padding: 10px 12px; font-size: 16px; border: 1px solid var(--rule); border-radius: var(--radius);
   background: var(--paper); margin-top: 12px; -webkit-appearance: none; appearance: none; }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+/* ---- the desk: the window's look (≥ 900 px); the phone keeps the page as above */
+@media (min-width: 900px) {
+  :root { --radius: 0; }
+  html, body { height: 100%; }
+  body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden;
+         background: var(--paper); font-size: 14px; }
+  #app { flex: 1; min-height: 0; height: auto; grid-template-columns: minmax(300px, 380px) 1fr; }
+  #desk { display: block; flex: none; background: var(--wash); border-bottom: 1px solid var(--rule); }
+  .menubar { display: flex; padding: 1px 6px; border-bottom: 1px solid var(--rule); background: var(--paper); }
+  .menubar button { border: 0; background: transparent; padding: 3px 9px; font: 13px var(--mono); color: var(--ink); }
+  .menubar button[aria-expanded="true"], .menubar button:hover { background: var(--selbg); color: var(--selfg); }
+  .ixbar { display: flex; align-items: center; gap: 8px; padding: 5px 8px; }
+  .ix { font: 13px var(--mono); color: var(--soft); padding: 0 10px 0 4px; }
+  .qslot { flex: 1; display: flex; }
+  .qslot #q { height: 28px; padding: 2px 8px; font: 14px var(--mono); border-radius: 0; background: var(--paper); }
+  .cnt { font: 13px var(--mono); color: var(--accent); padding: 0 10px; white-space: nowrap; }
+  .bx { border: 1px solid var(--rule); background: var(--wash); color: var(--ink); font: 13px var(--mono);
+        padding: 3px 14px; min-width: 96px; text-transform: lowercase; }
+  .bx:hover { border-color: var(--soft); }
+  #status { display: flex; flex: none; gap: 12px; align-items: center; padding: 3px 10px; font: 12px var(--mono);
+            color: var(--soft); border-top: 1px solid var(--rule); background: var(--wash); white-space: nowrap; overflow: hidden; }
+  #status .sum { overflow: hidden; text-overflow: ellipsis; }
+  .menudrop { position: fixed; z-index: 40; min-width: 230px; background: var(--paper); border: 1px solid var(--soft);
+              padding: 3px 0; box-shadow: 3px 3px 0 rgba(0, 0, 0, .18); }
+  .menudrop button, .menudrop a { display: block; width: 100%; text-align: left; border: 0; background: transparent;
+              padding: 4px 16px; font: 13px var(--mono); color: var(--ink); text-decoration: none; }
+  .menudrop button:hover, .menudrop a:hover, .menudrop [aria-pressed="true"] { background: var(--selbg); color: var(--selfg); }
+  .menudrop hr { border: 0; border-top: 1px solid var(--rule); margin: 3px 0; }
+  .menudrop .h { padding: 4px 16px 2px; font: 11px var(--mono); color: var(--faint); text-transform: uppercase; }
+  /* the list's pane: the collections as tabs until the rail shows them */
+  #listpane { background: var(--paper); }
+  .top { position: static; padding: 0; border: 0; background: transparent; }
+  .top .bar { display: none; }
+  .tabs { padding: 6px 8px; margin: 0; gap: 4px; border-bottom: 1px solid var(--rule); }
+  .tab { border-radius: 0; padding: 1px 8px; font: 13px var(--mono); }
+  .listinfo { position: sticky; top: 0; z-index: 2; background: var(--wash); padding: 4px 10px;
+              font: 12px var(--mono); color: var(--soft); text-transform: uppercase; border-bottom: 1px solid var(--rule); }
+  /* the list: the window's table, one line a row */
+  .row { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto; grid-template-areas: "t s n";
+         padding: 2px 10px; border: 0; background: transparent; font: 14px/1.5 var(--mono); column-gap: 10px; }
+  .row .dot { display: none; }
+  .row .t { grid-area: t; font-weight: 400; }
+  .row .s { grid-area: s; grid-column: auto; font-size: 13px; }
+  .row .n { grid-area: n; font-size: 13px; }
+  .row:hover { background: var(--wash); }
+  .row[aria-current="true"], .row[aria-current="true"]:hover { background: var(--selbg); color: var(--selfg); }
+  .more { padding: 8px; }
+  /* the rail, as the window's */
+  .rail { background: var(--wash); }
+  .rail h3 { font: 12px/1.3 var(--mono); letter-spacing: .02em; margin: 14px 12px 3px; }
+  .rail button { padding: 1px 12px 1px 26px; font: 14px/1.45 var(--mono); color: var(--ink); }
+  .rail button.dim { opacity: .45; }
+  .rail .n { font-size: 13px; color: var(--ink); }
+  /* the card: its fields between rules, the title over a line */
+  #recpane { background: var(--paper); }
+  .rechead { background: var(--paper); padding: 4px 10px; gap: 6px; }
+  .btn { min-height: 26px; padding: 2px 14px; font: 13px var(--mono); text-transform: lowercase;
+         border: 1px solid var(--rule); background: var(--wash); }
+  .btn.quiet { border-color: var(--rule); background: var(--wash); color: var(--ink); }
+  .btn.primary, .btn.quiet.primary { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+  .icon { border-radius: 0; height: 30px; min-width: 30px; }
+  .card { max-width: none; margin: 0; padding: 12px 24px 80px; }
+  .kicker { font-size: 12px; color: var(--soft); letter-spacing: .02em; }
+  h1.title { font-weight: 400; font-size: 26px; margin: 18px 0 12px; padding-bottom: 6px; border-bottom: 2px solid var(--accent); }
+  .sec, .field { margin-top: 0; padding: 9px 0 10px; border-top: 1px solid var(--rule); }
+  .lbl { font: 12px/1.3 var(--mono); letter-spacing: .02em; color: var(--soft); margin: 0 0 4px; }
+  .facts { gap: 8px 20px; margin-top: 8px; }
+  .md { font-size: 16px; }
+  .chips { gap: 4px 10px; }
+  .chip { border: 0; padding: 0; border-radius: 0; font: 14px var(--mono); color: var(--ink); }
+  .go { padding: 1px 0; font: 14px var(--mono); }
+  .go:has(.rel:not(:empty)) { display: grid; grid-template-columns: 14em minmax(0, 1fr); column-gap: 10px; }
+  .sec .val { font: 16px/1.5 var(--serif); }   /* GLOSS and the like, as the window's */
+  .go .rel { margin: 0; font-size: 13px; }
+  .go .why { grid-column: 2; font-size: 12px; }
+  .links li, .log li, .contacts li { border-bottom: 0; }
+  .log li { padding: 1px 0; }
+  .f, #lq, .relform input, .relform select { border-radius: 0; font-size: 14px; }
+  textarea.code, .f { font-family: var(--mono); }
+  .box { border-radius: 0; width: 20px; height: 20px; }
+  .sheet .panel { border-radius: 0; }
+  .cite, .md pre { border-radius: 0; }
+}
+@media (min-width: 1200px) {
+  #app { grid-template-columns: 200px minmax(300px, 380px) 1fr; }
+  .tabs { display: none; }               /* the rail's COLLECTIONS take their place */
+}
 </style>
 </head>
 <body>
+<header id="desk">
+  <nav class="menubar" id="menubar"></nav>
+  <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
+    <span class="cnt" id="topcount"></span>
+    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
+</header>
 <div id="app">
   <nav id="rail" class="rail" aria-label="filters"></nav>
   <section id="listpane">
@@ -14693,6 +14792,8 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   </section>
   <section id="recpane"><div id="rec"></div></section>
 </div>
+<footer id="status"><span class="sum" id="sum"></span><span class="grow"></span><span class="obs" id="obsslot"></span></footer>
+<div class="menudrop" id="menudrop" hidden></div>
 <div class="sheet" id="sheet" data-act="close" hidden><div class="panel" id="sheetPanel"></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="reader" hidden></div>
@@ -14757,6 +14858,8 @@ async function loadList(more, keep) {
   renderTabs();
   renderRows();
   if (j.rail) renderRail(j.rail);
+  if (j.summary != null) $("#sum").textContent = j.summary;
+  $("#topcount").textContent = T("{n} records", {n: S.total});
   if (TL.on && TL.key !== S.q + "|" + S.coll + "|" + TL.reg) tlFetch(false);
 }
 /* the rail: the window's filters; a click puts its words in the search, or takes them out */
@@ -14767,7 +14870,13 @@ function railOn(tok) {
   return tok.split(" ").every(w => low.includes(w.toLowerCase()));
 }
 function renderRail(groups) {
-  $("#rail").innerHTML = groups.map(g => `<h3>${esc(g.h)}</h3>` + g.items.map(it =>
+  const all = Object.values(S.counts).reduce((a, b) => a + b, 0);    // COLLECTIONS, as the window's rail
+  groups = [{h: T("COLLECTIONS"), coll: true, items: BOOT.colls.map(([c, l]) =>
+    ({label: l, n: S.counts[c] || 0, tok: "", coll: c, on: S.coll === c, dim: false, late: false}))}].concat(groups);
+  if (!all) groups = groups.slice(1);
+  $("#rail").innerHTML = groups.map(g => g.coll ? `<h3>${esc(g.h)}</h3>` + g.items.map(it =>
+    `<button data-act="railcoll" data-coll="${esc(it.coll)}" aria-pressed="${it.on}">` +
+    `<span class="l">${esc(it.label)}</span><span class="n">${it.n}</span></button>`).join("") : `<h3>${esc(g.h)}</h3>` + g.items.map(it =>
     `<button data-act="rail" data-tok="${esc(it.tok)}" data-coll="${esc(it.coll)}" ` +
     `aria-pressed="${railOn(it.tok)}" class="${it.dim ? "dim" : ""}${it.late ? " late" : ""}">` +
     `<span class="l">${esc(it.label)}</span><span class="n">${it.n}</span></button>`).join("")).join("");
@@ -17604,6 +17713,9 @@ document.addEventListener("click", e => {
   }
   else if (act === "tab") { S.coll = b.dataset.coll; loadList(false); }
   else if (act === "rail") railPick(b.dataset.tok, b.dataset.coll);
+  else if (act === "railcoll") { S.coll = S.coll === b.dataset.coll ? "" : b.dataset.coll; loadList(false); }
+  else if (act === "mb") menuDrop(b);
+  else if (act === "keys") keysSheet();
   else if (act === "read") readOpen();
   else if (act === "read-x") readClose();
   else if (act === "dust") dustOff();
@@ -17759,6 +17871,59 @@ document.addEventListener("keydown", e => {
   else if (e.key === "n") newSheet();
 });
 
+/* ---------------------------------------------------------------- the desk
+   On a desk the page wears the window's clothes: the menu bar (the menu ⋯'s
+   actions, grouped as the window's File, Base, View, Help), the INDEX bar with
+   the search, the status line. The search and the observator move between
+   the phone's header and the desk's bars as the width crosses 900 px. */
+const DESK = matchMedia("(min-width: 900px)");
+function deskPlace() {
+  const q = $("#q"), o = $("#observator");
+  if (DESK.matches) { $("#qslot").appendChild(q); if (o) $("#obsslot").appendChild(o); }
+  else { $(".top .bar").after(q); if (o) $(".top .brand").after(o); }
+}
+const MENUS = () => [
+  [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
+               ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
+  [T("Base"), [["dust", T("Dust off")], ["rels", T("Link types")], ["-"],
+               ["@health", T("Health report")], ["@corpus", T("Body map")], ["@skills", T("Skills")]]],
+  [T("View"), [["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
+               ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
+               ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
+  [T("Help"), [["keys", T("Shortcuts")]]],
+];
+function menuBar() {
+  $("#menubar").innerHTML = MENUS().map(([h], i) =>
+    `<button data-act="mb" data-i="${i}" aria-expanded="false">${esc(h)}</button>`).join("");
+}
+function menuDrop(b) {
+  const d = $("#menudrop"), open = b.getAttribute("aria-expanded") === "true";
+  menuShut();
+  if (open) return;
+  const [, items] = MENUS()[+b.dataset.i];
+  d.innerHTML = items.map(([act, label, x]) => act === "-" ? "<hr>" :
+    act[0] === "@" ? `<a href="${act.slice(1)}"${act === "@skills" ? "" : ' target="_blank" rel="noopener"'}>${esc(label)}</a>` :
+    `<button data-act="${act}"${x ? ` data-k="${esc(x.k)}" aria-pressed="${x.on}"` : ""}>${esc(label)}</button>`).join("");
+  const r = b.getBoundingClientRect();
+  d.style.left = r.left + "px"; d.style.top = r.bottom + "px";
+  d.hidden = false;
+  b.setAttribute("aria-expanded", "true");
+}
+function menuShut() {
+  $("#menudrop").hidden = true;
+  $$('[data-act="mb"]').forEach(x => x.setAttribute("aria-expanded", "false"));
+}
+document.addEventListener("click", e => { if (!e.target.closest('[data-act="mb"]')) menuShut(); }, true);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menudrop").hidden) { menuShut(); e.stopImmediatePropagation(); } }, true);
+function keysSheet() {
+  const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
+             ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
+             ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
+             ["t r Home", T("the timeline: today, when registered, everything")]];
+  openSheet(`<div class="lbl">${esc(T("Keys of the page"))}</div><table class="rels">` +
+    k.map(([a, b]) => `<tr><td class="m">${esc(a)}</td><td>${esc(b)}</td></tr>`).join("") + `</table>`);
+}
+
 /* ---------------------------------------------------------------- start */
 $("#q").placeholder = T("Search");
 $("#q").setAttribute("aria-label", T("Search"));
@@ -17772,6 +17937,12 @@ $("#menuBtn").setAttribute("aria-label", T("More"));
   else { el.className = "observator none"; el.innerHTML = o.svg_unsigned + `<span>${esc(T("no observator"))}</span>`; }
 })();
 renderTabs();
+$("#ixlabel").textContent = T("INDEX");
+$("#dustBtn").textContent = T("dust off");
+$("#newBox").textContent = T("+ new");
+menuBar();
+deskPlace();
+DESK.addEventListener("change", deskPlace);
 loadList(false);
 route();
 setInterval(() => { api("api/ping").catch(() => {}); }, 20000);
@@ -33839,6 +34010,17 @@ def main():
 # must match on both sides.
 
 PT = {
+    "INDEX": "ÍNDICE",
+    "+ new": "+ novo",
+    "Keys of the page": "Teclas da página",
+    "search": "buscar",
+    "new record": "novo registro",
+    "edit the card": "editar o cartão",
+    "read the long texts": "ler os textos longos",
+    "close, or back": "fechar, ou voltar",
+    "turn the pages, choose a line, open it": "virar as páginas, escolher a linha, abri-la",
+    "the logbook's chapters": "os capítulos do livro",
+    "the timeline: today, when registered, everything": "a cronologia: hoje, quando registrado, tudo",
     'Dust off': 'Tirar o pó',
     'Everything': 'Tudo',
     'Link types': 'Tipos de ligação',

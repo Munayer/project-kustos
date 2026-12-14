@@ -389,7 +389,12 @@ It refuses any folder it did not make, so it never touches a real base.
   records it holds; a click puts its words in the search (`kind:concept`,
   `dom:c_…`, `due:2026-12-20`, `is:todo`, `circle:none`…), a second takes
   them out.
-  Its menu (`⋯`) also opens the **timeline** (everything dated, in lanes,
+  On a desk (900 px and wider) the page wears the window's look: a menu bar
+  (File, Base, View, Help) and the INDEX bar on top, the rail with the
+  collections, the list as one line a row, the card's fields between rules,
+  the interface in the theme's monospace and the text in Times New Roman, and
+  the status line at the bottom; a phone keeps the page as it was.
+  Its menu (`⋯`, or the menu bar) also opens the **timeline** (everything dated, in lanes,
   following the search: the wheel zooms, dragging moves, a click opens;
   Home, `t` today, `r` when registered), the **logbook** (the register page
   by page, every number in it, or a collection in the index's order, with
