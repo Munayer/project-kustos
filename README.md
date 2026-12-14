@@ -396,6 +396,14 @@ It refuses any folder it did not make, so it never touches a real base.
   come by themselves as it is scrolled), the card's fields between rules,
   the interface in the theme's monospace and the text in Times New Roman, and
   the status line at the bottom; a phone keeps the page as it was.
+  The INDEX bar's *list | graph* turns the card's pane into the **graph of
+  the cut**: what the rail and the search leave, with the links among it (at
+  most 300, the most linked); without a search, the base cut by its eight
+  larger domains, an island each around the domain. Records that stay keep
+  their places as the cut changes; a record with no link inside the cut rests
+  on the strip below; *one step out* brings the neighbours outside, dashed. A
+  row of the list lights its disc and a disc its row; a click chooses, a
+  double click opens, a click on a domain cuts by it.
   Its menu (`⋯`, or the menu bar) also opens the **timeline** (everything dated, in lanes,
   following the search: the wheel zooms, dragging moves, a click opens;
   Home, `t` today, `r` when registered), the **logbook** (the register page

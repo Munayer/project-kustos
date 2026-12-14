@@ -11596,6 +11596,9 @@ WEB_STRINGS = (
     "Shortcuts", "Keys of the page", "search", "new record", "edit the card", "read the long texts",
     "close, or back", "turn the pages, choose a line, open it", "the logbook's chapters",
     "the timeline: today, when registered, everything",
+    "list", "graph", "Graph of the cut", "The larger domains", "Cut",
+    "{n} records · {m} links among them", "{n} loose", "one step out",
+    "{n} more not drawn: narrow the cut", "click: choose · double-click: open · a domain: cut by it",
     "observed by {name}", "unsigned", "no observator", "observator: {name} · {id}",
     "Search", "New", "Edit", "Save", "Cancel", "Delete", "Back", "More",
     "Saved.", "Deleted. The previous version is in the log.", "Nothing found.",
@@ -12965,6 +12968,73 @@ def web_dust(data, q, coll, skip=""):
     return {"id": rec["id"], "message": said}
 
 
+RECORTE_MAX = 300           # records a cut draws at most: the most linked stay
+RECORTE_DOMAINS = 8         # the larger domains a cut is grouped by (the islands)
+RECORTE_PER_DOMAIN = 36     # without a search: of each larger domain, the most linked
+RECORTE_STEP = 60           # records one link outside the cut, at most
+
+
+def web_recorte(data, q, coll, step=False):
+    """The graph of the cut, for the page: what the search and the tab leave
+    (the list's other face), with the links among it. Without a search, the
+    base cut by its RECORTE_DOMAINS larger domains, each an island of its
+    most linked records around the domain itself (a `hub`). A record of the
+    cut with no link inside it is loose (degree 0). With `step`, the records
+    one link outside the cut come too, marked `out`. Past RECORTE_MAX the
+    most linked stay and the rest are counted. Nodes are [id, kind, name,
+    links inside the cut, island (-1 none), out, hub]; links [i, j]."""
+    web_prepare(data)
+    idx = by_id(data)
+    adj = graph_adjacency(data)
+    dix = domain_index(data)
+    big = sorted((d for d, m in dix["members"].items() if d in dix["names"] and d in idx and m),
+                 key=lambda d: (-len(dix["members"][d]), d))
+    linked = lambda i: -len(adj.get(i, ()))                           # noqa: E731
+    filtered = bool((q or "").strip()) or coll in COLLS
+    if filtered:
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        ids = [r["id"] for c in COLLS if scope in (None, c) for r in base[c] if r["id"] in idx]
+        total = len(ids)
+        ids = sorted(ids, key=linked)[:RECORTE_MAX]
+        tops = [d for d in big if d in ids or any(d in dix["of"].get(i, ()) for i in ids)][:RECORTE_DOMAINS]
+    else:
+        tops, ids, seen = big[:RECORTE_DOMAINS], [], set()
+        for d in tops:
+            for m in sorted((m for m in dix["members"][d] if m in idx), key=linked)[:RECORTE_PER_DOMAIN]:
+                if m not in seen:
+                    seen.add(m)
+                    ids.append(m)
+        total = sum(len(dix["members"][d]) for d in tops)
+    hubs = [d for d in tops if d not in ids]
+    inside = set(ids) | set(hubs)
+    isle = {d: k for k, d in enumerate(tops)}
+
+    def island(n):
+        if n in isle:
+            return isle[n]
+        return min((isle[d] for d in dix["of"].get(n, ()) if d in isle), default=-1)
+
+    near = {}
+    if step:
+        for n in inside:
+            for o in adj.get(n, ()):
+                if o not in inside and o in idx:
+                    near[o] = near.get(o, 0) + 1
+    outside = [o for o, _c in sorted(near.items(), key=lambda x: (-x[1], x[0]))[:RECORTE_STEP]]
+    shown = hubs + ids + outside
+    at = {n: k for k, n in enumerate(shown)}
+    links = [[at[a], at[b]] for a in shown for b in adj.get(a, ()) if b in at and at[a] < at[b]]
+    deg = {n: sum(1 for b in adj.get(n, ()) if b in inside and b != n) for n in shown}
+    nodes = [[n, graph_kind(idx[n]), one_liner(label_any(idx[n], data), 48), deg[n], island(n),
+              1 if n not in inside else 0, 1 if n in isle else 0] for n in shown]
+    return {"mode": "cut" if filtered else "domains", "nodes": nodes, "links": links,
+            "islands": [[d, idx[d].get("name") or d, len(dix["members"][d])] for d in tops],
+            "total": total, "shown": len(ids), "links_inside": sum(
+                1 for a, b in links if not nodes[a][5] and not nodes[b][5]),
+            "loose": sum(1 for n in ids if not deg[n])}
+
+
 def web_api(method, path, query, body):
     """One call from the page: (status, answer). Writes reread the disk first,
     like every save; a stale stamp gets 409 with the record as it is now."""
@@ -13022,6 +13092,8 @@ def web_api(method, path, query, body):
             except ValueError:
                 col = 0
             return 200, web_suggest(arg("id"), arg("line"), col)
+        if method == "GET" and path == "/api/recorte":
+            return 200, web_recorte(load_json(), arg("q"), arg("coll"), arg("step") == "1")
         if method == "GET" and path == "/api/timeline":
             return 200, web_timeline(load_json(), arg("q"), arg("coll"), arg("reg") == "1")
         if method == "GET" and path == "/api/book":
@@ -14733,6 +14805,16 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   .bx { border: 1px solid var(--rule); background: var(--wash); color: var(--ink); font: 13px var(--mono);
         padding: 3px 14px; min-width: 96px; text-transform: lowercase; }
   .bx:hover { border-color: var(--soft); }
+  .seg2 { display: flex; margin-right: 8px; }
+  .seg2 .bx { min-width: 64px; }
+  .seg2 .bx + .bx { border-left: 0; }
+  .bx[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .row.hot { box-shadow: inset 3px 0 0 var(--accent); }
+  #recpane { display: flex; flex-direction: column; }  /* a graph fills the pane under the desk's bars */
+  #rec { flex: 1 0 auto; display: flex; flex-direction: column; }
+  #rec > * { flex: none; }
+  #rec > .graph, #rec > .book { flex: 1 0 auto; height: auto; min-height: 0; }
+  #rec > .graph { flex: 1 1 0; }
   #status { display: flex; flex: none; gap: 12px; align-items: center; padding: 3px 10px; font: 12px var(--mono);
             color: var(--soft); border-top: 1px solid var(--rule); background: var(--wash); white-space: nowrap; overflow: hidden; }
   #status .sum { overflow: hidden; text-overflow: ellipsis; }
@@ -14807,6 +14889,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   <nav class="menubar" id="menubar"></nav>
   <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
     <span class="cnt" id="topcount"></span>
+    <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button></span>
     <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
 </header>
 <div id="app">
@@ -14898,6 +14981,7 @@ async function loadList(more, keep) {
   if (j.summary != null) $("#sum").textContent = j.summary;
   $("#topcount").textContent = T("{n} records", {n: S.total});
   if (TL.on && TL.key !== S.q + "|" + S.coll + "|" + TL.reg) tlFetch(false);
+  if (RC.on && RC.key !== S.q + "|" + S.coll + "|" + RC.step) rcFetch();
 }
 /* the rail: the window's filters; a click puts its words in the search, or takes them out */
 const qWords = q => q.trim().split(/\s+/).filter(Boolean);
@@ -14975,6 +15059,8 @@ function route() {
   if (!h.startsWith("mo/")) stopMonads();
   if (h.startsWith("g/")) { stopMap(); return showGraph(h.slice(2)); }
   stopGraph();
+  if (h !== "rc") stopRecorte();
+  if (h === "rc") { stopMap(); return showRecorte(); }
   if (h === "tl") { stopMap(); return showTimeline(); }
   if (h.startsWith("mo/")) { stopMap(); return showMonads(h.slice(3)); }
   if (h === "book" || h.startsWith("book/")) { stopMap(); return showBook(h.slice(5)); }
@@ -15076,7 +15162,7 @@ function readClose() { $("#reader").hidden = true; $("#reader").innerHTML = ""; 
    index's order; the record of the chosen line on the facing page. ← → turn
    the pages, ↑ ↓ choose a line, Enter opens it on the card, 1-7 the chapters. */
 const B = {chapter: "register", page: 0, pages: 1, rows: [], sel: 0, at: "", chapters: []};
-function bookPer() { return Math.max(8, Math.floor((innerHeight - 190) / 31)); }
+function bookPer() { return Math.max(8, Math.floor((($("#recpane").clientHeight || innerHeight) - 170) / 31)); }
 function showBook(arg) {
   document.body.classList.add("open");
   S.rec = null; S.edit = null;
@@ -15312,6 +15398,230 @@ function tlKey(e) {
   if (e.key === "t") { TL.v0 = TL.today - span / 2; TL.v1 = TL.today + span / 2; tlDraw(); return true; }
   if (e.key === "r") { TL.reg = !TL.reg; showTimeline(); return true; }
   return false;
+}
+
+/* ---------------------------------------------------------------- the graph of the cut
+   The list's other face: what the rail and the search leave, with the links
+   among it; without a search, the base cut by its larger domains, an island
+   each around the domain. The records that stay keep their places when the
+   cut changes, those that leave fade, those that come grow where they belong.
+   A record with no link inside the cut rests on the strip below (loose); one
+   step out (the toggle) brings the neighbours outside, dashed. The pointer on
+   a row of the list lights its disc, and a disc its row; a click chooses, a
+   double click opens, a click on a domain cuts by it. The wheel zooms,
+   dragging moves. Drawn on a canvas by a short spring run that rests. */
+const RC = {on: false, step: false, key: "", seq: 0, nodes: [], links: [], islands: [], mode: "",
+            P: new Map(), hot: null, view: {x: 0, y: 0, k: 1}, drag: null, heat: 0, job: 0, cv: null, C: null};
+function showRecorte() {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null;
+  document.title = T("Graph of the cut") + " · Kustos";
+  $("#rec").innerHTML = `<div class="graph"><div class="gbar"><div class="grow-row">` +
+    `<button class="btn quiet back" data-act="back">&#8249; ${esc(T("Back"))}</button>` +
+    `<span class="grow" id="rchead"></span>` +
+    `<button class="btn quiet" data-act="rc-step" aria-pressed="${RC.step}">${esc(T("one step out"))}</button></div></div>` +
+    `<div class="gcanvas" id="rcbox"><canvas id="rccv"></canvas><div class="ghint">${esc(T("click: choose · double-click: open · a domain: cut by it"))}</div>` +
+    `<div class="gnote" id="rcnote"></div></div><div class="gstatus"><span class="who" id="rcwho"></span><span id="rcinfo"></span></div></div>`;
+  RC.on = true; RC.C = gColors(); RC.cv = $("#rccv");
+  $("#rcList").setAttribute("aria-pressed", "false"); $("#rcGraph").setAttribute("aria-pressed", "true");
+  const cv = RC.cv;
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    RC.fit = false;
+    const r = cv.getBoundingClientRect(), f = gWheelZoom(e), v = RC.view, k = Math.min(4, Math.max(0.25, v.k * f));
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    v.x = mx - (mx - v.x) * k / v.k; v.y = my - (my - v.y) * k / v.k; v.k = k;
+    rcDraw();
+  }, {passive: false});
+  cv.addEventListener("pointerdown", e => { cv.setPointerCapture(e.pointerId); RC.drag = {x: e.clientX, y: e.clientY, vx: RC.view.x, vy: RC.view.y, moved: false}; });
+  cv.addEventListener("pointermove", e => {
+    const d = RC.drag;
+    if (d) {
+      if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) { d.moved = true; RC.fit = false; }
+      RC.view.x = d.vx + e.clientX - d.x; RC.view.y = d.vy + e.clientY - d.y; rcDraw();
+    } else rcHot(rcAt(e));
+  });
+  cv.addEventListener("pointerup", e => {
+    const d = RC.drag; RC.drag = null;
+    if (d && d.moved) return;
+    const n = rcAt(e);
+    if (!n) return;
+    if (n.hub) { railPick("dom:" + n.id.toLowerCase(), ""); return; }
+    S.sel = n.id; markSel();
+    const row = $(`.row[data-id="${CSS.escape(n.id)}"]`);
+    if (row) row.scrollIntoView({block: "nearest"});
+  });
+  cv.addEventListener("dblclick", e => { const n = rcAt(e); if (n) { S.fromList = true; go("r/" + n.id); } });
+  new ResizeObserver(() => { rcCentres(); rcDraw(); }).observe($("#rcbox"));
+  rcFetch();
+}
+function stopRecorte() {
+  if (!RC.on) return;
+  RC.on = false;
+  $("#rcList").setAttribute("aria-pressed", "true"); $("#rcGraph").setAttribute("aria-pressed", "false");
+  rcHot(null);
+}
+// the list's rows light their discs
+document.addEventListener("pointerover", e => {
+  if (!RC.on) return;
+  const row = e.target.closest && e.target.closest("#rows .row");
+  if (row) rcHot(RC.nodes.find(n => n.id === row.dataset.id) || null);
+});
+async function rcFetch() {
+  const seq = ++RC.seq;
+  let j;
+  try { j = await api("api/recorte?" + new URLSearchParams({q: S.q, coll: S.coll, step: RC.step ? "1" : "0"})); }
+  catch (e) { toast(e.message, 4000); return; }
+  if (seq !== RC.seq || !RC.on) return;
+  RC.key = S.q + "|" + S.coll + "|" + RC.step;
+  RC.mode = j.mode; RC.islands = j.islands;
+  const W = RC.cv.clientWidth || 800, H = RC.cv.clientHeight || 600, keep = new Set();
+  RC.nodes = j.nodes.map(([id, kind, name, deg, isle, out, hub]) => {
+    keep.add(id);
+    let p = RC.P.get(id);
+    if (!p) { p = {x: W / 2 + (Math.random() - .5) * 60, y: H / 2 + (Math.random() - .5) * 60, vx: 0, vy: 0, a: 0}; RC.P.set(id, p); p.fresh = true; }
+    return {id, kind, name, deg, isle, out: !!out, hub: !!hub, p, loose: !deg && !hub && !out && j.mode === "cut"};
+  });
+  for (const [id, p] of RC.P) if (!keep.has(id)) { p.gone = true; } else p.gone = false;
+  RC.links = j.links.map(([a, b]) => [RC.nodes[a], RC.nodes[b]]);
+  if (RC.hot) RC.hot = RC.nodes.find(n => n.id === RC.hot.id) || null;
+  RC.fit = true;                                   // the view follows the cut until the hand moves it
+  rcCentres();
+  for (const n of RC.nodes) if (n.p.fresh) {          // a newcomer grows where it belongs
+    const c = rcCentre(n); n.p.x = c.x + (Math.random() - .5) * 50; n.p.y = c.y + (Math.random() - .5) * 50; n.p.fresh = false;
+  }
+  const head = j.mode === "domains" ? T("The larger domains") : T("Cut") + (S.q ? " · " + S.q : "");
+  $("#rchead").textContent = head;
+  $("#rcinfo").textContent = T("{n} records · {m} links among them", {n: j.shown, m: j.links_inside}) +
+    (j.loose ? " · " + T("{n} loose", {n: j.loose}) : "");
+  $("#rcnote").textContent = j.total > j.shown && j.mode === "cut" ? T("{n} more not drawn: narrow the cut", {n: j.total - j.shown}) : "";
+  RC.heat = 1;
+  rcRun();
+}
+function rcCentres() {
+  const cv = RC.cv;
+  if (!cv) return;
+  const W = cv.clientWidth, H = cv.clientHeight, n = RC.islands.length, R = Math.min(W, H) * (n > 1 ? 0.32 : 0);
+  RC.centres = RC.islands.map((_, i) => ({x: W / 2 + R * Math.cos(2 * Math.PI * i / Math.max(1, n) - Math.PI / 2),
+                                          y: H / 2 - 16 + R * Math.sin(2 * Math.PI * i / Math.max(1, n) - Math.PI / 2)}));
+  const loose = RC.nodes.filter(n => n.loose);
+  loose.forEach((n, i) => { n.slot = {x: 40 + (W - 80) * (i + .5) / loose.length, y: H - 34}; });
+}
+function rcCentre(n) {
+  const cv = RC.cv;
+  if (n.loose) return n.slot;
+  return (RC.centres || [])[n.isle] || {x: cv.clientWidth / 2, y: cv.clientHeight / 2 - 16};
+}
+function rcRun() {
+  cancelAnimationFrame(RC.job);
+  const step = () => {
+    if (!RC.on) return;
+    const N = RC.nodes, h = RC.heat;
+    for (let t = 0; t < 2; t++) {
+      for (let i = 0; i < N.length; i++) {
+        const a = N[i].p;
+        if (N[i].loose) continue;
+        for (let k = i + 1; k < N.length; k++) {
+          if (N[k].loose) continue;
+          const b = N[k].p; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + 0.01;
+          if (d2 > 40000) continue;
+          const f = Math.min(6, 700 / d2) * h;
+          a.vx += dx * f / 10; a.vy += dy * f / 10; b.vx -= dx * f / 10; b.vy -= dy * f / 10;
+        }
+      }
+      for (const [m, n] of RC.links) {
+        if (m.loose || n.loose) continue;
+        const dx = n.p.x - m.p.x, dy = n.p.y - m.p.y, d = Math.hypot(dx, dy) || 1, f = (d - 46) * 0.012 * h;
+        m.p.vx += dx / d * f; m.p.vy += dy / d * f; n.p.vx -= dx / d * f; n.p.vy -= dy / d * f;
+      }
+      for (const n of N) {
+        const c = rcCentre(n), g = n.loose ? 0.2 : n.hub ? 0.05 : 0.008;
+        n.p.vx += (c.x - n.p.x) * g * h; n.p.vy += (c.y - n.p.y) * g * h;
+        n.p.vx *= 0.5; n.p.vy *= 0.5;                    // damped: half of the last step is kept
+        n.p.x += n.p.vx; n.p.y += n.p.vy;
+      }
+    }
+    let busy = false;
+    for (const n of N) { if (n.p.a < 1) { n.p.a = Math.min(1, n.p.a + 0.08); busy = true; } }
+    for (const [, p] of RC.P) if (p.gone && p.a > 0) { p.a = Math.max(0, p.a - 0.1); busy = true; }
+    RC.heat *= 0.975;
+    if (RC.fit) rcFit();
+    rcDraw(true);
+    if (RC.heat > 0.02 || busy) RC.job = requestAnimationFrame(step);
+  };
+  RC.job = requestAnimationFrame(step);
+}
+function rcFit() {                                   // everything in sight, eased
+  const W = RC.cv.clientWidth, H = RC.cv.clientHeight, N = RC.nodes.filter(n => !n.loose);
+  if (!N.length || !W) return;
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const n of N) { x0 = Math.min(x0, n.p.x); y0 = Math.min(y0, n.p.y); x1 = Math.max(x1, n.p.x); y1 = Math.max(y1, n.p.y); }
+  const room = RC.nodes.some(n => n.loose) ? 150 : 90;
+  const k = Math.min(1.6, (W - 120) / Math.max(1, x1 - x0), (H - room) / Math.max(1, y1 - y0));
+  const tx = W / 2 - (x0 + x1) / 2 * k, ty = (H - room) / 2 + 38 - (y0 + y1) / 2 * k, v = RC.view;
+  v.k += (k - v.k) * 0.15; v.x += (tx - v.x) * 0.15; v.y += (ty - v.y) * 0.15;
+}
+function rcR(n) { return n.hub ? 11 : Math.min(13, 3.5 + 2 * Math.sqrt(n.deg)); }
+function rcDraw(now) {
+  if (!RC.on || !RC.cv) return;
+  const paint = () => {
+    const cv = RC.cv, W = cv.clientWidth, H = cv.clientHeight, dpr = devicePixelRatio || 1, C = RC.C, v = RC.view;
+    if (!W || !H) return;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    if (RC.mode === "cut" && RC.nodes.some(n => n.loose)) {
+      g.fillStyle = C.rule; g.fillRect(16, H - 58, W - 32, 1);
+    }
+    g.setTransform(dpr * v.k, 0, 0, dpr * v.k, dpr * v.x, dpr * v.y);
+    const hot = RC.hot, near = new Set();
+    if (hot) for (const [m, n] of RC.links) { if (m === hot) near.add(n); if (n === hot) near.add(m); }
+    for (const [m, n] of RC.links) {
+      const lit = hot && (m === hot || n === hot);
+      g.strokeStyle = lit ? C.accent : C.rule; g.lineWidth = (lit ? 1.6 : 1) / v.k;
+      g.globalAlpha = Math.min(m.p.a, n.p.a) * (hot && !lit ? 0.35 : 1);
+      g.setLineDash(m.out || n.out ? [4 / v.k, 3 / v.k] : []);
+      g.beginPath(); g.moveTo(m.p.x, m.p.y); g.lineTo(n.p.x, n.p.y); g.stroke();
+    }
+    g.setLineDash([]);
+    g.font = 12 / v.k + "px " + C.mono; g.textAlign = "center";
+    const named = new Set(RC.nodes.filter(n => !n.out && !n.hub).sort((a, b) => b.deg - a.deg).slice(0, 18));
+    for (const n of RC.nodes) {
+      const r = rcR(n), lit = n === hot || near.has(n) || n.id === S.sel;
+      g.globalAlpha = n.p.a * (hot && !lit && n !== hot ? 0.45 : 1);
+      g.beginPath(); g.arc(n.p.x, n.p.y, r, 0, 2 * Math.PI);
+      if (n.out) { g.strokeStyle = C.faint; g.lineWidth = 1 / v.k; g.setLineDash([3 / v.k, 2 / v.k]); g.stroke(); g.setLineDash([]); }
+      else {
+        g.fillStyle = n === hot || n.id === S.sel ? C.accent : n.hub ? C.ink : n.loose ? C.faint : mix(C.paper, C.ink, 0.72);
+        g.fill();
+        if (n.hub) { g.strokeStyle = C.ink; g.lineWidth = 1 / v.k; g.beginPath(); g.arc(n.p.x, n.p.y, r + 4, 0, 2 * Math.PI); g.stroke(); }
+      }
+      if (n.hub || lit || named.has(n) || n.loose) {
+        g.fillStyle = n.hub ? C.ink : lit ? C.ink : C.soft;
+        g.font = (n.hub ? 14 : 12) / v.k + "px " + C.mono;
+        g.fillText(n.name.length > 28 ? n.name.slice(0, 27) + "…" : n.name, n.p.x, n.p.y + r + (n.hub ? 18 : 14) / v.k);
+      }
+    }
+    g.globalAlpha = 1;
+  };
+  if (now) paint(); else { cancelAnimationFrame(RC.paint); RC.paint = requestAnimationFrame(paint); }
+}
+function rcAt(e) {
+  const r = RC.cv.getBoundingClientRect(), v = RC.view, x = (e.clientX - r.left - v.x) / v.k, y = (e.clientY - r.top - v.y) / v.k;
+  let best = null, bd = 1e9;
+  for (const n of RC.nodes) { const d = Math.hypot(n.p.x - x, n.p.y - y); if (d < rcR(n) + 5 / v.k && d < bd) { bd = d; best = n; } }
+  return best;
+}
+function rcHot(n) {
+  if (n === RC.hot) return;
+  RC.hot = n;
+  $$("#rows .row.hot").forEach(b => b.classList.remove("hot"));
+  if (n) { const row = $(`.row[data-id="${CSS.escape(n.id)}"]`); if (row) row.classList.add("hot"); }
+  if (RC.on) {
+    $("#rcwho").textContent = n ? n.name + (n.deg ? " · " + n.deg : "") : "";
+    RC.cv.style.cursor = n ? "pointer" : "grab";
+    if (RC.heat < 0.02) rcDraw();
+  }
 }
 
 /* ---------------------------------------------------------------- the monads
@@ -17750,6 +18060,9 @@ document.addEventListener("click", e => {
   }
   else if (act === "tab") { S.coll = b.dataset.coll; loadList(false); }
   else if (act === "rail") railPick(b.dataset.tok, b.dataset.coll);
+  else if (act === "rc-graph") { menuShut(); S.fromList = true; go("rc"); }
+  else if (act === "rc-list") { if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
+  else if (act === "rc-step") { RC.step = !RC.step; b.setAttribute("aria-pressed", String(RC.step)); rcFetch(); }
   else if (act === "railcoll") { S.coll = S.coll === b.dataset.coll ? "" : b.dataset.coll; loadList(false); }
   else if (act === "mb") menuDrop(b);
   else if (act === "keys") keysSheet();
@@ -17945,7 +18258,7 @@ const MENUS = () => [
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
   [T("Base"), [["dust", T("Dust off")], ["rels", T("Link types")], ["-"],
                ["@health", T("Health report")], ["@corpus", T("Body map")], ["@skills", T("Skills")]]],
-  [T("View"), [["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
+  [T("View"), [["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
                ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
                ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
   [T("Help"), [["keys", T("Shortcuts")]]],
@@ -17996,6 +18309,9 @@ $("#menuBtn").setAttribute("aria-label", T("More"));
 })();
 renderTabs();
 $("#ixlabel").textContent = T("INDEX");
+$("#rcList").textContent = T("list");
+$("#rcGraph").textContent = T("graph");
+$("#rcList").setAttribute("aria-pressed", "true");
 $("#dustBtn").textContent = T("dust off");
 $("#newBox").textContent = T("+ new");
 menuBar();
@@ -34068,6 +34384,17 @@ def main():
 # must match on both sides.
 
 PT = {
+    "list": "lista",
+    "graph": "grafo",
+    "Graph of the cut": "Grafo do recorte",
+    "The larger domains": "Os domínios maiores",
+    "Cut": "Recorte",
+    "{n} records · {m} links among them": "{n} registros · {m} ligações entre eles",
+    "{n} loose": "{n} soltos",
+    "one step out": "um passo fora",
+    "{n} more not drawn: narrow the cut": "mais {n} não desenhados: estreite o recorte",
+    "click: choose · double-click: open · a domain: cut by it":
+        "clique: escolher · duplo clique: abrir · num domínio: recortar por ele",
     "DATES": "DATAS",
     "birthday": "aniversário",
     "deathday": "morte",
