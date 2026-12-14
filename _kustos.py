@@ -11648,6 +11648,45 @@ WEB_STRINGS = (
     "Not observed yet: a save observes it, or say here what you tell apart in it.",
     "proposal since {date}, not signed", "Sign", "Signed.",
     "Suggestions",
+    'Close',
+    'Merge into…',
+    'Monads',
+    'Timeline',
+    'atypical',
+    'type',
+    '{y} BC',
+    'Dust off',
+    'Everything',
+    'Link types',
+    'Logbook',
+    'Merge every {rel} link into which type?',
+    'New type',
+    'Promote',
+    'Read',
+    'Remove',
+    'Remove the type {rel}? Its links stay, atypical again.',
+    'Today',
+    'When registered',
+    'Write it?',
+    'a cancelled number',
+    'click: to the middle · double-click: open',
+    'ends',
+    'from',
+    'label',
+    'links seen: ',
+    'note',
+    'page {n} of {total}',
+    'program',
+    'symmetric',
+    'this base',
+    'to',
+    'uses',
+    'what it does',
+    'wheel: zoom · drag: move · click: open',
+    '{n} dated',
+    '{n} perceived',
+    'Nothing dated in what the search finds.',
+    'Nothing dated yet.',
 )
 
 
@@ -12698,6 +12737,193 @@ def web_suggest(rid, line, col):
     return link_suggestions(_WEB_SUGGEST["data"], rid, line, col)
 
 
+WEB_TIMELINE_MAX = 20000      # events sent at most; the rest are counted
+
+
+def web_timeline(data, q, coll, reg=False):
+    """The timeline for the page: every dated thing (timeline_events), or,
+    as the window's follows the search, only the events of what the search
+    and the tab let through, and the links that reach it. `reg` adds when
+    each record was registered."""
+    web_prepare(data)
+    events = timeline_events(data)
+    filtered = bool((q or "").strip()) or coll in COLLS
+    if filtered:
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        ids = {r["id"] for c in COLLS if scope in (None, c) for r in base[c]}
+        events = [e for e in events if e["id"] in ids or e.get("other") in ids]
+    if not reg:
+        events = [e for e in events if e["lane"] != "register"]
+    events.sort(key=lambda e: e["t0"])
+    used = {e["lane"] for e in events}
+    return {"lanes": [[k, tr(lab)] for k, lab in TIMELINE_LANES if k in used],
+            "events": [[round(e["t0"], 5), None if e["t1"] is None else round(e["t1"], 5),
+                        e["lane"], e["id"], e["label"], e["when"]]
+                       for e in events[:WEB_TIMELINE_MAX]],
+            "more": max(0, len(events) - WEB_TIMELINE_MAX), "filtered": filtered,
+            "today": moment_of(TODAY())}
+
+
+def web_book(data, chapter, page, per, at=""):
+    """The logbook for the page, read-only, as the window's: the register in
+    order, every number kept (a cancelled one too), or one collection in the
+    index's order, a page at a time. `at` opens on the page of that record."""
+    keys = [k for k, _ in BOOK_CHAPTERS]
+    chapter = chapter if chapter in keys else "register"
+    per = max(4, min(80, per))
+    if chapter == "register":
+        live = {r["reg_n"]: r for c in COLLS for r in data[c] if r.get("reg_n")}
+        gone = {d["reg_n"]: d for d in data.get("deleted", [])
+                if d.get("reg_n") and d["reg_n"] not in live}
+        items = [(live.get(n), gone.get(n)) for n in sorted(set(live) | set(gone))]
+    else:
+        items = [(r, None) for r in sorted((r for r in data[chapter] if not r["id"].startswith("__")),
+                                           key=lambda r: sort_key(label_any(r, data)))]
+    pages = max(1, -(-len(items) // per))
+    if at:
+        at = canon(data, at)
+        i = next((i for i, (r, _d) in enumerate(items) if r is not None and r["id"] == at), None)
+        if i is not None:
+            page = i // per
+    page = min(max(0, page), pages - 1)
+    rows = []
+    for r, d in items[page * per:(page + 1) * per]:
+        if r is not None:
+            k = kind_of(r)
+            rows.append({"n": r.get("reg_n") or 0, "id": r["id"], "coll": coll_of(r["id"]),
+                         "kind": tr(KIND_TAG.get(k, k)), "label": one_liner(label_any(r, data), 140),
+                         "when": stamp_label(r.get("reg") or "")[:16]})
+        else:
+            rows.append({"n": d.get("reg_n") or 0, "id": "", "coll": "", "kind": tr("cancel."),
+                         "label": one_liner(d.get("name") or d.get("id", ""), 140),
+                         "when": stamp_label(d.get("reg") or "")[:16] or (d.get("at") or "")[:10],
+                         "gone": True})
+    count = {"register": len(items) if chapter == "register" else
+             len({r.get("reg_n") for c in COLLS for r in data[c] if r.get("reg_n")}
+                 | {d.get("reg_n") for d in data.get("deleted", []) if d.get("reg_n")})}
+    for c in COLLS:
+        count[c] = sum(1 for r in data[c] if not r["id"].startswith("__"))
+    return {"chapter": chapter, "chapters": [[k, tr(lab), count.get(k, 0)] for k, lab in BOOK_CHAPTERS],
+            "page": page, "pages": pages, "per": per, "rows": rows, "at": at}
+
+
+_WEB_MONADS = {"stamp": None, "u": None}
+
+
+def web_monads(data, rid, breadth=1, kind="all"):
+    """The monads for the page: what the record in the middle perceives of
+    the others through the words and links they share, laid out as the
+    window's MonadView lays them (the clearest nearest, what is perceived
+    through the same word on the same side), x and y from -1 to 1. `sees`
+    says how each one shown perceives the others shown, for the tint under
+    the pointer. The index is made once per version of the base on disk."""
+    stamp = _disk_stamp()
+    if _WEB_MONADS["u"] is None or _WEB_MONADS["stamp"] != stamp:
+        _WEB_MONADS.update(stamp=stamp, u=MonadIndex(data))
+    u = _WEB_MONADS["u"]
+    kind = kind if kind in MONAD_KINDS else "all"
+    rid = canon(data, rid) if rid else ""
+    if rid not in u.recs:
+        rid = u.richest()
+    if rid is None:
+        return {"center": None, "items": [], "sees": {}, "note": tr("The base has no records yet.")}
+
+    def fits(o):
+        return kind == "all" or graph_kind(u.recs[o]) == kind
+
+    seen = [(o, c) for o, c in u.perceive(rid) if fits(o)][:MONAD_SHOWN[min(2, max(0, breadth))]]
+    top = seen[0][1] if seen else 1.0
+    sides = {}
+    for o, c in seen:
+        sides.setdefault(next(iter(u.shared(rid, o)), ""), []).append((o, c))
+    order = [row for group in sorted(sides.values(), key=lambda g: -sum(c for _o, c in g))
+             for row in group]
+    place = {o: i for i, (o, _c) in enumerate(seen)}
+
+    def one(n, x, y, r, k):
+        rec = u.recs[n]
+        return {"id": n, "label": one_liner(label_any(rec, data), 60), "g": graph_kind(rec),
+                "x": round(x, 4), "y": round(y, 4), "r": round(r, 2), "k": round(k, 3),
+                "words": [u.term(w) for w in u.shared(rid, n)[:3]] if n != rid else []}
+
+    items = [one(rid, 0.0, 0.0, 46.0, 1.0)]
+    for i, (o, c) in enumerate(order):
+        a = 2 * math.pi * i / len(order) - math.pi / 2
+        rho = 0.34 + 0.62 * (place[o] / max(1, len(order) - 1)) ** 0.8
+        items.append(one(o, rho * math.cos(a), rho * math.sin(a), 7 + 13 * c / top, c / top))
+    shown = {it["id"] for it in items}
+    sees = {}
+    for n in shown:
+        got = {o: c for o, c in u.perceive(n) if o in shown}
+        best = max(got.values(), default=1.0)
+        sees[n] = {o: round(c / best, 3) for o, c in got.items()}
+    return {"center": rid, "items": items, "sees": sees,
+            "note": "" if order else tr("Nothing in common with the rest yet: it needs more words "
+                                        "of its own, or a link.")}
+
+
+def web_rels(data):
+    """The settings' link types: the program's, the base's own and the
+    atypical ones, with what the program does with each."""
+    own = {t.get("rel"): t for t in data.get("linktypes") or []}
+    rows = []
+    for r in rels_table(data):
+        t = own.get(r["rel"]) or {}
+        rows.append({"rel": r["rel"], "kind": r["kind"], "from": r["from"], "to": r["to"],
+                     "uses": r["uses"], "label": tr(REL_LABEL.get(r["rel"], r["rel"].replace("_", " "))),
+                     "functions": [tr(x) for x in r["functions"]],
+                     "symmetric": r["rel"] in SYMMETRIC_RELS, "note": t.get("note", ""),
+                     "seen": [[a, b, n] for (a, b), n in r.get("ends_seen", [])]})
+    return {"rows": rows, "ends": list(LINK_ENDS)}
+
+
+def web_rels_merge(body):
+    """Every link of an atypical or own type becomes another: the plan
+    first, then, with apply, the plan written, as the window does it."""
+    data = load_json()
+    plan = rels_merge_plan(data, str(body.get("old") or ""), str(body.get("new") or "").strip())
+    if not body.get("apply"):
+        return {"plan": plan, "message": tr(
+            "{n} link(s) {old} -> {new} in {m} record(s); {d} already there, dropped",
+            n=plan["links"], old=plan["old"], new=plan["new"], m=len(plan["records"]),
+            d=plan["dupes"])}
+    stamp = _disk_stamp()
+    lines = rels_merge_apply(data, plan)
+    try:
+        guarded_write(data, stamp)
+    except EditRefused as exc:
+        raise WebConflict(str(exc))
+    log_many(lines)
+    return {"rels": web_rels(load_json()), "message": tr("Saved.")}
+
+
+def web_dust(data, q, coll, skip=""):
+    """Dust off for the page: among what the search and the tab leave (the
+    whole register without them), the record gone longest without a visit;
+    the visit is written at once, so the next press goes on to the next."""
+    web_prepare(data)
+    base = search_base(data, q)
+    scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+    pool = [r for c in COLLS if scope in (None, c) for r in base[c]
+            if not r["id"].startswith("__") and r["id"] != skip]
+    if not pool:
+        return {"id": None, "message": tr("Nothing to dust off in this list.")}
+    seen = seen_read()
+    order = dust_order(pool, seen)
+    rec = order[0]
+    when = last_visit(rec, seen)[:10]
+    cutoff = (datetime.now() - timedelta(days=DUST_OLD_DAYS)).isoformat(timespec="seconds")
+    older = sum(1 for r in order[1:] if last_visit(r, seen) < cutoff)
+    seen_write({rec["id"]: NOW()})
+    name = one_liner(label_any(rec, data), 50)
+    said = (tr("Dust off · {name} · last visit {when}", name=name, when=when) if when
+            else tr("Dust off · {name} · no visit recorded", name=name))
+    if older:
+        said += " · " + tr("{n} more in this list unvisited for over a month", n=older)
+    return {"id": rec["id"], "message": said}
+
+
 def web_api(method, path, query, body):
     """One call from the page: (status, answer). Writes reread the disk first,
     like every save; a stale stamp gets 409 with the record as it is now."""
@@ -12755,6 +12981,24 @@ def web_api(method, path, query, body):
             except ValueError:
                 col = 0
             return 200, web_suggest(arg("id"), arg("line"), col)
+        if method == "GET" and path == "/api/timeline":
+            return 200, web_timeline(load_json(), arg("q"), arg("coll"), arg("reg") == "1")
+        if method == "GET" and path == "/api/book":
+            try:
+                page, per = int(arg("page", "0")), int(arg("per", "24"))
+            except ValueError:
+                page, per = 0, 24
+            return 200, web_book(load_json(), arg("chapter"), page, per, arg("at"))
+        if method == "GET" and path == "/api/monads":
+            try:
+                breadth = int(arg("breadth", "1"))
+            except ValueError:
+                breadth = 1
+            return 200, web_monads(load_json(), arg("id"), breadth, arg("kind", "all"))
+        if method == "GET" and path == "/api/rels":
+            return 200, web_rels(load_json())
+        if method == "GET" and path == "/api/dust":
+            return 200, web_dust(load_json(), arg("q"), arg("coll"), arg("skip"))
         if method == "GET" and path == "/api/basemap":      # the outline of the Earth, from beside the program
             got = load_basemap()
             return (200, got) if got else (404, {"error": tr(
@@ -12766,6 +13010,19 @@ def web_api(method, path, query, body):
             return 200, {"record": web_record(data, rid), "message": message, "data": data}
         if path == "/api/delete":
             return 200, {"ok": True, "data": web_delete(body)}
+        if path == "/api/seen":                # a record looked at for a while: a visit (dust off)
+            rid = str(body.get("id") or "")
+            if rid and not rid.startswith("__") and by_id(load_json()).get(rid) is not None:
+                seen_write({rid: NOW()})
+            return 200, {"ok": True}
+        if path == "/api/rels/save":           # settings: a base's own link type
+            linktype_save({k: body.get(k) for k in ("rel", "from", "to", "label", "symmetric", "note")})
+            return 200, {"rels": web_rels(load_json()), "message": tr("Saved.")}
+        if path == "/api/rels/delete":
+            linktype_delete(str(body.get("rel") or ""))
+            return 200, {"rels": web_rels(load_json()), "message": tr("Saved.")}
+        if path == "/api/rels/merge":
+            return 200, web_rels_merge(body)
         if path == "/api/theme":               # the page's menu: the window's theme, for both
             key = str(body.get("theme") or "")
             if key not in THEMES:
@@ -14162,6 +14419,39 @@ button { cursor: pointer; }
 .rail button.dim { opacity: .4; }
 .rail button.late .l { color: var(--warn); }
 .btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+/* reading mode: a long text at a reading measure, over the page */
+#reader { position: fixed; inset: 0; z-index: 20; background: var(--paper); overflow-y: auto; }
+#reader .page { max-width: 38em; margin: 0 auto; padding: 48px 24px 96px; }
+#reader .md { font-size: 20px; line-height: 1.6; }
+#reader .rbar { position: sticky; top: 0; display: flex; justify-content: flex-end; padding: 10px 14px;
+  background: var(--paper); border-bottom: 1px solid var(--rule); }
+/* the logbook */
+.book { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; background: var(--paper); }
+.book .spread { flex: 1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0; }
+@media (max-width: 1100px) { .book .spread { grid-template-columns: 1fr; } .book .right { display: none; } }
+.book .left, .book .right { padding: 18px 28px 28px; }
+.book .left { border-right: 1px solid var(--rule); }
+.book .chap { font: italic 22px/1.2 var(--serif); margin: 6px 0 14px; }
+.book .line { display: grid; grid-template-columns: 4.2em 7.4em 6em minmax(0, 1fr); gap: 8px; width: 100%; text-align: left;
+  white-space: nowrap;
+  border: 0; border-bottom: 1px dotted var(--rule); background: transparent; padding: 5px 2px;
+  font: 13px/1.4 var(--mono); color: var(--ink); }
+.book .line .lab { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 15px/1.4 var(--serif); }
+.book .line[aria-current="true"] { background: var(--selbg); color: var(--selfg); }
+.book .line.gone { color: var(--faint); }
+.book .line.gone .lab { text-decoration: line-through; }
+.book .line .k { color: var(--soft); }
+.book .folio { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 8px 28px 14px;
+  font: 12px var(--mono); color: var(--faint); border-top: 1px solid var(--rule); }
+/* the timeline */
+.tl canvas { cursor: grab; }
+/* the settings: link types */
+.rels td, .rels th { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--rule); }
+.rels { border-collapse: collapse; width: 100%; font-size: 15px; margin-top: 10px; }
+.rels .m { font: 13px var(--mono); color: var(--soft); white-space: nowrap; }
+.rels .fn { font-size: 14px; color: var(--soft); }
+.relform { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-top: 10px; }
+.relform input, .relform select { padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper); }
 .top { position: sticky; top: 0; z-index: 3; background: var(--wash);
   padding: 10px 16px 8px; padding-top: max(10px, env(safe-area-inset-top));
   border-bottom: 1px solid var(--rule); }
@@ -14405,6 +14695,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 </div>
 <div class="sheet" id="sheet" data-act="close" hidden><div class="panel" id="sheetPanel"></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="reader" hidden></div>
 <script nonce="@@NONCE@@">
 "use strict";
 const BOOT = /*__BOOT__*/null;
@@ -14466,6 +14757,7 @@ async function loadList(more, keep) {
   renderTabs();
   renderRows();
   if (j.rail) renderRail(j.rail);
+  if (TL.on && TL.key !== S.q + "|" + S.coll + "|" + TL.reg) tlFetch(false);
 }
 /* the rail: the window's filters; a click puts its words in the search, or takes them out */
 const qWords = q => q.trim().split(/\s+/).filter(Boolean);
@@ -14533,8 +14825,14 @@ function go(hash, replace) {
 function route() {
   here = location.hash;
   const h = decodeURIComponent(location.hash.slice(1));
+  if (!h.startsWith("tl")) stopTimeline();
+  if (!h.startsWith("mo/")) stopMonads();
   if (h.startsWith("g/")) { stopMap(); return showGraph(h.slice(2)); }
   stopGraph();
+  if (h === "tl") { stopMap(); return showTimeline(); }
+  if (h.startsWith("mo/")) { stopMap(); return showMonads(h.slice(3)); }
+  if (h === "book" || h.startsWith("book/")) { stopMap(); return showBook(h.slice(5)); }
+  if (h === "rels") { stopMap(); return showRels(); }
   if (h === "map" || h.startsWith("map/")) return showMap(h.slice(4));
   stopMap();
   if (h === "links") return showLinks();
@@ -14591,6 +14889,445 @@ async function showRecord(id) {
   renderRecord();
   window.scrollTo(0, 0);
   $("#recpane").scrollTop = 0;
+  visitSoon(id);
+}
+// a record looked at for a while is a visit, as in the window (dust off)
+let visitJob = null;
+function visitSoon(id) {
+  clearTimeout(visitJob);
+  visitJob = setTimeout(() => { if (S.rec && S.rec.id === id) api("api/seen", {id}).catch(() => {}); }, 4000);
+}
+async function dustOff() {
+  closeSheet();
+  let j;
+  try { j = await api("api/dust?" + new URLSearchParams({q: S.q, coll: S.coll, skip: (S.rec && S.rec.id) || ""})); }
+  catch (e) { toast(e.message, 4000); return; }
+  if (j.id) { S.fromList = true; go("r/" + j.id); }
+  toast(j.message, 4500);
+}
+
+/* ---------------------------------------------------------------- reading mode
+   A record's long texts (NOTES, the draft's text, the LOG) at a reading
+   measure over the page, as the window's reader; Esc or the button closes. */
+function readOpen() {
+  const r = S.rec;
+  if (!r) return;
+  const parts = [`<div class="kicker">${esc(r.kind_label)}${r.n ? " · nº " + r.n : ""}</div><h1 class="title">${esc(r.title)}</h1>`];
+  for (const k of ["notes_raw", "notes", "body"]) if (r.html && r.html[k]) parts.push(`<div class="md">${r.html[k]}</div>`);
+  if (r.log && r.log.length) parts.push(`<ul class="log">` + r.log.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .map(i => `<li><span class="d">${esc(i.date)}</span><span>${esc(i.text)}</span></li>`).join("") + `</ul>`);
+  const el = $("#reader");
+  el.innerHTML = `<div class="rbar"><button class="btn" data-act="read-x">${esc(T("Close"))}</button></div><div class="page">${parts.join("")}</div>`;
+  el.hidden = false;
+  el.scrollTop = 0;
+  el.focus();
+}
+function readClose() { $("#reader").hidden = true; $("#reader").innerHTML = ""; }
+
+/* ---------------------------------------------------------------- the logbook
+   The base as a book, read-only, as the window's: the register page by page,
+   every number in it (a cancelled one struck through), or a collection in the
+   index's order; the record of the chosen line on the facing page. ← → turn
+   the pages, ↑ ↓ choose a line, Enter opens it on the card, 1-7 the chapters. */
+const B = {chapter: "register", page: 0, pages: 1, rows: [], sel: 0, at: "", chapters: []};
+function bookPer() { return Math.max(8, Math.floor((innerHeight - 190) / 31)); }
+function showBook(arg) {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null;
+  document.title = T("Logbook") + " · Kustos";
+  B.at = arg || S.sel || "";
+  if (arg) B.chapter = "register";
+  bookFetch();
+}
+async function bookFetch() {
+  let j;
+  try { j = await api("api/book?" + new URLSearchParams({chapter: B.chapter, page: B.page, per: bookPer(), at: B.at})); }
+  catch (e) { toast(e.message, 4000); return; }
+  Object.assign(B, {chapter: j.chapter, page: j.page, pages: j.pages, rows: j.rows, chapters: j.chapters});
+  B.sel = Math.max(0, B.at ? j.rows.findIndex(r => r.id === j.at) : Math.min(B.sel, j.rows.length - 1));
+  B.at = "";
+  bookRender();
+}
+function bookRender() {
+  const lab = (B.chapters.find(c => c[0] === B.chapter) || ["", ""])[1];
+  $("#rec").innerHTML = `<div class="book">` + head(`<nav class="tabs">` + B.chapters.map(([k, l, n], i) =>
+      `<button class="tab" data-act="bk-chap" data-k="${k}" aria-pressed="${k === B.chapter}" title="${i + 1}">${esc(l)}<span class="n">${n}</span></button>`).join("") + `</nav>`) +
+    `<div class="spread"><div class="left"><div class="chap">${esc(lab)}</div>` +
+    B.rows.map((r, i) => `<button class="line${r.gone ? " gone" : ""}" data-act="bk-line" data-i="${i}" aria-current="${i === B.sel}">` +
+      `<span>${r.n ? "nº " + r.n : ""}</span><span class="k" title="${esc(r.when)}">${esc(r.when.slice(0, 10))}</span>` +
+      `<span class="k">${esc(r.kind)}</span>` +
+      `<span class="lab">${esc(r.label)}</span></button>`).join("") +
+    `</div><div class="right" id="bkright"></div></div>` +
+    `<div class="folio"><button class="btn quiet" data-act="bk-turn" data-d="-1">&#8249;</button>` +
+    `<span>${esc(T("page {n} of {total}", {n: B.page + 1, total: B.pages}))} · ← → ↑ ↓ Enter</span>` +
+    `<button class="btn quiet" data-act="bk-turn" data-d="1">&#8250;</button></div></div>`;
+  bookFacing();
+}
+let bookJob = null;
+function bookFacing() {
+  const r = B.rows[B.sel], el = $("#bkright");
+  if (!el) return;
+  if (!r || !r.id) { el.innerHTML = r ? `<div class="empty">${esc(T("a cancelled number"))}</div>` : ""; return; }
+  clearTimeout(bookJob);
+  bookJob = setTimeout(async () => {
+    let x;
+    try { x = await api("api/record?id=" + encodeURIComponent(r.id)); } catch (e) { return; }
+    if (B.rows[B.sel] !== r || !$("#bkright")) return;
+    const body = ["notes_raw", "notes", "body"].map(k => x.html && x.html[k] ? `<div class="md">${x.html[k]}</div>` : "").join("");
+    const links = (x.out || []).slice(0, 12).map(o => `<li><span class="rel">${esc(o.rel)}</span> ${esc(o.title)}</li>`).join("");
+    $("#bkright").innerHTML = `<div class="kicker">${esc(x.kind_label)}${x.n ? " · nº " + x.n : ""}${x.reg ? " · " + esc(x.reg) : ""}</div>` +
+      `<h1 class="title">${esc(x.title)}</h1>${x.facts && x.facts.length ? `<div class="sub">${esc(x.facts.join(" · "))}</div>` : ""}` +
+      body + (links ? `<ul class="go">${links}</ul>` : "") +
+      `<p><button class="btn" data-act="bk-open">${esc(T("Open"))}</button></p>`;
+  }, 120);
+}
+function bookKey(e) {
+  const k = e.key;
+  if (k === "ArrowRight" || k === "PageDown") return bookTurn(1), true;
+  if (k === "ArrowLeft" || k === "PageUp") return bookTurn(-1), true;
+  if (k === "ArrowDown" || k === "ArrowUp") {
+    const d = k === "ArrowDown" ? 1 : -1, i = B.sel + d;
+    if (i < 0 && B.page > 0) { B.sel = 1e9; bookTurn(-1); }
+    else if (i >= B.rows.length && B.page < B.pages - 1) { B.sel = 0; bookTurn(1); }
+    else { B.sel = Math.max(0, Math.min(B.rows.length - 1, i)); $$(".book .line").forEach((b, n) => b.setAttribute("aria-current", String(n === B.sel))); bookFacing(); }
+    return true;
+  }
+  if (k === "Enter") return bookOpen(), true;
+  if (/^[1-7]$/.test(k) && B.chapters[+k - 1]) { B.chapter = B.chapters[+k - 1][0]; B.page = 0; B.sel = 0; bookFetch(); return true; }
+  return false;
+}
+function bookTurn(d) {
+  const p = Math.max(0, Math.min(B.pages - 1, B.page + d));
+  if (p === B.page) return;
+  B.page = p;
+  if (B.sel > 1e6) B.sel = bookPer() - 1;
+  bookFetch();
+}
+function bookOpen() {
+  const r = B.rows[B.sel];
+  if (r && r.id) { S.fromList = true; go("r/" + r.id); }
+}
+
+/* ---------------------------------------------------------------- the timeline
+   Everything dated on one line of time, in lanes, as the window's: it follows
+   the search and the tab. The wheel zooms where the pointer is, dragging
+   moves, a click opens what is under it; Home shows everything, t today,
+   r adds when each record was registered. Drawn on a canvas, again only when
+   something changed. */
+const TL = {on: false, ev: [], lanes: [], v0: 1900, v1: 2030, today: 2026, reg: false, drag: null,
+            hover: null, C: null, cv: null, job: 0, seq: 0, key: "", more: 0, filtered: false, hit: []};
+function showTimeline() {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null;
+  document.title = T("Timeline") + " · Kustos";
+  $("#rec").innerHTML = `<div class="graph tl"><div class="gbar"><div class="grow-row">` +
+    `<button class="btn quiet back" data-act="back">&#8249; ${esc(T("Back"))}</button><span class="grow"></span>` +
+    `<button class="btn quiet" data-act="tl-all">${esc(T("Everything"))}</button>` +
+    `<button class="btn quiet" data-act="tl-today">${esc(T("Today"))}</button>` +
+    `<button class="btn quiet" data-act="tl-reg" aria-pressed="${TL.reg}">${esc(T("When registered"))}</button></div></div>` +
+    `<div class="gcanvas" id="tlbox"><canvas id="tlcv"></canvas><div class="ghint">${esc(T("wheel: zoom · drag: move · click: open"))}</div>` +
+    `<div class="gnote" id="tlnote"></div></div><div class="gstatus"><span class="who" id="tlwho"></span><span id="tlinfo"></span></div></div>`;
+  TL.on = true;
+  TL.C = gColors();
+  TL.cv = $("#tlcv");
+  const cv = TL.cv;
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    const r = cv.getBoundingClientRect(), f = 1 / gWheelZoom(e);
+    const t = tlT(e.clientX - r.left), span = (TL.v1 - TL.v0) * f;
+    if (span < 1 / 365 || span > 20000) return;
+    const a = (t - TL.v0) / (TL.v1 - TL.v0);
+    TL.v0 = t - a * span; TL.v1 = TL.v0 + span;
+    tlDraw();
+  }, {passive: false});
+  cv.addEventListener("pointerdown", e => { cv.setPointerCapture(e.pointerId); TL.drag = {x: e.clientX, v0: TL.v0, v1: TL.v1, moved: false}; });
+  cv.addEventListener("pointermove", e => {
+    if (TL.drag) {
+      const dx = e.clientX - TL.drag.x, per = (TL.drag.v1 - TL.drag.v0) / cv.clientWidth;
+      if (Math.abs(dx) > 3) TL.drag.moved = true;
+      TL.v0 = TL.drag.v0 - dx * per; TL.v1 = TL.drag.v1 - dx * per;
+      tlDraw();
+    } else tlHover(e);
+  });
+  cv.addEventListener("pointerup", e => {
+    const d = TL.drag; TL.drag = null;
+    if (d && !d.moved) { const h = tlAt(e); if (h) { S.fromList = true; go("r/" + h[3]); } }
+  });
+  new ResizeObserver(() => tlDraw()).observe($("#tlbox"));
+  tlFetch(true);
+}
+function stopTimeline() { TL.on = false; }
+async function tlFetch(fit) {
+  const seq = ++TL.seq;
+  let j;
+  try { j = await api("api/timeline?" + new URLSearchParams({q: S.q, coll: S.coll, reg: TL.reg ? "1" : "0"})); }
+  catch (e) { toast(e.message, 4000); return; }
+  if (seq !== TL.seq || !TL.on) return;
+  TL.ev = j.events; TL.lanes = j.lanes; TL.today = j.today; TL.more = j.more; TL.filtered = j.filtered;
+  TL.key = S.q + "|" + S.coll + "|" + TL.reg;
+  if (fit) tlFit();
+  tlDraw();
+}
+function tlFit() {
+  if (!TL.ev.length) { TL.v0 = TL.today - 10; TL.v1 = TL.today + 1; return; }
+  let a = Infinity, b = -Infinity;
+  for (const e of TL.ev) { a = Math.min(a, e[0]); b = Math.max(b, e[1] == null ? e[0] : e[1]); }
+  const pad = Math.max(0.5, (b - a) * 0.04);
+  TL.v0 = a - pad; TL.v1 = b + pad;
+}
+const TL_LEFT = 120, TL_TOP = 28, TL_AXIS = 24;
+function tlX(t) { return TL_LEFT + (t - TL.v0) / (TL.v1 - TL.v0) * (TL.cv.clientWidth - TL_LEFT - 12); }
+function tlT(x) { return TL.v0 + (x - TL_LEFT) / (TL.cv.clientWidth - TL_LEFT - 12) * (TL.v1 - TL.v0); }
+function tlLabel(t, span) {
+  const y = Math.floor(t);
+  if (span > 3) return y < 0 ? T("{y} BC", {y: -y}) : String(y);
+  const d = new Date(Date.UTC(y, 0, 1) + (t - y) * 365.25 * 864e5);
+  return d.toISOString().slice(0, span > 0.3 ? 7 : 10);
+}
+function tlDraw() {
+  if (!TL.on || !TL.cv) return;
+  cancelAnimationFrame(TL.job);
+  TL.job = requestAnimationFrame(() => {
+    const cv = TL.cv, W = cv.clientWidth, H = cv.clientHeight, dpr = devicePixelRatio || 1, C = TL.C;
+    if (!W || !H) return;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    g.font = "12px " + C.mono;
+    const lanes = TL.lanes, lh = Math.max(26, (H - TL_TOP - TL_AXIS) / Math.max(1, lanes.length)), row = {};
+    lanes.forEach(([k, l], i) => {
+      row[k] = TL_TOP + i * lh;
+      g.fillStyle = C.soft; g.fillText(l, 10, row[k] + 16);
+      g.strokeStyle = C.rule; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(TL_LEFT, row[k] + lh - 0.5); g.lineTo(W, row[k] + lh - 0.5); g.stroke();
+    });
+    // the axis: ticks at a round step for the span shown
+    const span = TL.v1 - TL.v0, steps = [1 / 365, 7 / 365, 1 / 12, 0.25, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000];
+    const step = steps.find(s => (W - TL_LEFT) / (span / s) >= 80) || 5000;
+    g.fillStyle = C.faint;
+    for (let t = Math.ceil(TL.v0 / step) * step; t <= TL.v1; t += step) {
+      const x = tlX(t);
+      g.fillRect(x, TL_TOP, 1, H - TL_TOP - TL_AXIS);
+      g.fillText(tlLabel(t, span), x + 3, H - 8);
+    }
+    if (TL.today >= TL.v0 && TL.today <= TL.v1) { g.fillStyle = C.warn; g.fillRect(tlX(TL.today), TL_TOP - 6, 1.5, H - TL_TOP - TL_AXIS + 6); }
+    // the events: a span is a bar, a moment a tick, each with its label while
+    // there is room; packed in rows within the lane, the first row free there
+    TL.hit = [];
+    const ends = {}, RH = 17, rows = Math.max(1, Math.floor((lh - 6) / RH));
+    g.save(); g.beginPath(); g.rect(TL_LEFT, 0, W - TL_LEFT, H); g.clip();
+    g.textBaseline = "middle";
+    for (const e of TL.ev) {
+      const x0 = tlX(e[0]), x1 = e[1] == null ? x0 : tlX(e[1]);
+      if (x1 < TL_LEFT - 2 || x0 > W + 2 || row[e[2]] == null) continue;
+      const end = ends[e[2]] = ends[e[2]] || [];
+      let slot = 0;
+      while (slot < rows - 1 && (end[slot] || -1e9) > x0 - 3) slot++;
+      const full = (end[slot] || -1e9) > x0 - 3;        // no free row: drawn, not named
+      const y = row[e[2]] + 6 + slot * RH, sel = TL.hover === e;
+      g.fillStyle = sel ? C.accent : e[2] === "calendar" ? C.warn : C.ink;
+      g.globalAlpha = sel ? 1 : 0.75;
+      if (e[1] == null) g.fillRect(x0 - 1, y + 3, 3, 9); else g.fillRect(x0, y + 5, Math.max(2, x1 - x0), 5);
+      let right = Math.max(x0, x1) + 3;
+      if (!full) {
+        const label = e[4].length > 48 ? e[4].slice(0, 47) + "…" : e[4];
+        g.globalAlpha = sel ? 1 : 0.85;
+        g.fillStyle = sel ? C.accent : C.soft;
+        g.fillText(label, right + 3, y + 8);
+        right += 6 + g.measureText(label).width;
+      }
+      end[slot] = Math.max(end[slot] || -1e9, right);
+      TL.hit.push([Math.min(x0, x1) - 3, Math.max(x0, x1) + 3, y, y + RH - 2, e]);
+    }
+    g.restore(); g.globalAlpha = 1; g.textBaseline = "alphabetic";
+    $("#tlnote").textContent = TL.ev.length ? "" : T(TL.filtered ? "Nothing dated in what the search finds." : "Nothing dated yet.");
+    $("#tlinfo").textContent = T("{n} dated", {n: TL.ev.length}) + (TL.more ? " (+" + TL.more + ")" : "") +
+      " · " + tlLabel(TL.v0, span) + " – " + tlLabel(TL.v1, span);
+  });
+}
+function tlAt(e) {
+  const r = TL.cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  for (let i = TL.hit.length - 1; i >= 0; i--) { const h = TL.hit[i]; if (x >= h[0] && x <= h[1] && y >= h[2] && y <= h[3]) return h[4]; }
+  return null;
+}
+function tlHover(e) {
+  const h = tlAt(e);
+  if (h === TL.hover) return;
+  TL.hover = h;
+  $("#tlwho").textContent = h ? h[5] + " · " + h[4] : "";
+  TL.cv.style.cursor = h ? "pointer" : "grab";
+  tlDraw();
+}
+function tlKey(e) {
+  const span = TL.v1 - TL.v0;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { const d = (e.key === "ArrowLeft" ? -1 : 1) * span * 0.15; TL.v0 += d; TL.v1 += d; tlDraw(); return true; }
+  if (e.key === "Home") { tlFit(); tlDraw(); return true; }
+  if (e.key === "t") { TL.v0 = TL.today - span / 2; TL.v1 = TL.today + span / 2; tlDraw(); return true; }
+  if (e.key === "r") { TL.reg = !TL.reg; showTimeline(); return true; }
+  return false;
+}
+
+/* ---------------------------------------------------------------- the monads
+   What the records share without being linked, as the window's monads: the
+   record in the middle, the others at the distance of how clearly it
+   perceives them, what it perceives through the same word on the same side;
+   no lines. The pointer over a disc tints the others as that one perceives
+   them. Discs glide to their new places when the middle changes. */
+const MO = {on: false, id: "", breadth: 1, kind: "all", items: [], sees: {}, hover: null, center: null};
+function showMonads(id) {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null;
+  MO.id = id || MO.center || "";
+  document.title = T("Monads") + " · Kustos";
+  if (!MO.on || !$("#mosvg")) {
+    const kinds = ["all", "person", "org", "concept", "form", "source"];
+    $("#rec").innerHTML = `<div class="graph"><div class="gbar"><div class="grow-row">` +
+      `<button class="btn quiet back" data-act="back">&#8249; ${esc(T("Back"))}</button><span class="grow"></span>` +
+      `<span class="seg">` + [0, 1, 2].map(b => `<button data-act="mo-b" data-b="${b}" aria-pressed="${b === MO.breadth}">${[24, 40, 64][b]}</button>`).join("") + `</span>` +
+      `<button class="btn" data-act="mo-open">${esc(T("Open"))}</button></div>` +
+      `<div class="grow-row"><span class="seg">` + kinds.map(k => `<button data-act="mo-k" data-k="${k}" aria-pressed="${k === MO.kind}">${esc(k === "all" ? T("All") : (BOOT.kindLabels[k] || k))}</button>`).join("") + `</span></div></div>` +
+      `<div class="gcanvas"><svg id="mosvg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(T("Monads"))}"></svg>` +
+      `<div class="ghint">${esc(T("click: to the middle · double-click: open"))}</div><div class="gnote" id="monote"></div></div>` +
+      `<div class="gstatus"><span class="who" id="mowho"></span><span id="moinfo"></span></div></div>`;
+    MO.on = true;
+    const svg = $("#mosvg");
+    svg.addEventListener("click", e => { const d = e.target.closest("[data-mo]"); if (d) go("mo/" + d.dataset.mo); });
+    svg.addEventListener("dblclick", e => { const d = e.target.closest("[data-mo]"); if (d) { S.fromList = true; go("r/" + d.dataset.mo); } });
+    svg.addEventListener("pointerover", e => { const d = e.target.closest("[data-mo]"); moTint(d ? d.dataset.mo : null); });
+    svg.addEventListener("pointerleave", () => moTint(null));
+    new ResizeObserver(() => moPlace()).observe(svg);
+  }
+  moFetch();
+}
+function stopMonads() { MO.on = false; }
+async function moFetch() {
+  let j;
+  try { j = await api("api/monads?" + new URLSearchParams({id: MO.id, breadth: MO.breadth, kind: MO.kind})); }
+  catch (e) { toast(e.message, 4000); return; }
+  if (!MO.on) return;
+  MO.items = j.items; MO.sees = j.sees; MO.center = j.center;
+  if (j.center && j.center !== MO.id) history.replaceState(null, "", "#mo/" + j.center), here = location.hash;
+  $("#monote").textContent = j.note || "";
+  const C = gColors(), svg = $("#mosvg"), keep = new Set(j.items.map(i => i.id));
+  $$("[data-mo]", svg).forEach(g => { if (!keep.has(g.dataset.mo)) { g.style.opacity = "0"; setTimeout(() => g.remove(), 520); } });
+  for (const it of j.items) {
+    let g = svg.querySelector(`[data-mo="${CSS.escape(it.id)}"]`);
+    if (!g) {
+      g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      g.dataset.mo = it.id;
+      g.innerHTML = `<circle r="1" fill="${C.ink}" stroke="${C.rule}"></circle><text text-anchor="middle" font-size="12" fill="${C.soft}"></text>`;
+      g.style.transition = "transform .52s cubic-bezier(.2,.7,.2,1), opacity .4s";
+      g.style.cursor = "pointer";
+      g.style.transform = `translate(${svg.clientWidth / 2}px, ${svg.clientHeight / 2}px)`;
+      svg.appendChild(g);
+      g.getBoundingClientRect();          // a new disc grows out of the middle
+    }
+    g.style.opacity = "1";
+    g.querySelector("text").textContent = it.label;
+  }
+  const mid = svg.querySelector(`[data-mo="${CSS.escape(j.center || "")}"]`);
+  if (mid) svg.appendChild(mid);
+  const c = j.items[0];
+  $("#mowho").textContent = c ? c.label : "";
+  $("#moinfo").textContent = T("{n} perceived", {n: Math.max(0, j.items.length - 1)});
+  moPlace();
+  moTint(null);
+}
+function moPlace() {
+  const svg = $("#mosvg");
+  if (!svg) return;
+  const W = svg.clientWidth, H = svg.clientHeight, rx = W / 2 - 70, ry = H / 2 - 34, size = Math.min(1.4, Math.max(0.7, Math.min(W, H) / 700));
+  for (const it of MO.items) {
+    const g = svg.querySelector(`[data-mo="${CSS.escape(it.id)}"]`);
+    if (!g) continue;
+    const r = it.r * size;
+    g.style.transform = `translate(${W / 2 + it.x * rx}px, ${H / 2 + it.y * ry}px)`;
+    g.querySelector("circle").setAttribute("r", r);
+    const t = g.querySelector("text");
+    t.setAttribute("y", r + 14);
+    t.setAttribute("font-size", it.id === MO.center ? 15 : 12);
+  }
+}
+function moTint(id) {
+  const C = gColors(), view = id || MO.center, seen = MO.sees[view] || {}, svg = $("#mosvg");
+  if (!svg) return;
+  MO.hover = id;
+  for (const it of MO.items) {
+    const g = svg.querySelector(`[data-mo="${CSS.escape(it.id)}"]`);
+    if (!g) continue;
+    const k = it.id === view ? 1 : (seen[it.id] || 0);
+    const c = g.querySelector("circle"), t = g.querySelector("text");
+    c.setAttribute("fill", mix(C.paper, it.id === view ? C.accent : C.ink, 0.12 + 0.78 * k));
+    c.style.transition = "fill .16s";
+    t.setAttribute("fill", k >= 0.5 ? C.ink : C.soft);
+    t.style.display = k >= 0.5 || it.id === view || it.id === MO.center || it.r > 14 ? "" : "none";
+  }
+  const it = MO.items.find(i => i.id === id);
+  $("#mowho").textContent = it ? it.label + (it.words.length ? " · " + it.words.join(", ") : "") : ((MO.items[0] || {}).label || "");
+}
+
+/* ---------------------------------------------------------------- settings: link types
+   The window's settings tab: every type, the program's, the base's own and
+   the atypical ones (written on cards without being in the table), with what
+   the program does with each. An atypical one can be promoted to a type of
+   the base, or merged into another; a base's own one changed or removed. */
+const RL = {rows: [], ends: [], merge: null};
+async function showRels() {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null;
+  document.title = T("Link types") + " · Kustos";
+  try { Object.assign(RL, await api("api/rels")); } catch (e) { toast(e.message, 4000); return; }
+  relsRender();
+}
+function relsRender() {
+  const kindLab = {program: T("program"), own: T("this base"), atypical: T("atypical")};
+  const rows = RL.rows.map((r, i) => `<tr><td><b>${esc(r.rel)}</b><div class="fn">${esc(r.label)}</div></td>` +
+    `<td class="m">${esc(kindLab[r.kind] || r.kind)}</td><td class="m">${esc(r.from)} → ${esc(r.to)}${r.symmetric ? " ⇄" : ""}</td>` +
+    `<td class="m">${r.uses}</td><td class="fn">${r.functions.map(esc).join("<br>")}` +
+    (r.seen.length ? esc(T("links seen: ")) + r.seen.map(([a, b, n]) => esc(`${a} → ${b} (${n})`)).join(", ") : "") +
+    (r.note ? `<div>${esc(r.note)}</div>` : "") + `</td><td>` +
+    (r.kind !== "program" ? `<button class="btn quiet" data-act="rl-edit" data-i="${i}">${esc(r.kind === "own" ? T("Edit") : T("Promote"))}</button>` : "") +
+    (r.kind !== "program" ? `<button class="btn quiet" data-act="rl-merge" data-i="${i}">${esc(T("Merge into…"))}</button>` : "") +
+    (r.kind === "own" ? `<button class="btn quiet danger" data-act="rl-del" data-i="${i}">${esc(T("Remove"))}</button>` : "") +
+    `</td></tr>`).join("");
+  $("#rec").innerHTML = head(`<button class="btn" data-act="rl-new">${esc(T("New type"))}</button>`) +
+    `<div class="card"><h1 class="title">${esc(T("Link types"))}</h1><div id="rlform"></div>` +
+    `<table class="rels"><tr><th>${esc(T("type"))}</th><th></th><th>${esc(T("ends"))}</th><th>${esc(T("uses"))}</th><th>${esc(T("what it does"))}</th><th></th></tr>${rows}</table></div>`;
+}
+function relsForm(r) {
+  const ends = RL.ends.map(e => `<option>${esc(e)}</option>`).join("");
+  $("#rlform").innerHTML = `<div class="relform">` +
+    `<input id="rl-rel" placeholder="rel" value="${esc(r ? r.rel : "")}"${r ? " readonly" : ""}>` +
+    `<input id="rl-from" list="rl-ends" placeholder="${esc(T("from"))}" value="${esc(r && r.from ? r.from : (r && r.seen[0] ? r.seen[0][0] : "*"))}">` +
+    `<input id="rl-to" list="rl-ends" placeholder="${esc(T("to"))}" value="${esc(r && r.to ? r.to : (r && r.seen[0] ? r.seen[0][1] : "*"))}">` +
+    `<input id="rl-label" placeholder="${esc(T("label"))}" value="${esc(r && r.kind === "own" ? r.label : "")}">` +
+    `<input id="rl-note" placeholder="${esc(T("note"))}" value="${esc(r ? r.note : "")}">` +
+    `<label><input type="checkbox" id="rl-sym"${r && r.symmetric ? " checked" : ""}> ${esc(T("symmetric"))}</label>` +
+    `<datalist id="rl-ends">${ends}</datalist>` +
+    `<button class="btn primary" data-act="rl-save">${esc(T("Save"))}</button></div>`;
+}
+async function relsSave() {
+  const body = {rel: $("#rl-rel").value.trim(), from: $("#rl-from").value.trim(), to: $("#rl-to").value.trim(),
+                label: $("#rl-label").value.trim(), note: $("#rl-note").value.trim(), symmetric: $("#rl-sym").checked};
+  try { const j = await api("api/rels/save", body); Object.assign(RL, j.rels); relsRender(); toast(j.message); }
+  catch (e) { toast(e.message, 6000); }
+}
+async function relsMerge(i) {
+  const r = RL.rows[i], to = prompt(T("Merge every {rel} link into which type?", {rel: r.rel}));
+  if (!to) return;
+  try {
+    const plan = await api("api/rels/merge", {old: r.rel, new: to.trim()});
+    if (!confirm(plan.message + "\n" + T("Write it?"))) return;
+    const j = await api("api/rels/merge", {old: r.rel, new: to.trim(), apply: true});
+    Object.assign(RL, j.rels); relsRender(); toast(j.message);
+  } catch (e) { toast(e.message, 6000); }
+}
+async function relsDelete(i) {
+  const r = RL.rows[i];
+  if (!confirm(T("Remove the type {rel}? Its links stay, atypical again.", {rel: r.rel}))) return;
+  try { const j = await api("api/rels/delete", {rel: r.rel}); Object.assign(RL, j.rels); relsRender(); toast(j.message); }
+  catch (e) { toast(e.message, 6000); }
 }
 function closeRecord() {
   const wasOpen = document.body.classList.contains("open");
@@ -14736,7 +15473,10 @@ function renderRecord(changed) {
                 r.coll === "notes" ? T("file") + ": " + (r.file || T("(the file is made on saving)")) : ""];
   out.push(`<div class="foot">${foot.filter(Boolean).map(esc).join("<br>")}</div>`);
   const geo = r.form && String(r.form.geo || "").trim();
-  $("#rec").innerHTML = head(`<button class="btn quiet" data-act="graph">${esc(T("Graph"))}</button>` +
+  const long = Object.keys(r.html || {}).length || (r.log && r.log.length > 3);
+  $("#rec").innerHTML = head((long ? `<button class="btn quiet" data-act="read">${esc(T("Read"))}</button>` : "") +
+                            `<button class="btn quiet" data-act="monads">${esc(T("Monads"))}</button>` +
+                            `<button class="btn quiet" data-act="graph">${esc(T("Graph"))}</button>` +
                             (geo ? `<button class="btn quiet" data-act="map">${esc(T("Map"))}</button>` : "") +
                             (r.proposal ? `<button class="btn primary" data-act="sign">${esc(T("Sign"))}</button>` : "") +
                             `<button class="btn" data-act="edit">${esc(T("Edit"))}</button>`) +
@@ -15207,6 +15947,11 @@ function newSheet() {
 function menuSheet() {
   openSheet(`<div class="grid"><button class="btn" data-act="practice">${esc(T("Practice"))}</button>` +
     `<button class="btn" data-act="graph0">${esc(T("Link graph"))}</button>` +
+    `<button class="btn" data-act="monads0">${esc(T("Monads"))}</button>` +
+    `<button class="btn" data-act="timeline">${esc(T("Timeline"))}</button>` +
+    `<button class="btn" data-act="book0">${esc(T("Logbook"))}</button>` +
+    `<button class="btn" data-act="dust">${esc(T("Dust off"))}</button>` +
+    `<button class="btn" data-act="rels">${esc(T("Link types"))}</button>` +
     `<button class="btn" data-act="map0">${esc(T("Map"))}</button>` +
     `<button class="btn" data-act="links">${esc(T("Links"))}</button>` +
     `<a class="btn" href="health" target="_blank" rel="noopener">${esc(T("Health report"))}</a>` +
@@ -16859,6 +17604,29 @@ document.addEventListener("click", e => {
   }
   else if (act === "tab") { S.coll = b.dataset.coll; loadList(false); }
   else if (act === "rail") railPick(b.dataset.tok, b.dataset.coll);
+  else if (act === "read") readOpen();
+  else if (act === "read-x") readClose();
+  else if (act === "dust") dustOff();
+  else if (act === "timeline") { closeSheet(); S.fromList = true; go("tl"); }
+  else if (act === "tl-all") { tlFit(); tlDraw(); }
+  else if (act === "tl-today") { const s = TL.v1 - TL.v0; TL.v0 = TL.today - s / 2; TL.v1 = TL.today + s / 2; tlDraw(); }
+  else if (act === "tl-reg") { TL.reg = !TL.reg; showTimeline(); }
+  else if (act === "book0") { closeSheet(); S.fromList = true; go("book" + (S.sel ? "/" + S.sel : "")); }
+  else if (act === "bk-chap") { B.chapter = b.dataset.k; B.page = 0; B.sel = 0; bookFetch(); }
+  else if (act === "bk-line") { B.sel = +b.dataset.i; $$(".book .line").forEach((x, n) => x.setAttribute("aria-current", String(n === B.sel))); bookFacing(); }
+  else if (act === "bk-turn") bookTurn(+b.dataset.d);
+  else if (act === "bk-open") bookOpen();
+  else if (act === "monads") { S.fromList = true; go("mo/" + S.rec.id); }
+  else if (act === "monads0") { closeSheet(); S.fromList = true; go("mo/" + (S.sel || "")); }
+  else if (act === "mo-b") { MO.breadth = +b.dataset.b; $$('[data-act="mo-b"]').forEach(x => x.setAttribute("aria-pressed", String(+x.dataset.b === MO.breadth))); moFetch(); }
+  else if (act === "mo-k") { MO.kind = b.dataset.k; $$('[data-act="mo-k"]').forEach(x => x.setAttribute("aria-pressed", String(x.dataset.k === MO.kind))); moFetch(); }
+  else if (act === "mo-open") { if (MO.center) { S.fromList = true; go("r/" + MO.center); } }
+  else if (act === "rels") { closeSheet(); S.fromList = true; go("rels"); }
+  else if (act === "rl-new") relsForm(null);
+  else if (act === "rl-edit") relsForm(RL.rows[+b.dataset.i]);
+  else if (act === "rl-save") relsSave();
+  else if (act === "rl-merge") relsMerge(+b.dataset.i);
+  else if (act === "rl-del") relsDelete(+b.dataset.i);
   else if (act === "theme") {
     if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
     api("api/theme", {theme: b.dataset.k}).then(() => location.reload(), e => toast(e.message, 4000));
@@ -16971,7 +17739,8 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (e.key === "Escape") {
-    if (!$("#sheet").hidden) closeSheet();
+    if (!$("#reader").hidden) readClose();
+    else if (!$("#sheet").hidden) closeSheet();
     else if (S.edit && S.rec && S.rec.id && (!S.dirty || confirm(T("Discard the changes made here?")))) {
       S.edit = null; S.dirty = false; renderRecord();
     }
@@ -16981,6 +17750,10 @@ document.addEventListener("keydown", e => {
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (G.on && gKey(e)) return;
   if (M.on && mKey(e)) return;
+  if (TL.on && tlKey(e)) { e.preventDefault(); return; }
+  if ($(".book") && bookKey(e)) { e.preventDefault(); return; }
+  if (e.key === "d") { dustOff(); return; }
+  if (e.key === "r" && S.rec && S.rec.id && !S.edit) { readOpen(); return; }
   if (e.key === "/") { e.preventDefault(); if (document.body.classList.contains("open") && innerWidth < 900) go(""); $("#q").focus(); }
   else if (e.key === "e" && S.rec && S.rec.id && !S.edit) startEdit();
   else if (e.key === "n") newSheet();
@@ -33066,6 +33839,38 @@ def main():
 # must match on both sides.
 
 PT = {
+    'Dust off': 'Tirar o pó',
+    'Everything': 'Tudo',
+    'Link types': 'Tipos de ligação',
+    'Logbook': 'Livro de registro',
+    'Merge every {rel} link into which type?': 'Fundir todas as ligações {rel} em qual tipo?',
+    'New type': 'Novo tipo',
+    'Promote': 'Promover',
+    'Read': 'Ler',
+    'Remove': 'Remover',
+    'Remove the type {rel}? Its links stay, atypical again.': 'Remover o tipo {rel}? As ligações ficam, atípicas de novo.',
+    'Today': 'Hoje',
+    'When registered': 'Quando registrado',
+    'Write it?': 'Gravar?',
+    'a cancelled number': 'número cancelado',
+    'click: to the middle · double-click: open': 'clique: ao centro · duplo clique: abrir',
+    'ends': 'pontas',
+    'from': 'de',
+    'label': 'rótulo',
+    'links seen: ': 'ligações vistas: ',
+    'note': 'nota',
+    'page {n} of {total}': 'página {n} de {total}',
+    'program': 'programa',
+    'symmetric': 'simétrico',
+    'this base': 'desta base',
+    'to': 'para',
+    'uses': 'usos',
+    'what it does': 'o que faz',
+    'wheel: zoom · drag: move · click: open': 'roda: zoom · arrastar: mover · clique: abrir',
+    '{n} dated': '{n} datados',
+    '{n} perceived': '{n} percebidos',
+    'Nothing dated in what the search finds.': 'Nada datado no que a busca encontra.',
+    'Nothing dated yet.': 'Nada datado ainda.',
     "Theme": "Tema",
     "Record timings": "Registrar tempos",
     "Timings are written to {path}": "Os tempos são gravados em {path}",

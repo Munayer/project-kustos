@@ -53,11 +53,11 @@ the path finder with its steps written out.
 1. Download `_kustos.py` and `_kustos.cmd` onto an empty folder.
 2. Open `_kustos.cmd` to start using: it serves the web page on 127.0.0.1:8585
    and opens it in Firefox (or in your browser, when Firefox is not there); a
-   second double-click reuses the page already served. `_kustos_tk.cmd` opens
-   the Tk window, which still has the monads, the timeline and the logbook
-   (`_kustos_logbook.cmd` reads the base as a logbook, read-only; inside the
-   window, `Ctrl+B` opens the logbook on the current entry and `Enter` in the
-   logbook brings an entry back). Both can be open on the same base. The empty
+   second double-click reuses the page already served. The page has the
+   timeline, the logbook, the monads, reading mode, dust off and the link
+   types too (the menu `⋯`). `_kustos_tk.cmd` opens the Tk window, the
+   program as it was before the page (`_kustos_logbook.cmd` its logbook).
+   Both can be open on the same base. The empty
    folder will be the locus of files.
    On Windows you can also make a shortcut to `pythonw.exe "<folder>\_kustos.py"` with
    `kustos.ico` as its icon (`python tools/make_icon.py` draws it) and pin it to the
@@ -388,7 +388,19 @@ It refuses any folder it did not make, so it never touches a real base.
   domain, source type, health and things, each with how many of the search's
   records it holds; a click puts its words in the search (`kind:concept`,
   `dom:c_…`, `due:2026-12-20`, `is:todo`, `circle:none`…), a second takes
-  them out. Search with the same operators as the window, the five
+  them out.
+  Its menu (`⋯`) also opens the **timeline** (everything dated, in lanes,
+  following the search: the wheel zooms, dragging moves, a click opens;
+  Home, `t` today, `r` when registered), the **logbook** (the register page
+  by page, every number in it, or a collection in the index's order, with
+  the chosen line's record on the facing page: ← → ↑ ↓ Enter, 1-7 the
+  chapters), the **monads** (what a record shares with the others without a
+  link, as in the window; also *Monads* on a record), the **link types**
+  (the window's settings: promote an atypical type, merge one into another,
+  change or remove a type of the base) and **dust off** (`d`: the record of
+  the list gone longest without a visit; a record left open four seconds on
+  the page is a visit, as in the window). *Read* (or `r`) on a record shows
+  its long texts at a reading measure; Esc closes. Search with the same operators as the window, the five
   collections as tabs, every record readable and editable, new records of
   every kind, and on the card quick entries: a line in a person's LOG, a
   reading, a session; tick a task and it goes to the log. The fields hold the
