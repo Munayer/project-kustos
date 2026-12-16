@@ -68,6 +68,13 @@ USAGE
     python _kustos.py voices [list LANG | get LANG [VOICE] | make [LANG] | remove LANG]
                                       Piper's voices for Practice (pip install piper-tts)
     python _kustos.py doctor          check the structure, change nothing
+    python _kustos.py checkpoint [name]
+                                      before a round of changes to the program: a dated
+                                      copy of _kustos.py and _kustos.json in _kustos_old/
+                                      and the doctor's count to start from
+    python _kustos.py cell [new [seed] | trace [days]] [--at YYYY-MM-DD]
+                                      the cell (cellula) that lives on the base, and
+                                      what it asks for; `new` gives birth, once per base
     python _kustos.py doctor --observe [--days N]
                                       the audit of the observing, read-only: what was
                                       re-observed, forms in conflict, criteria without a
@@ -7237,6 +7244,500 @@ def cmd_set(rest):
     return 1 if edit_report(before, load_json()) else 0
 
 
+# ================================================================ checkpoint
+#
+# Before a round of changes to the program (a change block): a dated copy of
+# _kustos.py and _kustos.json in _kustos_old/, and the doctor's count to
+# start from. Safe while Kustos is open: write_json only ever replaces the
+# JSON whole, so the copy is one saved state. Nothing is overwritten or
+# deleted; undoing is copying the program back by hand.
+
+def checkpoint(name=""):
+    """Takes the copies; returns the lines to show."""
+    name = re.sub(r"[^\w-]", "", name or "")[:40] or "checkpoint"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    OLD_DIR.mkdir(exist_ok=True)
+    py = OLD_DIR / f"{STEM}.before-{name}.{stamp}.py"
+    js = OLD_DIR / f"{STEM}.before-{name}.{stamp}.json"
+    if py.exists() or js.exists():
+        raise ValueError(tr("A checkpoint of that name was taken this very second; try again."))
+    raw = None
+    for _ in range(3):              # a save between the read and the check: read again
+        raw = JSON_FILE.read_bytes() if JSON_FILE.exists() else b""
+        try:
+            json.loads(raw or b"{}")
+            break
+        except ValueError:
+            raw = None
+            time.sleep(0.2)
+    if raw is None:
+        raise ValueError(tr("The base could not be read whole; nothing was copied."))
+    shutil.copy2(Path(__file__).resolve(), py)
+    js.write_bytes(raw)
+    errors, warnings = check(load_json())
+    lines = [tr("Copies in {folder}:", folder=OLD_DIR.name), "  " + py.name, "  " + js.name, "",
+             tr("The doctor to start from: {e} errors, {w} warnings.", e=len(errors), w=len(warnings)), "",
+             tr("To undo the program: copy {copy} back over {stem}.py (Kustos closed).", copy=py.name, stem=STEM)]
+    others = other_locks()
+    if others:
+        lines += ["", tr("Also open on: ") + ", ".join(o.get("host") or "?" for o in others)]
+    return lines
+
+
+def cmd_checkpoint(rest):
+    try:
+        print("\n" + "\n".join(checkpoint(rest[0] if rest else "")) + "\n")
+    except (OSError, ValueError) as e:
+        print(e)
+        return 1
+    return 0
+
+
+# ================================================================ cellula
+#
+# A simulated cell that lives on the base: a coarse-grained autopoietic model
+# (after Varela, Maturana & Uribe 1974, and McMullin 2004) with adaptivity
+# (Di Paolo 2005). The membrane is a ring of segments, one arc per
+# collection. Inside it a catalyst turns substrate into links, and the links
+# repair the membrane; holes let the catalyst leak, so a torn membrane
+# repairs itself more slowly. That closed loop is the cell.
+#
+# The base is its environment. Linked, sourced and visited work feeds the arc
+# of its collection; disorder in that collection (orphans, cold records,
+# links without a reason) wears the arc down, and fresh records left unlinked
+# are undigested intake that slows the catalyst. When its own reading of the
+# trend says an arc will cross its limit soon, the cell asks for next steps,
+# naming the records.
+#
+# One shared organism: the cell keeps no running state. Every run rebuilds
+# it, day by day since its birth, from what every machine already shares --
+# the logs, the base and the visit files -- so the same files give the same
+# cell anywhere. It does not die: neglect makes it wither towards a dormant
+# core, food brings it back, slowly. An empty collection has no arc.
+#
+# Files: CELL_FILE (birth: seed and day, written once by `cell new`) and
+# CELL_VISITS (the days of the visits this machine saw; the seen files keep
+# only each record's last visit). Nothing else is written; the JSON and the
+# logs are only read. From the corpus it reads reading dates, never values.
+
+CELL_FILE = BASE / f"{STEM}.cell.json"
+CELL_VISITS = BASE / f"{STEM}.cell.visits.{HOST}.json"
+
+CELL_SEGS = 6           # membrane segments per arc
+CELL_STEPS = 24         # integration steps per day
+CELL_LIMIT = 0.50       # the viability limit the cell watches
+CELL_FLOOR = 0.08       # the dormant core: an arc withers to here, never below
+CELL_BIRTH = 0.80       # integrity of a new arc
+CELL_HORIZON = 7        # how far ahead the cell projects its own trend
+CELL_MAX_ASKS = 3
+CELL_COLD_DAYS = 30     # unvisited this long is cold (as dust off)
+CELL_FRESH_DAYS = 30    # a record this young and still unlinked is undigested
+
+CELL_D0, CELL_D1 = 0.012, 0.034            # decay: base rate + rate per unit of disorder
+CELL_KCAT, CELL_REPAIR = 1.2, 0.15         # catalysis; integrity one link restores
+CELL_KREG, CELL_KLEAK, CELL_KMIN = 0.6, 0.8, 0.05
+CELL_KGERM = 0.5                           # substrate wakes a dormant catalyst
+CELL_SEEP = 0.05                           # substrate lost per day
+CELL_PERCEIVE = 0.03                       # noise in the cell's reading of itself
+
+# food: what one act in the base is worth to its arc
+CELL_FOOD_NEW, CELL_FOOD_NEW_SOURCED, CELL_FOOD_EDIT = 0.5, 1.0, 0.3
+CELL_FOOD_LINK, CELL_FOOD_LINK_ATYPICAL, CELL_FOOD_LINK_FAR_END = 1.0, 0.5, 0.5
+CELL_FOOD_VISIT = 0.1
+
+CELL_STATES = {"thriving": "thriving", "steady": "steady", "dormant": "dormant",
+               "recovering": "recovering", "withering": "withering"}
+
+
+def _cell_day(iso):
+    return (iso or "")[:10]
+
+
+def _cell_write(path, obj):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def cell_genesis():
+    """(born, seed), or None; with Syncthing's copies of two births at once,
+    the earliest birth wins, then the lowest seed, on every machine alike."""
+    found = []
+    for path in [CELL_FILE, *BASE.glob(f"{STEM}.cell.sync-conflict-*.json")]:
+        try:
+            g = json.loads(path.read_text(encoding="utf-8"))
+            found.append((g["born"], int(g["seed"])))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return min(found) if found else None
+
+
+def cell_birth(seed=None):
+    """Gives birth (once per base); returns the line to show."""
+    if cell_genesis():
+        raise ValueError(tr("A cell already lives on this base. There is one per base."))
+    seed = int(seed) if str(seed or "").isdigit() else random.SystemRandom().randrange(2 ** 32)
+    _cell_write(CELL_FILE, {"schema": "cell/1", "born": date.today().isoformat(), "seed": seed, "host": HOST})
+    return tr("Born today, seed {seed}. It lives on what the base already holds.", seed=seed)
+
+
+def cell_visits():
+    """{day: set(ids)} from every machine's file."""
+    out = {}
+    for path in BASE.glob(f"{STEM}.cell.visits.*.json"):
+        if ".sync-conflict-" in path.name:
+            continue
+        try:
+            got = json.loads(path.read_text(encoding="utf-8")).get("days", {})
+        except (OSError, ValueError, AttributeError):
+            continue
+        for d, ids in got.items():
+            out.setdefault(d, set()).update(ids)
+    return out
+
+
+def cell_note_visits():
+    """Adds the last visits the seen files hold now to this machine's file,
+    by day. Only this machine writes its own file: Syncthing has nothing to
+    merge."""
+    known = cell_visits()
+    try:
+        mine = json.loads(CELL_VISITS.read_text(encoding="utf-8")).get("days", {})
+    except (OSError, ValueError, AttributeError):
+        mine = {}
+    added = 0
+    for rid, t in seen_read().items():
+        d = _cell_day(t)
+        if d and rid not in known.get(d, ()):
+            mine.setdefault(d, []).append(rid)
+            added += 1
+    if added:
+        _cell_write(CELL_VISITS, {"host": HOST, "days": {d: sorted(v) for d, v in sorted(mine.items())}})
+
+
+def cell_typed(edge):
+    return edge.get("rel") in RELS and edge.get("certainty") != "atypical"
+
+
+class CellBase:
+    """The base as it stood on a day, rebuilt from the logs."""
+
+    def __init__(self):
+        self.recs = {}          # id -> (coll, rec)
+        self.out = {}           # id -> [edges starting there]
+        self.touched = {}       # id -> last day saved or visited
+        self.born = {}          # id -> day it entered the base
+
+    def coll_of(self, rid):
+        got = self.recs.get(rid)
+        return got[0] if got else None
+
+    def put(self, coll, rec, d, food):
+        rid = rec.get("id")
+        new = rid not in self.recs
+        self.recs[rid] = (coll, rec)
+        self.touched[rid] = d
+        if new:
+            self.born.setdefault(rid, d)
+            food[coll] += CELL_FOOD_NEW_SOURCED if rec.get("source") else CELL_FOOD_NEW
+        else:
+            food[coll] += CELL_FOOD_EDIT
+
+    def delete(self, rid):
+        self.recs.pop(rid, None)
+        self.out.pop(rid, None)
+        for rows in self.out.values():
+            rows[:] = [a for a in rows if a.get("to") != rid]
+
+    def set_edges(self, rid, edges, d, food):
+        before = {(a.get("rel"), a.get("to")) for a in self.out.get(rid, [])}
+        self.out[rid] = list(edges)
+        home = self.coll_of(rid)
+        for a in edges:
+            if (a.get("rel"), a.get("to")) in before:
+                continue
+            self.touched[rid] = d               # linking a record tends it
+            if home:
+                food[home] += CELL_FOOD_LINK if cell_typed(a) else CELL_FOOD_LINK_ATYPICAL
+            far = self.coll_of(a.get("to"))
+            if far:
+                food[far] += CELL_FOOD_LINK_FAR_END
+
+    def visit(self, rid, d, food):
+        coll = self.coll_of(rid)
+        if coll and self.touched.get(rid, "") < d:
+            self.touched[rid] = d
+            food[coll] += CELL_FOOD_VISIT
+
+    def last_touch(self, rid, coll, rec):
+        t = self.touched.get(rid, "")
+        if coll == "corpus":                    # a measure is tended by its readings
+            for r in rec.get("readings") or []:
+                if isinstance(r, dict):
+                    t = max(t, _cell_day(r.get("date")))
+        return t
+
+    def disorder(self, d):
+        """Per collection: orphans, cold, loose links, undigested intake, and
+        the lists the cell draws its asks from."""
+        linked = set()
+        for rid, rows in self.out.items():
+            if rows:
+                linked.add(rid)
+            linked.update(a.get("to") for a in rows)
+        cold_before = (date.fromisoformat(d) - timedelta(days=CELL_COLD_DAYS)).isoformat()
+        fresh_after = (date.fromisoformat(d) - timedelta(days=CELL_FRESH_DAYS)).isoformat()
+        env = {c: {"n": 0, "orphans": [], "cold": [], "loose": [], "fresh": 0, "links": 0} for c in COLLS}
+        for rid, (coll, rec) in self.recs.items():
+            if coll not in env:
+                continue
+            e = env[coll]
+            e["n"] += 1
+            touch = self.last_touch(rid, coll, rec)
+            if rid not in linked and not rec.get("source"):
+                e["orphans"].append((touch, rid))
+                if self.born.get(rid, "") > fresh_after:
+                    e["fresh"] += 1
+            if touch < cold_before:
+                e["cold"].append((touch, rid))
+            for a in self.out.get(rid, []):
+                e["links"] += 1
+                if not cell_typed(a) and not (a.get("why") or "").strip():
+                    e["loose"].append((touch, rid))
+        for e in env.values():
+            n = max(e["n"], 1)
+            e["orphan_share"] = len(e["orphans"]) / n
+            e["cold_share"] = len(e["cold"]) / n
+            e["loose_share"] = len(e["loose"]) / max(e["links"], 1)
+            e["entropy"] = 0.4 * e["orphan_share"] + 0.4 * e["cold_share"] + 0.2 * e["loose_share"]
+            e["toxin"] = e["fresh"] / (e["n"] + 10)
+        return env
+
+
+def cell_days(first, last):
+    """Yields (day, food per collection, disorder per collection, base) for
+    every day from `first` to `last`, the base as it stood at the day's end.
+    Days after the last log line bring no food."""
+    vault = read_vault(JSON_FILE) or blank_vault()
+    lines = [l for l in read_logs() if l.get("op") in ("put", "del", "edges")]
+    visits = cell_visits()
+    base = CellBase()
+    in_log = {l.get("id") for l in lines if l.get("op") == "put"}
+    edged = {l.get("id") for l in lines if l.get("op") == "edges"}
+    for coll in COLLS:                          # what is older than the logs
+        for rec in vault.get(coll, []):
+            if rec.get("id") not in in_log:
+                base.recs[rec["id"]] = (coll, rec)
+                base.touched[rec["id"]] = _cell_day(rec.get("updated_at"))
+                base.born[rec["id"]] = ""
+    for a in vault.get("edges", []):
+        if a.get("from") not in edged:
+            base.out.setdefault(a["from"], []).append(a)
+    i = 0
+    start = min(first, _cell_day(lines[0]["t"])) if lines else first
+    cur, end = date.fromisoformat(start), date.fromisoformat(last)
+    while cur <= end:
+        d = cur.isoformat()
+        food = {c: 0.0 for c in COLLS}
+        while i < len(lines) and _cell_day(lines[i].get("t")) <= d:
+            l = lines[i]
+            op, coll, rid = l.get("op"), l.get("coll"), l.get("id")
+            if op == "put" and coll in COLLS:
+                base.put(coll, l.get("rec") or {"id": rid}, d, food)
+            elif op == "del":
+                base.delete(rid)
+            elif op == "edges":
+                base.set_edges(rid, l.get("edges") or [], d, food)
+            i += 1
+        for rid in sorted(visits.get(d, ())):
+            base.visit(rid, d, food)
+        if d >= first:
+            yield d, food, base.disorder(d), base
+        cur += timedelta(days=1)
+
+
+class Cellula:
+    def __init__(self, seed):
+        self.body = random.Random(seed)             # chance in the chemistry
+        self.sense = random.Random(seed ^ 0x5EED)   # chance in its self-reading
+        self.arcs = {}          # coll -> [segment integrity]
+        self.sub = {}           # coll -> substrate near the arc
+        self.links = {}         # coll -> free links near the arc
+        self.cat = 0.8          # catalyst inside
+        self.read = {}          # coll -> [what the cell read of the arc, by day]
+        self.fed = {}           # coll -> [food, by day]
+
+    def closure(self):
+        segs = [x for arc in self.arcs.values() for x in arc]
+        return sum(segs) / len(segs) if segs else 0.0
+
+    def live(self, food, env):
+        for coll in COLLS:
+            if coll not in self.arcs and env[coll]["n"]:
+                self.arcs[coll] = [CELL_BIRTH] * CELL_SEGS      # the first record forms the arc
+                self.sub[coll] = self.links[coll] = 0.0
+                self.read[coll], self.fed[coll] = [], []
+        dt = 1.0 / CELL_STEPS
+        for _ in range(CELL_STEPS):
+            for coll, arc in self.arcs.items():
+                e = env[coll]
+                sub = self.sub[coll] + food[coll] * dt - self.sub[coll] * CELL_SEEP * dt
+                made = min(sub, CELL_KCAT * self.cat * sub / (sub + 1) / (1 + 4 * e["toxin"]) * dt)
+                self.sub[coll] = sub - made
+                free = self.links[coll] + made
+                damage = sum(1 - x for x in arc)
+                if damage > 0 and free > 0:
+                    mend = min(free * CELL_REPAIR, damage)
+                    free -= mend / CELL_REPAIR
+                    for j, x in enumerate(arc):
+                        arc[j] = x + mend * (1 - x) / damage
+                self.links[coll] = free * (1 - 0.1 * dt)
+                rate = CELL_D0 + CELL_D1 * e["entropy"]
+                for j, x in enumerate(arc):
+                    jitter = 1 + 0.5 * (self.body.random() - 0.5)
+                    arc[j] = min(1.0, max(CELL_FLOOR, x - rate * jitter * (x - CELL_FLOOR) * dt))
+            c = self.closure()
+            pool = sum(self.sub.values())
+            wake = CELL_KGERM * pool / (pool + 5)
+            self.cat += dt * ((CELL_KREG * c + wake) * (1 - self.cat) - CELL_KLEAK * (1 - c) * self.cat)
+            self.cat = max(CELL_KMIN, self.cat)
+        for coll, arc in self.arcs.items():
+            self.read[coll].append(sum(arc) / CELL_SEGS + self.sense.gauss(0, CELL_PERCEIVE))
+            self.fed[coll].append(food[coll])
+
+    def integrity(self, coll):
+        return sum(self.arcs[coll]) / CELL_SEGS
+
+    def trend(self, coll):
+        """Per day, as the cell reads itself (noise included)."""
+        r = self.read[coll]
+        back = min(CELL_HORIZON, len(r) - 1)
+        return (r[-1] - r[-1 - back]) / back if back else 0.0
+
+    def days_to_limit(self, coll):
+        now, t = self.read[coll][-1], self.trend(coll)
+        if now < CELL_LIMIT:
+            return 0.0
+        return (now - CELL_LIMIT) / -t if t < 0 else math.inf
+
+    def state(self):
+        c = self.closure()
+        if c >= 0.75:
+            return "thriving"
+        if c >= CELL_LIMIT:
+            return "steady"
+        if c <= CELL_FLOOR + 0.07:
+            return "dormant"
+        return "recovering" if sum(self.trend(x) for x in self.arcs) > 0 else "withering"
+
+
+def cell_asks(cell, env, base):
+    vault = read_vault(JSON_FILE) or blank_vault()
+    needy = sorted((cell.days_to_limit(c), cell.read[c][-1], c) for c in cell.arcs)
+    out = []
+    for horizon, _r, coll in needy:
+        if horizon > CELL_HORIZON or len(out) == CELL_MAX_ASKS:
+            break
+        e = env[coll]
+        weights = [(0.4 * e["orphan_share"], "orphans", tr("a link or a source")),
+                   (0.4 * e["cold_share"], "cold", tr("a new reading") if coll == "corpus" else tr("a visit")),
+                   (0.2 * e["loose_share"], "loose", tr("a reason, or a typed link"))]
+        _w, key, want = max(weights)
+        ids = list(dict.fromkeys(rid for _t, rid in sorted(e[key])))[:3]
+        when = (tr("is below its limit") if horizon == 0
+                else tr("reaches its limit in {n} days", n=f"{horizon:.0f}"))
+        out.append((coll, when, want, [(rid, cell_name(rid, base, vault)) for rid in ids]))
+    return out
+
+
+def cell_name(rid, base, vault):
+    rec = (base.recs.get(rid) or (None, {}))[1]
+    try:
+        return one_liner(label_any(rec, vault), 48)
+    except Exception:           # a name that does not read must not stop the cell
+        return rec.get("name") or rec.get("title") or ""
+
+
+def _cell_label(coll):
+    return tr(COLL_LABEL.get(coll, coll))
+
+
+def cell_report(until=None):
+    """(born?, the lines of the cell today, or as it was on `until`)."""
+    until = until or date.today().isoformat()
+    cell_note_visits()
+    g = cell_genesis()
+    if not g:
+        return False, [tr("No cell lives on this base yet: `_kustos.cmd cell new` (or Base › Cellula on the page) gives birth.")]
+    born, seed = g
+    cell, env, base = Cellula(seed), None, None
+    for _d, food, env, base in cell_days(born, until):
+        cell.live(food, env)
+    age = (date.fromisoformat(until) - date.fromisoformat(born)).days + 1
+    lines = [tr("cellula · {day} · day {age} since {born} · {state} · catalyst {cat}", day=until, age=age, born=born,
+                state=tr(CELL_STATES[cell.state()]), cat=f"{cell.cat:.2f}"), ""]
+    for coll in COLLS:
+        if coll not in cell.arcs:
+            lines.append(f"  {_cell_label(coll):10} {'-' * 10}  " + tr("no arc yet"))
+            continue
+        e, x = env[coll], cell.integrity(coll)
+        full = round(x * 10)
+        lines.append(f"  {_cell_label(coll):10} {'#' * full}{'.' * (10 - full)}  {x:.2f}  {cell.trend(coll):+.3f}/d  " +
+                     tr("fed {fed}  orphans {o}  cold {c}  loose {n}", fed=f"{sum(cell.fed[coll][-7:]):5.1f}",
+                        o=f"{e['orphan_share']:4.0%}", c=f"{e['cold_share']:4.0%}", n=len(e["loose"])))
+    wants = cell_asks(cell, env, base)
+    lines.append("")
+    if not wants:
+        lines.append("  " + tr("It asks for nothing now."))
+    for n, (coll, when, want, ids) in enumerate(wants, 1):
+        lines.append(f"  {n}. " + tr("{coll} {when}. It asks for {want}:", coll=_cell_label(coll), when=when, want=want))
+        lines += [f"       {rid}  {nm}" for rid, nm in ids]
+    return True, lines
+
+
+def cell_trace(until, span=30):
+    g = cell_genesis()
+    if not g:
+        return [tr("No cell lives on this base yet: `_kustos.cmd cell new` (or Base › Cellula on the page) gives birth.")]
+    cell, rows = Cellula(g[1]), []
+    for d, food, env, _b in cell_days(g[0], until):
+        cell.live(food, env)
+        rows.append((d, {c: cell.integrity(c) for c in cell.arcs}, cell.cat))
+    out = ["day         " + " ".join(f"{_cell_label(c):>8}" for c in COLLS) + "  catalyst"]
+    for d, arcs, cat in rows[-span:]:
+        out.append(d + "  " + " ".join(f"{arcs[c]:8.2f}" if c in arcs else f"{'-':>8}" for c in COLLS)
+                   + f"  {cat:8.2f}")
+    return out
+
+
+def cmd_cell(rest):
+    """cell [new [seed] | trace [days]] [--at YYYY-MM-DD]"""
+    until = date.today().isoformat()
+    if "--at" in rest:
+        at = rest.index("--at")
+        try:
+            until = date.fromisoformat(rest[at + 1]).isoformat()
+        except (IndexError, ValueError):
+            print(tr("--at takes a day: YYYY-MM-DD."))
+            return 1
+        rest = rest[:at] + rest[at + 2:]
+    word, more = (rest[0], rest[1:]) if rest else ("status", [])
+    if word == "new":
+        try:
+            print(cell_birth(more[0] if more else None))
+        except ValueError as e:
+            print(e)
+            return 1
+        return 0
+    if word == "trace":
+        cell_note_visits()
+        print("\n".join(cell_trace(until, int(more[0]) if more and more[0].isdigit() else 30)))
+        return 0
+    born, lines = cell_report(until)
+    print("\n" + "\n".join(lines) + "\n")
+    return 0 if born else 1
+
+
 # ================================================================ monad files
 # An instance is one observator's universe -- a monad. `export --observator
 # [<p_id>] <file.json>` writes, only when asked, what that person observed, for
@@ -11668,6 +12169,7 @@ WEB_STRINGS = (
     "close, or back", "turn the pages, choose a line, open it", "the logbook's chapters",
     "the timeline: today, when registered, everything",
     "list", "graph", "Graph of the cut", "The larger domains", "Cut",
+    "Cellula", "Give birth", "Checkpoint…", "Name of the checkpoint (what the change is):",
     "Maintenance", "maintenance", "next", "stop", "error", "warning",
     "{pos} of {total} · {e} with errors, {w} with warnings",
     "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
@@ -13121,6 +13623,17 @@ def web_history(rid):
     return {"title": tr("History · {label}", label=label_any(rec, data)), "text": _printed(cmd_history, rid)}
 
 
+def web_cell(at=""):
+    born, lines = cell_report(at or None)
+    return {"title": tr("Cellula"), "text": "\n".join(lines), "born": born}
+
+
+def web_checkpoint(name):
+    if WEB_REMOTE:
+        raise ValueError(tr("A checkpoint is taken only on the computer that serves Kustos."))
+    return {"title": tr("Checkpoint"), "text": "\n".join(checkpoint(name))}
+
+
 def web_doctor():
     """The structure, checked as the window's Base › Check structure does."""
     data = load_json()
@@ -13435,6 +13948,8 @@ def web_api(method, path, query, body):
             return 200, web_suggest(arg("id"), arg("line"), col)
         if method == "GET" and path == "/api/history":
             return 200, web_history(arg("id"))
+        if method == "GET" and path == "/api/cell":
+            return 200, web_cell(arg("at"))
         if method == "GET" and path == "/api/doctor":
             return 200, web_doctor()
         if method == "GET" and path == "/api/export":
@@ -13484,6 +13999,10 @@ def web_api(method, path, query, body):
             return 200, web_import_sources(body.get("name"), body.get("text"))
         if path == "/api/rename":
             return 200, web_rename(str(body.get("id") or ""), body.get("new"))
+        if path == "/api/cell/new":
+            return 200, {"message": cell_birth()}
+        if path == "/api/checkpoint":
+            return 200, web_checkpoint(str(body.get("name") or ""))
         if path == "/api/open-file":
             return 200, web_open_file(str(body.get("id") or ""), str(body.get("name") or ""))
         if path == "/api/seen":                # a record looked at for a while: a visit (dust off)
@@ -15798,6 +16317,26 @@ function recMore() {
     `<button class="btn" data-act="rename">${esc(T("Change id…"))}</button>` +
     (BOOT.local ? (r.files || []).map(f => `<button class="btn" data-act="file" data-name="${esc(f)}">${esc(T("Open"))} ${esc(f)}</button>`).join("") : "") +
     `</div>`);
+}
+/* the cell, and the change block's checkpoint: commands of _kustos.py, here too */
+async function cellSheet() {
+  closeSheet();
+  let j;
+  try { j = await api("api/cell"); } catch (e) { toast(e.message, 5000); return; }
+  openSheet(`<div class="lbl">${esc(j.title)}</div><pre class="out">${esc(j.text)}</pre>` +
+    (j.born ? "" : `<button class="btn" data-act="cell-new">${esc(T("Give birth"))}</button>`));
+}
+async function cellBirth() {
+  try { const j = await api("api/cell/new", {}); toast(j.message, 5000); cellSheet(); }
+  catch (e) { toast(e.message, 5000); }
+}
+async function checkpointGo() {
+  const name = prompt(T("Name of the checkpoint (what the change is):"), "");
+  if (name === null) return;
+  closeSheet();
+  let j;
+  try { j = await api("api/checkpoint", {name}); } catch (e) { toast(e.message, 5000); return; }
+  openSheet(`<div class="lbl">${esc(j.title)}</div><pre class="out">${esc(j.text)}</pre>`);
 }
 async function showText(url) {
   closeSheet();
@@ -18569,6 +19108,9 @@ document.addEventListener("click", e => {
   else if (act === "history") showText("api/history?id=" + encodeURIComponent(S.rec.id));
   else if (act === "rename") renameRecord();
   else if (act === "doctor") { menuShut(); showText("api/doctor"); }
+  else if (act === "cell") { menuShut(); cellSheet(); }
+  else if (act === "cell-new") cellBirth();
+  else if (act === "checkpoint") { menuShut(); checkpointGo(); }
   else if (act === "export") { menuShut(); exportFile(b.dataset.fmt); }
   else if (act === "import") { menuShut(); $("#importFile").value = ""; $("#importFile").click(); }
   else if (act === "bulk") { menuShut(); bulkSheet(); }
@@ -18772,7 +19314,8 @@ function deskPlace() {
 const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
-  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["-"],
+  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
+               ...(BOOT.local ? [["checkpoint", T("Checkpoint…")]] : []), ["-"],
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
@@ -34829,6 +35372,10 @@ def main():
         return cmd_merge()
     if cmd == "doctor":
         return cmd_doctor_observe(rest) if "--observe" in rest else cmd_doctor()
+    if cmd in ("checkpoint", "bloco"):
+        return cmd_checkpoint(rest)
+    if cmd == "cell":
+        return cmd_cell(rest)
     if cmd == "rename":
         return cmd_rename(rest)
     if cmd == "domains":
@@ -34901,6 +35448,40 @@ def main():
 # must match on both sides.
 
 PT = {
+    "Cellula": "Célula",
+    "Give birth": "Fazer nascer",
+    "Checkpoint": "Ponto de partida",
+    "Checkpoint…": "Ponto de partida…",
+    "Name of the checkpoint (what the change is):": "Nome do ponto de partida (o que vai mudar):",
+    "A checkpoint of that name was taken this very second; try again.":
+        "Um ponto de partida com esse nome foi feito neste mesmo segundo; tente de novo.",
+    "The base could not be read whole; nothing was copied.": "A base não pôde ser lida inteira; nada foi copiado.",
+    "Copies in {folder}:": "Cópias em {folder}:",
+    "The doctor to start from: {e} errors, {w} warnings.": "O doctor de partida: {e} erros, {w} avisos.",
+    "To undo the program: copy {copy} back over {stem}.py (Kustos closed).":
+        "Para desfazer o programa: copie {copy} de volta sobre o {stem}.py (Kustos fechado).",
+    "A checkpoint is taken only on the computer that serves Kustos.":
+        "O ponto de partida só se faz no computador que serve o Kustos.",
+    "A cell already lives on this base. There is one per base.": "Já vive uma célula nesta base. Há uma por base.",
+    "Born today, seed {seed}. It lives on what the base already holds.":
+        "Nasceu hoje, semente {seed}. Vive do que a base já tem.",
+    "No cell lives on this base yet: `_kustos.cmd cell new` (or Base › Cellula on the page) gives birth.":
+        "Ainda não vive célula nesta base: `_kustos.cmd cell new` (ou Base › Célula na página) a faz nascer.",
+    "cellula · {day} · day {age} since {born} · {state} · catalyst {cat}":
+        "célula · {day} · dia {age} desde {born} · {state} · catalisador {cat}",
+    "thriving": "viçosa", "steady": "estável", "dormant": "dormente", "recovering": "se recuperando",
+    "withering": "murchando",
+    "no arc yet": "ainda sem arco",
+    "fed {fed}  orphans {o}  cold {c}  loose {n}": "alimento {fed}  órfãos {o}  frios {c}  soltos {n}",
+    "It asks for nothing now.": "Ela não pede nada agora.",
+    "{coll} {when}. It asks for {want}:": "{coll} {when}. Ela pede {want}:",
+    "is below its limit": "está abaixo do limite",
+    "reaches its limit in {n} days": "chega ao limite em {n} dias",
+    "a link or a source": "uma ligação ou uma fonte",
+    "a new reading": "uma leitura nova",
+    "a visit": "uma visita",
+    "a reason, or a typed link": "um motivo, ou uma ligação de tipo",
+    "--at takes a day: YYYY-MM-DD.": "--at leva um dia: AAAA-MM-DD.",
     "Maintenance": "Manutenção",
     "maintenance": "manutenção",
     "next": "próximo",

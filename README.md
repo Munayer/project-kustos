@@ -737,6 +737,8 @@ ABNT citations stay in Portuguese, as the standard itself is.
 ```
 python _kustos.py doctor                data-health check
 python _kustos.py doctor --observe [--days N]   the audit of the observing (read-only)
+python _kustos.py checkpoint [name]     before changing the program: dated copies in _kustos_old/
+python _kustos.py cell [new [seed] | trace [days]] [--at YYYY-MM-DD]   the cell that lives on the base
 python _kustos.py rename <old_id> <new_id> [--apply] [--force]   a new id, everything repointed
 python _kustos.py set <id> FIELD=value ... [--apply] [--force]   change fields from the shell
 python _kustos.py search <texto>
@@ -910,6 +912,22 @@ Ideas that span several sections:
   `cmd_ledger` writes hledger or beancount (`ledger_transactions`,
   `ledger_journal`, names made ASCII by `ledger_component`); check a change
   to it with a script that sums each transaction per commodity.
+- **Checkpoint** (`# ==== checkpoint`, `checkpoint [name]`, Base ›
+  Checkpoint… on the page, on the serving computer only): before a round of
+  changes to the program, a dated copy of `_kustos.py` and `_kustos.json` in
+  `_kustos_old/` (`before-<name>.<stamp>`) and the doctor's count to start
+  from. It copies the JSON's bytes once they parse, so it is safe while
+  Kustos is open; it never overwrites or deletes.
+- **Cellula** (`# ==== cellula`, `cell`, Base › Cellula on the page): a
+  simulated cell rebuilt on every run, day by day since its birth, from the
+  logs, the base and the visit files -- no running state, so every machine
+  sees the same cell. One arc of membrane per collection; linked, sourced and
+  visited work feeds an arc, orphans, cold records and loose links wear it
+  down; when its own reading says an arc will cross `CELL_LIMIT` within
+  `CELL_HORIZON` days it asks for next steps, naming records. It writes only
+  `CELL_FILE` (birth, once) and this machine's `CELL_VISITS`. A run replays
+  every log (about a second on a real base): keep it out of anything that
+  runs on every save or keystroke.
 - **Monads** (`# ==== monads`): read-only view; `MonadIndex` weighs shared words
   and links, `MonadView` draws them with no lines. `MONAD_COLLS` keeps health,
   drafts and res out, also as bridges between records; keep it that way. To measure its
@@ -1250,6 +1268,13 @@ Force pushes are run by the owner, not by Claude.
 
 ### Conventions
 
+- **Everything runs in Kustos.** One program, `_kustos.py`, and one launcher,
+  `_kustos.cmd`, which only finds Python and passes its words on. A new tool
+  is a command of `_kustos.py` (dispatched in `main()`, listed in the module
+  docstring and under *Command lines*) and, when it is for daily use, an item
+  of the page too; never a script, a `.cmd` or a second program beside them.
+  A tool that grew outside is brought in the same way (`checkpoint` and
+  `cell` were).
 - Code, comments, commit messages and docs are in **English**. Portuguese is an
   optional interface language: strings go through `tr(...)` and their
   translation into the `PT` dict at the end of the file. A `tr` placeholder must
