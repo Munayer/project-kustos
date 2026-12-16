@@ -44,7 +44,7 @@ View › Language (stored as ui.lang in the JSON).
 
 USAGE
     python _kustos.py                 open the window
-    python _kustos.py app [id]        open the window on a record
+    python _kustos.py app [id]        open the window on a record (also: tk)
     python _kustos.py logbook         the base as a logbook (read-only)
     python _kustos.py graph [id]      the links as a living graph (read-only)
     python _kustos.py timeline [id]   everything dated, on one line of time (read-only)
@@ -61,10 +61,10 @@ USAGE
                                       the web app's password and authenticator code
     python _kustos.py service [install | status | stop | start | restart | remove]
                                       Windows: web --serve at every login, with
-                                      `tailscale serve` in front (_kustos_serve.cmd)
+                                      `tailscale serve` in front (_kustos.cmd service)
     python _kustos.py backup [setup | run | status | test | remove]
                                       Windows: an encrypted backup every day, with
-                                      restic (_kustos_backup.cmd)
+                                      restic (_kustos.cmd backup)
     python _kustos.py voices [list LANG | get LANG [VOICE] | make [LANG] | remove LANG]
                                       Piper's voices for Practice (pip install piper-tts)
     python _kustos.py doctor          check the structure, change nothing
@@ -10715,7 +10715,7 @@ function adopt(payload) {
 }
 function setStatus(msg) {
   let src;
-  if (!LIVE) src = esc(fmt(`@@snapshot of {built} · read-only · to edit, open _kustos_peritia.cmd@@`, { built: (state.built || '').replace('T', ' ') }));
+  if (!LIVE) src = esc(fmt(`@@snapshot of {built} · read-only · to edit, open _kustos.cmd peritia@@`, { built: (state.built || '').replace('T', ' ') }));
   else if (offline) src = `<b>@@Kustos is not answering: nothing will be saved. Open the panel again from Kustos.@@</b>`;
   else src = `Kustos · ${esc(state.file || '_kustos.json')} · ${esc(state.host || '')}` +
     (state.locks.length ? ` · <b>${esc(fmt(`@@also open on {hosts}: avoid editing on both machines@@`, { hosts: state.locks.join(', ') }))}</b>` : '');
@@ -13956,7 +13956,7 @@ def cmd_service(rest=()):
                      "result {result}).", task=SERVICE_TASK, state=info.get("state", "?"),
                      last=info.get("last", "?"), result=info.get("result", "?")))
         else:
-            print(tr("Starts with Windows: no (`_kustos_serve.cmd` sets it up)."))
+            print(tr("Starts with Windows: no (`_kustos.cmd service` sets it up)."))
         print(tr("Answering on 127.0.0.1:{port}: {yes}.", port=port,
                  yes=tr("yes") if serve_answers(port) else tr("no")))
         ts = tailscale_exe()
@@ -13970,11 +13970,11 @@ def cmd_service(rest=()):
     if what == "stop":
         gone = stop()
         print(tr("Stopped ({n} process(es)). It starts again at the next login, or with "
-                 "`_kustos_serve.cmd start`.", n=len(gone)))
+                 "`_kustos.cmd service start`.", n=len(gone)))
         return 0
     if what in ("start", "restart"):
         if not installed().get("installed"):
-            say(tr("Not set up to start with Windows: run `_kustos_serve.cmd` first."))
+            say(tr("Not set up to start with Windows: run `_kustos.cmd service` first."))
             return 0 if quiet else 1
         if what == "restart":
             stop()
@@ -13986,7 +13986,7 @@ def cmd_service(rest=()):
                 break
             time.sleep(0.5)
         print(tr("Kustos web is running again (127.0.0.1:{port}).", port=port) if serve_answers(port)
-              else tr("Started, but not answering yet: see `_kustos_serve.cmd status`."))
+              else tr("Started, but not answering yet: see `_kustos.cmd service status`."))
         return 0
     if what == "remove":
         stop()
@@ -14031,7 +14031,7 @@ def cmd_service(rest=()):
         time.sleep(0.5)
     else:
         raise SystemExit(tr("     It does not answer on 127.0.0.1:{port}. Is another program using "
-                            "that port? `_kustos_serve.cmd status` says more.", port=port))
+                            "that port? `_kustos.cmd service status` says more.", port=port))
     print(tr("     yes, on 127.0.0.1:{port}, behind the login.", port=port))
     print(tr("5/5  tailscale serve"))
     code, out = run_tailscale(ts, "serve", "--bg", str(port))
@@ -14225,7 +14225,7 @@ def backup_run(test=False, say=print):
     restore test. BACKUP_STATE and BACKUP_LOG say how it went; 0 if well."""
     conf = backup_conf()
     if conf is None:
-        say(tr("No backup set up: run _kustos_backup.cmd."))
+        say(tr("No backup set up: run _kustos.cmd backup."))
         return 1
     state = backup_state()
     state["last_try"] = NOW()
@@ -14290,11 +14290,11 @@ def backup_notice():
         return ""
     st = backup_state()
     if st.get("last_error") and (st.get("last_try") or "") > (st.get("last_ok") or ""):
-        return tr("The last backup failed: {why} (_kustos_backup.cmd status).", why=st["last_error"])
+        return tr("The last backup failed: {why} (_kustos.cmd backup status).", why=st["last_error"])
     days = _days_since(st.get("last_ok"))
     if days >= BACKUP_WARN_DAYS:
-        return (tr("No backup has worked yet (_kustos_backup.cmd status).") if days == float("inf")
-                else tr("The last good backup is {n} days old (_kustos_backup.cmd status).", n=int(days)))
+        return (tr("No backup has worked yet (_kustos.cmd backup status).") if days == float("inf")
+                else tr("The last good backup is {n} days old (_kustos.cmd backup status).", n=int(days)))
     return ""
 
 
@@ -14312,7 +14312,7 @@ def cmd_backup(rest=()):
     if what == "status":
         conf, st = backup_conf(), backup_state()
         if conf is None:
-            print(tr("No backup set up: run _kustos_backup.cmd."))
+            print(tr("No backup set up: run _kustos.cmd backup."))
             return 1
         print(tr("Backup in: {repo}", repo=conf["repo"]))
         print(tr("Last good backup: {when}; last try: {last}.", when=st.get("last_ok") or "-",
@@ -34799,7 +34799,7 @@ def main():
     if not args:
         return cmd_app()
     cmd, rest = args[0], args[1:]
-    if cmd == "app":
+    if cmd in ("app", "tk"):              # "tk": what _kustos.cmd tk opens
         return cmd_app(rest[0] if rest else None)
     if cmd in ("logbook", "livro"):       # "livro" kept for older shortcuts
         return cmd_book()
@@ -36602,8 +36602,8 @@ PT = {
         "{n} prova",
     "{n} proofs":
         "{n} provas",
-    "snapshot of {built} · read-only · to edit, open _kustos_peritia.cmd":
-        "instantâneo de {built} · somente leitura · para editar, abra _kustos_peritia.cmd",
+    "snapshot of {built} · read-only · to edit, open _kustos.cmd peritia":
+        "instantâneo de {built} · somente leitura · para editar, abra _kustos.cmd peritia",
     "Kustos is not answering: nothing will be saved. Open the panel again from Kustos.":
         "Kustos não responde: nada será gravado. Abra o painel de novo pelo Kustos.",
     "also open on {hosts}: avoid editing on both machines":
@@ -37198,8 +37198,8 @@ PT = {
         "nenhuma base na cópia restaurada",
     "the doctor found errors in the restored copy":
         "o doctor achou erros na cópia restaurada",
-    "No backup set up: run _kustos_backup.cmd.":
-        "Nenhum backup configurado: rode o _kustos_backup.cmd.",
+    "No backup set up: run _kustos.cmd backup.":
+        "Nenhum backup configurado: rode o _kustos.cmd backup.",
     "restic not found (winget install restic.restic)":
         "restic não encontrado (winget install restic.restic)",
     "backup failed: {why}":
@@ -37220,12 +37220,12 @@ PT = {
         "Teste de restauração: a última versão restaurada, {n} registros, o doctor não achou erros; a cópia foi apagada.",
     "Backup: {why}":
         "Backup: {why}",
-    "The last backup failed: {why} (_kustos_backup.cmd status).":
-        "O último backup falhou: {why} (_kustos_backup.cmd status).",
-    "No backup has worked yet (_kustos_backup.cmd status).":
-        "Nenhum backup funcionou ainda (_kustos_backup.cmd status).",
-    "The last good backup is {n} days old (_kustos_backup.cmd status).":
-        "O último backup bom tem {n} dias (_kustos_backup.cmd status).",
+    "The last backup failed: {why} (_kustos.cmd backup status).":
+        "O último backup falhou: {why} (_kustos.cmd backup status).",
+    "No backup has worked yet (_kustos.cmd backup status).":
+        "Nenhum backup funcionou ainda (_kustos.cmd backup status).",
+    "The last good backup is {n} days old (_kustos.cmd backup status).":
+        "O último backup bom tem {n} dias (_kustos.cmd backup status).",
     "Backup in: {repo}":
         "Backup em: {repo}",
     "Last good backup: {when}; last try: {last}.":
@@ -37302,24 +37302,24 @@ PT = {
         "Isto configura o Windows. Em outro sistema, inicie `python _kustos.py web --serve --allow-host <nome>` pelo gerenciador de serviços do sistema e rode `tailscale serve --bg {port}`.",
     "Starts with Windows: yes (task “{task}”, {state}; last run {last}, result {result}).":
         "Inicia com o Windows: sim (tarefa “{task}”, {state}; última execução {last}, resultado {result}).",
-    "Starts with Windows: no (`_kustos_serve.cmd` sets it up).":
-        "Inicia com o Windows: não (o `_kustos_serve.cmd` configura).",
+    "Starts with Windows: no (`_kustos.cmd service` sets it up).":
+        "Inicia com o Windows: não (o `_kustos.cmd service` configura).",
     "Answering on 127.0.0.1:{port}: {yes}.":
         "Respondendo em 127.0.0.1:{port}: {yes}.",
     "tailscale serve:":
         "tailscale serve:",
     "Tailscale: not found on this machine.":
         "Tailscale: não encontrado nesta máquina.",
-    "Stopped ({n} process(es)). It starts again at the next login, or with `_kustos_serve.cmd start`.":
-        "Parado ({n} processo(s)). Ele volta no próximo login, ou com `_kustos_serve.cmd start`.",
-    "Not set up to start with Windows: run `_kustos_serve.cmd` first.":
-        "Não está configurado para iniciar com o Windows: rode o `_kustos_serve.cmd` antes.",
+    "Stopped ({n} process(es)). It starts again at the next login, or with `_kustos.cmd service start`.":
+        "Parado ({n} processo(s)). Ele volta no próximo login, ou com `_kustos.cmd service start`.",
+    "Not set up to start with Windows: run `_kustos.cmd service` first.":
+        "Não está configurado para iniciar com o Windows: rode o `_kustos.cmd service` antes.",
     "It did not start: {why}":
         "Não iniciou: {why}",
     "Kustos web is running again (127.0.0.1:{port}).":
         "O Kustos web está rodando de novo (127.0.0.1:{port}).",
-    "Started, but not answering yet: see `_kustos_serve.cmd status`.":
-        "Iniciado, mas ainda sem responder: veja `_kustos_serve.cmd status`.",
+    "Started, but not answering yet: see `_kustos.cmd service status`.":
+        "Iniciado, mas ainda sem responder: veja `_kustos.cmd service status`.",
     "Removed: Kustos no longer starts with Windows, and `tailscale serve` is off. The password stays (`passwd --remove` deletes it).":
         "Removido: o Kustos não inicia mais com o Windows, e o `tailscale serve` está desligado. A senha fica (`passwd --remove` a apaga).",
     "1/5  Password":
@@ -37342,8 +37342,8 @@ PT = {
         "     feito: ele inicia a cada login, em segundo plano.",
     "4/5  Kustos answering":
         "4/5  Kustos respondendo",
-    "     It does not answer on 127.0.0.1:{port}. Is another program using that port? `_kustos_serve.cmd status` says more.":
-        "     Ele não responde em 127.0.0.1:{port}. Outro programa usa essa porta? O `_kustos_serve.cmd status` diz mais.",
+    "     It does not answer on 127.0.0.1:{port}. Is another program using that port? `_kustos.cmd service status` says more.":
+        "     Ele não responde em 127.0.0.1:{port}. Outro programa usa essa porta? O `_kustos.cmd service status` diz mais.",
     "     yes, on 127.0.0.1:{port}, behind the login.":
         "     sim, em 127.0.0.1:{port}, atrás da entrada com senha.",
     "5/5  tailscale serve":

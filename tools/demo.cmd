@@ -27,4 +27,4 @@ python tools\demo_base.py "%DEMO%" %* || (
     pause
     exit /b 1
 )
-if defined SHOW (call "%DEMO%\_kustos_tk.cmd") else call "%DEMO%\_kustos.cmd"
+if defined SHOW (call "%DEMO%\_kustos.cmd" tk) else call "%DEMO%\_kustos.cmd"

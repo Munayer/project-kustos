@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PROGRAM = ("_kustos.py", "_kustos.cmd", "_kustos_tk.cmd", "_kustos_logbook.cmd", "_kustos_peritia.cmd", "kustos.ico",
+PROGRAM = ("_kustos.py", "_kustos.cmd", "kustos.ico",
            "kustos_basemap.json")
 MARK = ".kustos-demo"
 

@@ -55,9 +55,13 @@ the path finder with its steps written out.
    and opens it in Firefox (or in your browser, when Firefox is not there); a
    second double-click reuses the page already served. The page has the
    timeline, the logbook, the monads, reading mode, dust off and the link
-   types too (the menu `⋯`). `_kustos_tk.cmd` opens the Tk window, the
-   program as it was before the page (`_kustos_logbook.cmd` its logbook).
-   Both can be open on the same base. The empty
+   types too (the menu `⋯`). `_kustos.cmd` is the only launcher: with a
+   word it runs that instead -- `_kustos.cmd tk` the Tk window, the program
+   as it was before the page, `_kustos.cmd logbook` its logbook,
+   `_kustos.cmd service`, `_kustos.cmd backup`, `_kustos.cmd doctor`...
+   (`_kustos.cmd help` lists them). Windows open without a console, the other
+   commands print in the console they were typed in. Both the page and the
+   window can be open on the same base. The empty
    folder will be the locus of files.
    On Windows you can also make a shortcut to `pythonw.exe "<folder>\_kustos.py"` with
    `kustos.ico` as its icon (`python tools/make_icon.py` draws it) and pin it to the
@@ -302,7 +306,7 @@ It refuses any folder it did not make, so it never touches a real base.
   recordings live in `%LOCALAPPDATA%\Kustos`, outside the synced folder and
   the backup: they can always be downloaded and made again. Latin is read
   with an Italian voice and ancient Greek with a modern Greek one.
-- **Peritia, the skills panel** (`_kustos_peritia.cmd`, **View › Skills (Peritia)**,
+- **Peritia, the skills panel** (`_kustos.cmd peritia`, **View › Skills (Peritia)**,
   or `python _kustos.py peritia`): the *Skills* page of the web version below,
   served by the same server with the same protections — `/skills` beside the
   base at `/`, reached from the base's menu, with **← Kustos** back. A record
@@ -347,17 +351,17 @@ It refuses any folder it did not make, so it never touches a real base.
 
   **Always on, from your phone** (Windows): with Tailscale installed and
   signed in on the machine (MagicDNS and HTTPS certificates on, in its admin
-  console), run **`_kustos_serve.cmd`** in the Kustos folder. It asks for the
+  console), run **`_kustos.cmd service`** in the Kustos folder. It asks for the
   password if none is set, makes `web --serve` start at every login of that
   Windows user, in the background (a scheduled task, *Kustos web*), allows
   the machine's Tailscale address, puts `tailscale serve` in front of it and
   checks that the login answers; it ends with the address to open on the
   phone, `https://<machine>.<tailnet>.ts.net` (Tailscale on there too; *https*,
-  not http). `_kustos_serve.cmd status` says whether it runs and lists the
+  not http). `_kustos.cmd service status` says whether it runs and lists the
   last logins; `stop`, `start` and `remove` do what they say. Updating the
   program (`tools\update-instance.cmd`) restarts it on the new version.
   Never `tailscale funnel`: that would open it to the internet.
-- **Encrypted backup, every day** (Windows: **`_kustos_backup.cmd`** in the
+- **Encrypted backup, every day** (Windows: **`_kustos.cmd backup`** in the
   Kustos folder). It uses [restic](https://restic.net), installed once with
   `winget install restic.restic`, which encrypts on this computer before
   anything is written and keeps dated versions. The setup asks where the
@@ -373,7 +377,7 @@ It refuses any folder it did not make, so it never touches a real base.
   is read back to check it, and once a month the latest version is restored
   into a temporary folder, checked by the doctor and deleted — a backup that
   was never restored is only a hope. If backups stop or fail, the window says
-  so when it opens. `_kustos_backup.cmd status` shows the last backups,
+  so when it opens. `_kustos.cmd backup status` shows the last backups,
   checks and restore tests; `run`, `test` and `remove` do what they say.
   To bring a backup back by hand: `restic -r <folder> restore latest --target
   <empty folder>`.
@@ -995,13 +999,13 @@ Ideas that span several sections:
   the plain `web` (the window's, Peritia's) working without a login, and keep
   every server on 127.0.0.1. Test with `LOCALAPPDATA` pointed at a scratch
   folder, never at a real one.
-  `cmd_service` (`_kustos_serve.cmd`) makes it start at every Windows login: a
+  `cmd_service` (`_kustos.cmd service`) makes it start at every Windows login: a
   scheduled task (`SERVICE_TASK`, PowerShell scripts `PS_*` that get their
   values as `$env:KUSTOS_*`, never spliced in), `--allow-host` the machine's
   MagicDNS name (`tailscale_name`), `tailscale serve --bg 8484` in front, and
   `serve_answers` to check the login answers. Test it with `run_ps`,
   `run_tailscale` and `sys.platform` stood in for.
-- **The backup** (`cmd_backup`, `_kustos_backup.cmd`): restic, never crypto
+- **The backup** (`cmd_backup`, `_kustos.cmd backup`): restic, never crypto
   of our own. `BACKUP_FILE` (under `%LOCALAPPDATA%\Kustos`) holds the
   repository and its password sealed by `seal` (Windows DPAPI, ctypes);
   `backup_run` is what the daily task (`BACKUP_TASK`) runs: backup, then
@@ -1235,9 +1239,7 @@ The rules, in order:
 4. Commit with an English message ending in
    `Co-Authored-By: Claude <noreply@anthropic.com>`, then push.
 5. Copy to the instance (`tools\update-instance.cmd`, or copy
-   `_kustos.py`, `_kustos.cmd`, `_kustos_tk.cmd`, `_kustos_logbook.cmd`, `_kustos_peritia.cmd`,
-   `_kustos_serve.cmd`, `_kustos_backup.cmd`, `kustos.ico`,
-   `kustos_basemap.json`) **only when
+   `_kustos.py`, `_kustos.cmd`, `kustos.ico`, `kustos_basemap.json`) **only when
    Kustos is closed** — check that no `python`/`pythonw` process is running, or
    ask the owner — then verify the copies match (ignoring CRLF/LF). The
    always-on `web --serve` (task *Kustos web*) does not count: it holds nothing
