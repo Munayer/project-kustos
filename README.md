@@ -408,7 +408,7 @@ It refuses any folder it did not make, so it never touches a real base.
   its id changed, its id, nº or link line copied, its files opened on this
   computer; the files are also listed on the card), Base › Bulk entries
   (people, concepts with or without their forms, forms, sources), Base ›
-  Import sources from Zotero and Export sources (ABNT, BibTeX, CSL-JSON) or
+  Import sources (CSL-JSON, BibTeX, BibLaTeX or RIS, from Zotero, Mendeley or a library; a file dropped on the page does the same) and Export sources (ABNT, BibTeX, CSL-JSON) or
   drafts (downloaded by the browser), Base › Check structure; `j` / `k` go
   through the list, `g` to a register number; the backup's warning shows on
   opening.

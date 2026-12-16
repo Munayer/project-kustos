@@ -2295,6 +2295,54 @@ def source_from_csl(item):
     return s
 
 
+RIS_TYPE = {"JOUR": "article-journal", "JFULL": "article-journal", "MGZN": "article-magazine",
+            "NEWS": "article-newspaper", "BOOK": "book", "EBOOK": "book", "EDBOOK": "book",
+            "CHAP": "chapter", "ECHAP": "chapter", "THES": "thesis", "CONF": "paper-conference",
+            "CPAPER": "paper-conference", "RPRT": "report", "ELEC": "webpage", "WEB": "webpage",
+            "BLOG": "post-weblog", "STAT": "legislation", "BILL": "bill", "CASE": "legal_case"}
+RIS_LINE_RE = re.compile(r"^([A-Z][A-Z0-9])  -( (.*))?$")
+
+
+def sources_from_ris(text):
+    """RIS (Zotero, Mendeley, EndNote and the libraries' exports) -> source
+    records, through the CSL-JSON reader: each record from TY to ER."""
+    out, cur = [], None
+    for line in text.splitlines():
+        m = RIS_LINE_RE.match(line.rstrip())
+        if not m:
+            continue
+        tag, val = m.group(1), (m.group(3) or "").strip()
+        if tag == "TY":
+            cur = {"type": RIS_TYPE.get(val, "document"), "author": [], "editor": []}
+            continue
+        if cur is None:
+            continue
+        if tag == "ER":
+            out.append(source_from_csl(cur))
+            cur = None
+        elif tag in ("AU", "A1", "A2", "ED") and val:
+            family, _c, given = val.partition(",")
+            who = {"family": family.strip(), "given": given.strip()} if given.strip() else {"literal": val}
+            cur["author" if tag in ("AU", "A1") else "editor"].append(who)
+        elif tag in ("TI", "T1") and val:
+            cur.setdefault("title", val)
+        elif tag in ("T2", "JO", "JF", "BT") and val:
+            cur.setdefault("container-title", val)
+        elif tag in ("PY", "Y1", "DA") and val and "issued" not in cur:
+            parts = [int(x) for x in re.findall(r"\d+", val)[:3] if x]
+            if parts:
+                cur["issued"] = {"date-parts": [parts]}
+        elif tag in ("SP", "EP") and val:
+            cur["page"] = (cur.get("page", "") + ("-" if tag == "EP" and cur.get("page") else "") + val)
+        else:
+            key = {"PB": "publisher", "CY": "publisher-place", "VL": "volume", "IS": "issue",
+                   "ET": "edition", "DO": "DOI", "UR": "URL", "SN": "ISBN", "LA": "language",
+                   "AB": "abstract", "N2": "abstract", "N1": "note"}.get(tag)
+            if key and val:
+                cur[key] = (cur[key] + "\n" + val) if key == "note" and cur.get(key) else cur.get(key) or val
+    return out
+
+
 BIB_ENTRY_RE = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,(.*?)\n\}", re.S)
 BIB_FIELD_RE = re.compile(r"(\w+)\s*=\s*(\{(?:[^{}]|\{[^{}]*\})*\}|\"[^\"]*\"|[^,\n]+)\s*,?")
 
@@ -2313,9 +2361,11 @@ def sources_from_bibtex(text):
                         "name": f.get("title", "")})
         s["authors"] = [a.strip() for a in re.split(r"\s+and\s+", f.get("author", ""))
                         if a.strip()]
-        s["date"] = f.get("year", "")
-        s["container"] = f.get("journal") or f.get("booktitle") or ""
+        s["date"] = f.get("year", "") or f.get("date", "")          # BibLaTeX: date
+        s["container"] = f.get("journal") or f.get("journaltitle") or f.get("booktitle") or ""
         s["publisher"] = f.get("publisher") or f.get("school") or f.get("institution") or ""
+        if f.get("location") and not f.get("address"):              # BibLaTeX: location
+            f["address"] = f["location"]
         for k in ("address", "edition", "volume", "number", "pages", "doi", "url",
                   "urldate", "isbn", "issn", "language", "note"):
             v = f.get(k, "")
@@ -8964,8 +9014,10 @@ def cmd_import_zotero(path_str):
     path = Path(path_str)
     if not path.exists():
         raise SystemExit(tr("File does not exist: {path}", path=path))
-    text = path.read_text(encoding="utf-8")
-    if path.suffix.lower() == ".bib" or text.lstrip().startswith("@"):
+    text = path.read_text(encoding="utf-8-sig")
+    if path.suffix.lower() == ".ris" or re.match(r"\s*TY  -", text):
+        items = sources_from_ris(text)
+    elif path.suffix.lower() == ".bib" or text.lstrip().startswith("@"):
         items = sources_from_bibtex(text)
     else:
         raw = json.loads(text)
@@ -11618,7 +11670,8 @@ WEB_STRINGS = (
     "list", "graph", "Graph of the cut", "The larger domains", "Cut",
     "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
     "New id (it keeps its prefix):", "Bulk entries…", "Bulk entries", "Add", "KIND", "LANGUAGE", "SOURCE",
-    "person", "concept", "form", "source", "Import sources from Zotero (CSL-JSON or BibTeX)…",
+    "person", "concept", "form", "source", "Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…",
+    "A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file.",
     "Export sources (ABNT, text)", "Export sources (BibTeX)", "Export sources (CSL-JSON)",
     "Export drafts (one markdown file)", "Check structure", "Go to register number:", "Copied.",
     "One per line:  - Name. Notes about the person.",
@@ -13056,8 +13109,8 @@ def web_import_sources(name, text):
     read by `import-zotero` from a scratch copy under LOCAL_DIR: proposals,
     as from the window."""
     ext = Path(str(name or "")).suffix.lower()
-    if ext not in (".json", ".bib"):
-        raise ValueError(tr("A Zotero export: a .json (CSL-JSON) or a .bib file."))
+    if ext not in (".json", ".bib", ".ris"):
+        raise ValueError(tr("A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file."))
     if not isinstance(text, str) or not text.strip() or len(text) > WEB_IMPORT_MAX:
         raise ValueError(tr("The file is empty or too large."))
     LOCAL_DIR.mkdir(parents=True, exist_ok=True)
@@ -15186,7 +15239,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 <div class="sheet" id="sheet" data-act="close" hidden><div class="panel" id="sheetPanel"></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="reader" hidden></div>
-<input type="file" id="importFile" accept=".json,.bib" hidden>
+<input type="file" id="importFile" accept=".json,.bib,.ris" hidden>
 <script nonce="@@NONCE@@">
 "use strict";
 const BOOT = /*__BOOT__*/null;
@@ -15716,11 +15769,19 @@ async function exportFile(fmt) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
-$("#importFile").addEventListener("change", async e => {
-  const f = e.target.files && e.target.files[0];
-  if (!f) return;
-  try { const j = await api("api/sources/import", {name: f.name, text: await f.text()}); toast(j.message, 6000); loadList(false); }
+async function importFile(f) {
+  try { const j = await api("api/sources/import", {name: f.name, text: await f.text()}); toast(j.message, 8000); loadList(false); }
   catch (err) { toast(err.message, 6000); }
+}
+$("#importFile").addEventListener("change", e => { const f = e.target.files && e.target.files[0]; if (f) importFile(f); });
+// a Zotero export dropped anywhere on the page comes in as proposals too
+document.addEventListener("dragover", e => { if ([...(e.dataTransfer.types || [])].includes("Files")) e.preventDefault(); });
+document.addEventListener("drop", e => {
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!f) return;
+  e.preventDefault();
+  if (/\.(json|bib|ris)$/i.test(f.name)) importFile(f);
+  else toast(T("A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file."), 6000);
 });
 const BULK_HINT = {
   person: "One per line:  - Name. Notes about the person.",
@@ -18631,7 +18692,7 @@ const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
   [T("Base"), [["dust", T("Dust off")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["-"],
-               ["import", T("Import sources from Zotero (CSL-JSON or BibTeX)…")],
+               ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
                ["@health", T("Health report")], ["@corpus", T("Body map")], ["@skills", T("Skills")]]],
@@ -27651,7 +27712,7 @@ class App:
         from tkinter import filedialog
         path = filedialog.askopenfilename(
             title=tr("Zotero export (CSL-JSON or BibTeX)"),
-            filetypes=[("CSL-JSON / BibTeX", "*.json *.bib"), (tr("All files"), "*.*")])
+            filetypes=[("CSL-JSON / BibTeX / RIS", "*.json *.bib *.ris"), (tr("All files"), "*.*")])
         if not path:
             return
         import io
@@ -34767,8 +34828,10 @@ PT = {
     "Go to register number:": "Ir ao número de registro:",
     "Files open only on the computer that serves Kustos.":
         "Os arquivos só abrem no computador que serve o Kustos.",
-    "A Zotero export: a .json (CSL-JSON) or a .bib file.":
-        "Uma exportação do Zotero: um arquivo .json (CSL-JSON) ou .bib.",
+    "A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file.":
+        "Uma exportação do Zotero: um arquivo .json (CSL-JSON), .bib (BibTeX, BibLaTeX) ou .ris.",
+    "Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…":
+        "Importar fontes (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…",
     "The file is empty or too large.": "O arquivo está vazio ou é grande demais.",
     "The file could not be read.": "Não foi possível ler o arquivo.",
     "nº {n} was cancelled.": "o nº {n} foi cancelado.",
