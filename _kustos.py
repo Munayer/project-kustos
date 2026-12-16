@@ -8885,21 +8885,39 @@ def cmd_cite(key, style="abnt"):
     return 0
 
 
-def cmd_export(fmt, path_str=None):
-    data = load_json()
+def export_body(data, fmt):
+    """The sources as one text: (body, extension), or (None, None) for a
+    format not known. `export` writes it beside the program; the page hands
+    it to the browser as a download."""
     fmt = (fmt or "bibtex").lower()
     if fmt == "bibtex":
-        body = "\n\n".join(cite(s, "bibtex", data) for s in data["sources"])
-        ext = ".bib"
-    elif fmt in ("csl", "csl-json"):
-        body = json.dumps([csl_of(s, author_names(s, data)) for s in data["sources"]],
-                          ensure_ascii=False, indent=2)
-        ext = ".json"
-    elif fmt == "abnt":
-        body = "\n\n".join(sorted((cite(s, "abnt", data) for s in data["sources"]),
-                                  key=sort_key))
-        ext = ".txt"
-    else:
+        return "\n\n".join(cite(s, "bibtex", data) for s in data["sources"]), ".bib"
+    if fmt in ("csl", "csl-json"):
+        return json.dumps([csl_of(s, author_names(s, data)) for s in data["sources"]],
+                          ensure_ascii=False, indent=2), ".json"
+    if fmt == "abnt":
+        return "\n\n".join(sorted((cite(s, "abnt", data) for s in data["sources"]),
+                                    key=sort_key)), ".txt"
+    return None, None
+
+
+def drafts_markdown(data):
+    """Every draft in one markdown text, by title, each under its heading
+    with its number and tags (Base › Export drafts, the window and the page)."""
+    notes = sorted((n for n in data["notes"] if not n["id"].startswith("__")),
+                   key=lambda n: sort_key(n.get("name", "")))
+    out = [f"# {tr('Drafts')}", ""]
+    for n in notes:
+        meta = [f"nº {n['reg_n']}" if n.get("reg_n") else "", ", ".join(n.get("tags", []))]
+        out += [f"## {n.get('name', '')}", "", "*" + " · ".join(x for x in meta if x) + "*"
+                if any(meta) else "", "", note_body(n).strip(), "", ""]
+    return "\n".join(out), len(notes)
+
+
+def cmd_export(fmt, path_str=None):
+    data = load_json()
+    body, ext = export_body(data, fmt)
+    if body is None:
         print(tr("format: bibtex | csl | abnt"))
         return 1
     # default name kept as _kustos_fontes.* so existing sync-ignore rules still match
@@ -11594,9 +11612,19 @@ WEB_STRINGS = (
     "People", "Verba", "Sources", "Corpus", "Drafts", "Res", "All", "Theme",
     "File", "Base", "View", "Help", "INDEX", "{n} records", "+ new", "dust off", "COLLECTIONS",
     "Shortcuts", "Keys of the page", "search", "new record", "edit the card", "read the long texts",
+    "the next or the previous record",
     "close, or back", "turn the pages, choose a line, open it", "the logbook's chapters",
     "the timeline: today, when registered, everything",
     "list", "graph", "Graph of the cut", "The larger domains", "Cut",
+    "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
+    "New id (it keeps its prefix):", "Bulk entries…", "Bulk entries", "Add", "KIND", "LANGUAGE", "SOURCE",
+    "person", "concept", "form", "source", "Import sources from Zotero (CSL-JSON or BibTeX)…",
+    "Export sources (ABNT, text)", "Export sources (BibTeX)", "Export sources (CSL-JSON)",
+    "Export drafts (one markdown file)", "Check structure", "Go to register number:", "Copied.",
+    "One per line:  - Name. Notes about the person.",
+    "One reference per line, as you would write it (SURNAME, Name. Title. Place: Publisher, year).",
+    "One per line:  name (language). gloss  -- or a line with just (ita) for the lines after it; with neither, the LANGUAGE above. Obsidian's name:;gloss works too.",
+    "One per line:  name. gloss  -- or with its forms in each language:  name | gloss: form (ita); form (deu)",
     "{n} records · {m} links among them", "{n} loose", "one step out",
     "{n} more not drawn: narrow the cut", "click: choose · double-click: open · a domain: cut by it",
     "observed by {name}", "unsigned", "no observator", "observator: {name} · {id}",
@@ -12703,6 +12731,7 @@ def web_boot(token, auth=False, data=None):
     (web --serve), so the page offers to log out and goes to the login when
     its session ends."""
     return {"token": token, "auth": auth, "lang": LANG, "today": TODAY(), "fields": web_fields(),
+            "local": not auth, "notices": [x for x in (backup_notice(),) if x],
             "sfields": SOURCE_FIELDS,
             "colls": [[c, tr(x)] for c, x in zip(COLLS, ("People", "Verba", "Sources",
                                                          "Corpus", "Drafts", "Res"))],
@@ -12968,6 +12997,217 @@ def web_dust(data, q, coll, skip=""):
     return {"id": rec["id"], "message": said}
 
 
+WEB_REMOTE = False          # web --serve: the page may be on another device, so files open only here
+
+
+def _printed(fn, *args):
+    """What a command prints, as text (history, imports): the page shows it."""
+    import io
+    import contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        fn(*args)
+    return buf.getvalue()
+
+
+def web_history(rid):
+    """A record's history from the logs, as `history <id>` prints it."""
+    data = load_json()
+    rid = canon(data, rid)
+    rec = by_id(data).get(rid)
+    if rec is None:
+        raise ValueError(tr("Not found."))
+    return {"title": tr("History · {label}", label=label_any(rec, data)), "text": _printed(cmd_history, rid)}
+
+
+def web_doctor():
+    """The structure, checked as the window's Base › Check structure does."""
+    data = load_json()
+    errors, warnings = check(data)
+    body = summary(data) + "\n" + tr("{e} errors, {w} warnings", e=len(errors), w=len(warnings)) + ".\n\n"
+    body += "\n".join(errors[:60]) if errors else tr("No structural errors.")
+    if warnings:
+        body += "\n\n" + "\n".join(warnings[:60])
+    others = other_locks()
+    if others:
+        body += "\n\n" + tr("Also open on: ") + ", ".join(
+            tr("{host} since {since}", host=o.get("host"), since=o.get("since")) for o in others)
+    return {"title": tr("Structure"), "text": body}
+
+
+def web_export(fmt):
+    """The sources (abnt, bibtex, csl) or the drafts (drafts), as a file for
+    the browser to save."""
+    data = load_json()
+    if fmt == "drafts":
+        text, _n = drafts_markdown(data)
+        return {"name": f"_kustos_drafts_{TODAY()}.md", "text": text}
+    body, ext = export_body(data, fmt)
+    if body is None:
+        raise ValueError(tr("format: bibtex | csl | abnt"))
+    return {"name": f"{STEM}_fontes{ext}", "text": body}
+
+
+WEB_IMPORT_MAX = 20 * 1024 * 1024      # an export of Zotero's, in characters, at most
+
+
+def web_import_sources(name, text):
+    """Sources from a Zotero export (CSL-JSON or BibTeX) sent by the page,
+    read by `import-zotero` from a scratch copy under LOCAL_DIR: proposals,
+    as from the window."""
+    ext = Path(str(name or "")).suffix.lower()
+    if ext not in (".json", ".bib"):
+        raise ValueError(tr("A Zotero export: a .json (CSL-JSON) or a .bib file."))
+    if not isinstance(text, str) or not text.strip() or len(text) > WEB_IMPORT_MAX:
+        raise ValueError(tr("The file is empty or too large."))
+    LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = LOCAL_DIR / f"import-{os.getpid()}-{secrets.token_hex(4)}{ext}"
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        said = _printed(cmd_import_zotero, str(tmp)).strip().replace(tmp.name, Path(str(name)).name)
+    except (SystemExit, json.JSONDecodeError) as exc:
+        raise ValueError(str(exc) or tr("The file could not be read."))
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"message": said}
+
+
+WEB_BULK_KINDS = ("person", "concept", "form", "source")
+
+
+def web_bulk(kind, text, lang="", src=""):
+    """Bulk entries, as the window's: people (- Name. Notes), concepts (name.
+    gloss, or name | gloss: form (ita); form (deu)), forms (name (lang).
+    gloss) and sources (one reference a line). Gives what the window says."""
+    if kind not in WEB_BULK_KINDS:
+        raise ValueError(tr("Not found."))
+    text = str(text or "")
+    if not text.strip():
+        return {"message": tr("Nothing to add.")}
+    lang, src = str(lang or "").strip(), str(src or "").strip()
+    if kind == "person":
+        if not text.lstrip().startswith(("- ", "* ", "## ")):
+            text = "\n".join("- " + l.strip() for l in text.splitlines() if l.strip())
+        data = load_json()
+        added, merged, identical, names = ingest(text, data)
+        write_json(data)
+        bits = []
+        if added:
+            bits.append(tr("{n} added", n=added))
+        if merged:
+            bits.append(tr("{n} got an addendum: ", n=merged) + ", ".join(one_liner(n, 28) for n in names[:3]))
+        if identical:
+            bits.append(tr("{n} were already there", n=identical))
+        return {"message": " · ".join(bits) or tr("Nothing to add.")}
+    if kind == "source":
+        items = [source_from_raw(l) for l in text.splitlines() if l.strip()]
+        data = load_json()
+        added, skipped = import_sources(items, data)
+        write_json(data)
+        return {"message": tr("{added} source(s) added, {skipped} already existed.",
+                              added=added, skipped=skipped)}
+    if kind == "form":
+        data = load_json()
+        items = parse_bulk_forms(text, lang)
+        lost = [it for it in items if not it["lang"]]
+        if lost:
+            raise ValueError(tr("Give these a language -- (ita) after the name, a line (ita) above them, "
+                                "or the LANGUAGE above: {names}",
+                                names=", ".join(it["name"] for it in lost[:6]) + ("…" if len(lost) > 6 else "")))
+        repeats = bulk_form_repeats(items, data)
+        taken, counts = set(by_id(data)), {}
+        for i, it in enumerate(items):
+            if i in repeats:
+                continue
+            eid = new_id("form", it["name"], taken)
+            taken.add(eid)
+            rec = fix_entry({"id": eid, "kind": "form", "name": it["name"], "gloss": it["gloss"],
+                             "source": src, "lang": it["lang"],
+                             "status": "reconstructed" if it["name"].startswith("*") else "attested"})
+            touch(rec)
+            data["entries"].append(rec)
+            log_put("entries", rec)
+            counts[it["lang"]] = counts.get(it["lang"], 0) + 1
+        if counts:
+            write_json(data)
+        said = tr("{n} form(s) added ({langs}).", n=sum(counts.values()),
+                  langs=", ".join(f"{k} {v}" for k, v in counts.items()) or "-")
+        if repeats:
+            said += " " + tr("{n} repeated, skipped.", n=len(repeats))
+        return {"message": said}
+    if "|" in text:                                 # concepts with their forms
+        plan, bad = parse_bulk_concepts(text)
+        if bad:
+            raise ValueError(tr("Not understood, line(s) {lines}: write  name | gloss: form (ita); form (deu)",
+                                lines=", ".join(map(str, bad))))
+        done = save_bulk_concepts(plan, src)
+        return {"message": tr("{c} concept(s), {f} form(s) and {l} link(s) added; {r} concept(s) were "
+                              "already there.", c=done["concepts"], f=done["forms"], l=done["links"],
+                              r=done["reused"]) + " " + tr("They are proposals until signed (is:proposed).")}
+    made = 0
+    for line in text.splitlines():                  # concepts: name. gloss
+        line = line.strip().removeprefix("- ").removeprefix("* ").strip()
+        if not line:
+            continue
+        name, _dot, gloss = line.partition(". ")
+        data = load_json()
+        rec = fix_entry({"id": new_id("concept", name.strip(), set(by_id(data))), "kind": "concept",
+                         "name": name.strip(), "gloss": gloss.strip(), "source": src})
+        save_record("entries", rec)
+        made += 1
+    return {"message": tr("{n} entry(ies) added.", n=made)}
+
+
+def web_rename(old, new):
+    """Change id, as the window's: everything that names the record follows,
+    the old id is never given again; refused while Kustos is open elsewhere."""
+    busy = other_locks()
+    if busy:
+        raise ValueError(tr("Kustos is open on {host} since {since}. Close it there first: a save made "
+                            "there would bring the old id back.", host=busy[0].get("host"),
+                            since=busy[0].get("since")))
+    stamp = _disk_stamp()
+    data = load_json()
+    try:
+        coll, changed, froms, _places, lines = rename_record(data, old, str(new or "").strip())
+    except EditRefused as exc:
+        raise ValueError(str(exc))
+    if sum(len(v) for v in changed.values()) + len(froms) >= EDIT_BACKUP_AT:
+        edit_backup("rename")
+    try:
+        guarded_write(data, stamp)
+    except EditRefused as exc:
+        raise WebConflict(str(exc))
+    log_many(lines)
+    if coll == "notes":
+        rename_note_file(load_json(), str(new).strip())
+    return {"id": str(new).strip()}
+
+
+def web_open_file(rid, name):
+    """One of a record's files, opened on this computer with what it uses
+    for it: only from the page on this computer, only a file of the record."""
+    if WEB_REMOTE:
+        raise ValueError(tr("Files open only on the computer that serves Kustos."))
+    data = load_json()
+    path = next((p for p in record_files(data, canon(data, rid)) if p.name == name), None)
+    if path is None or not open_file(path):
+        raise ValueError(tr("Nothing on this computer opens this kind of address."))
+    return {"ok": True}
+
+
+def web_goto(n):
+    """The record with register number n (a cancelled one says so)."""
+    data = load_json()
+    for c in COLLS:
+        for r in data[c]:
+            if r.get("reg_n") == n:
+                return {"id": r["id"]}
+    if any(d.get("reg_n") == n for d in data.get("deleted", [])):
+        raise ValueError(tr("nº {n} was cancelled.", n=n))
+    raise ValueError(tr("No record with nº {n}.", n=n))
+
+
 RECORTE_MAX = 300           # records a cut draws at most: the most linked stay
 RECORTE_DOMAINS = 8         # the larger domains a cut is grouped by (the islands)
 RECORTE_PER_DOMAIN = 36     # without a search: of each larger domain, the most linked
@@ -13092,6 +13332,18 @@ def web_api(method, path, query, body):
             except ValueError:
                 col = 0
             return 200, web_suggest(arg("id"), arg("line"), col)
+        if method == "GET" and path == "/api/history":
+            return 200, web_history(arg("id"))
+        if method == "GET" and path == "/api/doctor":
+            return 200, web_doctor()
+        if method == "GET" and path == "/api/export":
+            return 200, web_export(arg("fmt"))
+        if method == "GET" and path == "/api/goto":
+            try:
+                n = int(arg("n"))
+            except ValueError:
+                raise ValueError(tr("A register number."))
+            return 200, web_goto(n)
         if method == "GET" and path == "/api/recorte":
             return 200, web_recorte(load_json(), arg("q"), arg("coll"), arg("step") == "1")
         if method == "GET" and path == "/api/timeline":
@@ -13123,6 +13375,14 @@ def web_api(method, path, query, body):
             return 200, {"record": web_record(data, rid), "message": message, "data": data}
         if path == "/api/delete":
             return 200, {"ok": True, "data": web_delete(body)}
+        if path == "/api/bulk":
+            return 200, web_bulk(body.get("kind"), body.get("text"), body.get("lang"), body.get("source"))
+        if path == "/api/sources/import":
+            return 200, web_import_sources(body.get("name"), body.get("text"))
+        if path == "/api/rename":
+            return 200, web_rename(str(body.get("id") or ""), body.get("new"))
+        if path == "/api/open-file":
+            return 200, web_open_file(str(body.get("id") or ""), str(body.get("name") or ""))
         if path == "/api/seen":                # a record looked at for a while: a visit (dust off)
             rid = str(body.get("id") or "")
             if rid and not rid.startswith("__") and by_id(load_json()).get(rid) is not None:
@@ -14142,6 +14402,8 @@ def cmd_web(rest=()):
                 extra_hosts.add(rest[i + 1].strip().lower())
     stay = "--stay" in rest
     serve = "--serve" in rest
+    global WEB_REMOTE
+    WEB_REMOTE = serve
     browser = rest[rest.index("--browser") + 1].strip().lower() \
         if "--browser" in rest and rest.index("--browser") + 1 < len(rest) else ""
     if serve:
@@ -14532,6 +14794,13 @@ button { cursor: pointer; }
 .rail button.dim { opacity: .4; }
 .rail button.late .l { color: var(--warn); }
 .btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+pre.out { white-space: pre-wrap; font: 13px/1.5 var(--mono); max-height: 64vh; overflow: auto; margin: 6px 0 0; }
+.bulk textarea { width: 100%; min-height: 220px; font: 14px/1.5 var(--mono); padding: 8px; border: 1px solid var(--rule);
+  background: var(--paper); color: var(--ink); border-radius: var(--radius); box-sizing: border-box; }
+.bulk .row3 { display: grid; grid-template-columns: 9em 7em 1fr; gap: 8px; margin: 6px 0 8px; }
+.bulk select, .bulk input { padding: 6px 8px; border: 1px solid var(--rule); background: var(--paper); color: var(--ink);
+  border-radius: var(--radius); font: 14px var(--mono); }
+.bulk .hint { font-size: 13px; color: var(--soft); margin: 0 0 6px; }
 /* reading mode: a long text at a reading measure, over the page */
 #reader { position: fixed; inset: 0; z-index: 20; background: var(--paper); overflow-y: auto; }
 #reader .page { max-width: 38em; margin: 0 auto; padding: 48px 24px 96px; }
@@ -14917,6 +15186,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 <div class="sheet" id="sheet" data-act="close" hidden><div class="panel" id="sheetPanel"></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="reader" hidden></div>
+<input type="file" id="importFile" accept=".json,.bib" hidden>
 <script nonce="@@NONCE@@">
 "use strict";
 const BOOT = /*__BOOT__*/null;
@@ -15398,6 +15668,92 @@ function tlKey(e) {
   if (e.key === "t") { TL.v0 = TL.today - span / 2; TL.v1 = TL.today + span / 2; tlDraw(); return true; }
   if (e.key === "r") { TL.reg = !TL.reg; showTimeline(); return true; }
   return false;
+}
+
+/* ---------------------------------------------------------------- the window's daily tools
+   A record's ⋯ (its history, its id changed, its id, nº and link line
+   copied, its files), bulk entries, Zotero in and the sources out, the
+   structure checked, j / k through the list and g to a number. */
+function copyText(t) {
+  closeSheet();
+  const done = () => toast(T("Copied."));
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, () => toast(t, 6000));
+  else toast(t, 6000);
+}
+function recMore() {
+  const r = S.rec;
+  if (!r || !r.id) return;
+  openSheet(`<div class="lbl">${esc(r.title)} · ${esc(r.id)}${r.n ? " · nº " + r.n : ""}</div><div class="grid">` +
+    `<button class="btn" data-act="history">${esc(T("History"))}</button>` +
+    `<button class="btn" data-act="cp-id">${esc(T("Copy id"))}</button>` +
+    (r.n ? `<button class="btn" data-act="cp-n">${esc(T("Copy register number"))}</button>` : "") +
+    `<button class="btn" data-act="cp-link">${esc(T("Copy as a link line"))}</button>` +
+    `<button class="btn" data-act="rename">${esc(T("Change id…"))}</button>` +
+    (BOOT.local ? (r.files || []).map(f => `<button class="btn" data-act="file" data-name="${esc(f)}">${esc(T("Open"))} ${esc(f)}</button>`).join("") : "") +
+    `</div>`);
+}
+async function showText(url) {
+  closeSheet();
+  let j;
+  try { j = await api(url); } catch (e) { toast(e.message, 5000); return; }
+  openSheet(`<div class="lbl">${esc(j.title)}</div><pre class="out">${esc(j.text)}</pre>`);
+}
+async function renameRecord() {
+  const r = S.rec;
+  closeSheet();
+  if (S.dirty) { toast(T("Discard the changes made here?"), 4000); return; }
+  const to = prompt(T("New id (it keeps its prefix):"), r.id);
+  if (!to || to.trim() === r.id) return;
+  try { const j = await api("api/rename", {id: r.id, new: to.trim()}); go("r/" + j.id, true); loadList(false); }
+  catch (e) { toast(e.message, 6000); }
+}
+async function exportFile(fmt) {
+  let j;
+  try { j = await api("api/export?fmt=" + encodeURIComponent(fmt)); } catch (e) { toast(e.message, 5000); return; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([j.text], {type: "text/plain;charset=utf-8"}));
+  a.download = j.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+$("#importFile").addEventListener("change", async e => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  try { const j = await api("api/sources/import", {name: f.name, text: await f.text()}); toast(j.message, 6000); loadList(false); }
+  catch (err) { toast(err.message, 6000); }
+});
+const BULK_HINT = {
+  person: "One per line:  - Name. Notes about the person.",
+  source: "One reference per line, as you would write it (SURNAME, Name. Title. Place: Publisher, year).",
+  form: "One per line:  name (language). gloss  -- or a line with just (ita) for the lines after it; with neither, the LANGUAGE above. Obsidian's name:;gloss works too.",
+  concept: "One per line:  name. gloss  -- or with its forms in each language:  name | gloss: form (ita); form (deu)"};
+function bulkSheet() {
+  openSheet(`<div class="bulk"><div class="lbl">${esc(T("Bulk entries"))}</div><div class="row3">` +
+    `<select id="bk-kind" aria-label="${esc(T("KIND"))}">` + ["person", "concept", "form", "source"].map(k =>
+      `<option value="${k}">${esc(T(k))}</option>`).join("") + `</select>` +
+    `<input id="bk-lang" placeholder="${esc(T("LANGUAGE"))}"><input id="bk-src" placeholder="${esc(T("SOURCE"))}"></div>` +
+    `<p class="hint" id="bk-hint"></p><textarea id="bk-text" spellcheck="false"></textarea>` +
+    `<p><button class="btn primary" data-act="bulk-go">${esc(T("Add"))}</button></p></div>`);
+  const hint = () => { const k = $("#bk-kind").value; $("#bk-hint").textContent = T(BULK_HINT[k]);
+    $("#bk-lang").disabled = k !== "form"; $("#bk-src").disabled = k === "person"; };
+  $("#bk-kind").addEventListener("change", hint);
+  hint();
+  $("#bk-text").focus();
+}
+async function bulkGo() {
+  const body = {kind: $("#bk-kind").value, text: $("#bk-text").value, lang: $("#bk-lang").value, source: $("#bk-src").value};
+  try { const j = await api("api/bulk", body); closeSheet(); toast(j.message, 6000); loadList(false); }
+  catch (e) { $("#bk-hint").textContent = e.message; }
+}
+function stepRecord(d) {                         // j / k: the next or the previous row of the list
+  const i = S.rows.findIndex(r => r.id === S.sel), n = S.rows[i < 0 ? 0 : i + d];
+  if (n) { S.fromList = true; go("r/" + n.id, true); }
+}
+async function gotoNumber() {
+  const n = prompt(T("Go to register number:"));
+  if (!n) return;
+  try { const j = await api("api/goto?n=" + encodeURIComponent(n.replace(/\D/g, ""))); S.fromList = true; go("r/" + j.id); }
+  catch (e) { toast(e.message, 4000); }
 }
 
 /* ---------------------------------------------------------------- the graph of the cut
@@ -15917,6 +16273,9 @@ function renderRecord(changed) {
     else put(sec(label, `<div class="val${fd.w === "text" ? " mono" : ""}">${esc(v)}</div>`));
   }
   flush();
+  if (r.files && r.files.length) out.push(sec(T("Files"), `<div class="files">` + r.files.map(f =>
+    BOOT.local ? `<button class="go" data-act="file" data-name="${esc(f)}">${esc(f)}</button>`
+               : `<div class="go">${esc(f)}</div>`).join("") + `</div>`));
   if (r.cite) out.push(sec(T("Citation (ABNT)"), `<div class="cite">${esc(r.cite)}</div>` +
     `<button class="btn quiet" data-act="copy">${esc(T("Copy"))}</button>`));
   if (r.out.length) out.push(sec(T("Links"), `<ul class="links">${r.out.map(a => goItem(a, true)).join("")}</ul>`)
@@ -15930,7 +16289,8 @@ function renderRecord(changed) {
   out.push(`<div class="foot">${foot.filter(Boolean).map(esc).join("<br>")}</div>`);
   const geo = r.form && String(r.form.geo || "").trim();
   const long = Object.keys(r.html || {}).length || (r.log && r.log.length > 3);
-  $("#rec").innerHTML = head((long ? `<button class="btn quiet" data-act="read">${esc(T("Read"))}</button>` : "") +
+  $("#rec").innerHTML = head(`<button class="btn quiet" data-act="recmore" aria-label="${esc(T("History"))}">⋯</button>` +
+                            (long ? `<button class="btn quiet" data-act="read">${esc(T("Read"))}</button>` : "") +
                             `<button class="btn quiet" data-act="monads">${esc(T("Monads"))}</button>` +
                             `<button class="btn quiet" data-act="graph">${esc(T("Graph"))}</button>` +
                             (geo ? `<button class="btn quiet" data-act="map">${esc(T("Map"))}</button>` : "") +
@@ -18060,6 +18420,18 @@ document.addEventListener("click", e => {
   }
   else if (act === "tab") { S.coll = b.dataset.coll; loadList(false); }
   else if (act === "rail") railPick(b.dataset.tok, b.dataset.coll);
+  else if (act === "recmore") recMore();
+  else if (act === "file") api("api/open-file", {id: S.rec.id, name: b.dataset.name}).catch(e => toast(e.message, 5000));
+  else if (act === "cp-id") copyText(S.rec.id);
+  else if (act === "cp-n") copyText("nº " + S.rec.n);
+  else if (act === "cp-link") copyText("about " + S.rec.id);
+  else if (act === "history") showText("api/history?id=" + encodeURIComponent(S.rec.id));
+  else if (act === "rename") renameRecord();
+  else if (act === "doctor") { menuShut(); showText("api/doctor"); }
+  else if (act === "export") { menuShut(); exportFile(b.dataset.fmt); }
+  else if (act === "import") { menuShut(); $("#importFile").value = ""; $("#importFile").click(); }
+  else if (act === "bulk") { menuShut(); bulkSheet(); }
+  else if (act === "bulk-go") bulkGo();
   else if (act === "rc-graph") { menuShut(); S.fromList = true; go("rc"); }
   else if (act === "rc-list") { if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
   else if (act === "rc-step") { RC.step = !RC.step; b.setAttribute("aria-pressed", String(RC.step)); rcFetch(); }
@@ -18215,6 +18587,8 @@ document.addEventListener("keydown", e => {
   if (TL.on && tlKey(e)) { e.preventDefault(); return; }
   if ($(".book") && bookKey(e)) { e.preventDefault(); return; }
   if (e.key === "d") { dustOff(); return; }
+  if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
+  if (e.key === "g") { gotoNumber(); return; }
   if (e.key === "r" && S.rec && S.rec.id && !S.edit) { readOpen(); return; }
   if (e.key === "/") { e.preventDefault(); if (document.body.classList.contains("open") && innerWidth < 900) go(""); $("#q").focus(); }
   else if (e.key === "e" && S.rec && S.rec.id && !S.edit) startEdit();
@@ -18256,7 +18630,10 @@ function deskPlace() {
 const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
-  [T("Base"), [["dust", T("Dust off")], ["rels", T("Link types")], ["-"],
+  [T("Base"), [["dust", T("Dust off")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["-"],
+               ["import", T("Import sources from Zotero (CSL-JSON or BibTeX)…")],
+               ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
+               ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
                ["@health", T("Health report")], ["@corpus", T("Body map")], ["@skills", T("Skills")]]],
   [T("View"), [["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
                ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
@@ -18274,7 +18651,7 @@ function menuDrop(b) {
   const [, items] = MENUS()[+b.dataset.i];
   d.innerHTML = items.map(([act, label, x]) => act === "-" ? "<hr>" :
     act[0] === "@" ? `<a href="${act.slice(1)}"${act === "@skills" ? "" : ' target="_blank" rel="noopener"'}>${esc(label)}</a>` :
-    `<button data-act="${act}"${x ? ` data-k="${esc(x.k)}" aria-pressed="${x.on}"` : ""}>${esc(label)}</button>`).join("");
+    `<button data-act="${act}"${x ? ` data-k="${esc(x.k)}" data-fmt="${esc(x.k)}"${x.on !== undefined ? ` aria-pressed="${x.on}"` : ""}` : ""}>${esc(label)}</button>`).join("");
   const r = b.getBoundingClientRect();
   d.style.left = r.left + "px"; d.style.top = r.bottom + "px";
   d.hidden = false;
@@ -18288,6 +18665,7 @@ document.addEventListener("click", e => { if (!e.target.closest('[data-act="mb"]
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menudrop").hidden) { menuShut(); e.stopImmediatePropagation(); } }, true);
 function keysSheet() {
   const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
+             ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
              ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
              ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
              ["t r Home", T("the timeline: today, when registered, everything")]];
@@ -18309,6 +18687,7 @@ $("#menuBtn").setAttribute("aria-label", T("More"));
 })();
 renderTabs();
 $("#ixlabel").textContent = T("INDEX");
+if (BOOT.notices && BOOT.notices.length) setTimeout(() => toast(BOOT.notices.join(" · "), 9000), 900);
 $("#rcList").textContent = T("list");
 $("#rcGraph").textContent = T("graph");
 $("#rcList").setAttribute("aria-pressed", "true");
@@ -26507,16 +26886,10 @@ class App:
         """Every draft in one markdown file beside the program, by title, each
         under its heading with its number and tags."""
         self.commit_if_dirty()
-        notes = sorted(self.data["notes"], key=lambda n: sort_key(n.get("name", "")))
-        out = [f"# {tr('Drafts')}", ""]
-        for n in notes:
-            if n["id"].startswith("__"):
-                continue
-            meta = [f"nº {n['reg_n']}" if n.get("reg_n") else "", ", ".join(n.get("tags", []))]
-            out += [f"## {n.get('name', '')}", "", "*" + " · ".join(x for x in meta if x) + "*"
-                    if any(meta) else "", "", note_body(n).strip(), "", ""]
+        text, count = drafts_markdown(self.data)
+        notes = [None] * count
         path = BASE / f"_kustos_drafts_{TODAY()}.md"
-        path.write_text("\n".join(out), encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         self.say(tr("{n} drafts written to {file}", n=len(notes), file=path.name))
 
     def take_in_notes(self):
@@ -34384,6 +34757,23 @@ def main():
 # must match on both sides.
 
 PT = {
+    "Files": "Arquivos",
+    "Open": "Abrir",
+    "History": "Histórico",
+    "Change id…": "Trocar id…",
+    "New id (it keeps its prefix):": "Novo id (mantém o prefixo):",
+    "Bulk entries…": "Entradas em lote…",
+    "Add": "Adicionar",
+    "Go to register number:": "Ir ao número de registro:",
+    "Files open only on the computer that serves Kustos.":
+        "Os arquivos só abrem no computador que serve o Kustos.",
+    "A Zotero export: a .json (CSL-JSON) or a .bib file.":
+        "Uma exportação do Zotero: um arquivo .json (CSL-JSON) ou .bib.",
+    "The file is empty or too large.": "O arquivo está vazio ou é grande demais.",
+    "The file could not be read.": "Não foi possível ler o arquivo.",
+    "nº {n} was cancelled.": "o nº {n} foi cancelado.",
+    "No record with nº {n}.": "Nenhum registro com o nº {n}.",
+    "A register number.": "Um número de registro.",
     "list": "lista",
     "graph": "grafo",
     "Graph of the cut": "Grafo do recorte",
@@ -34405,6 +34795,7 @@ PT = {
     "+ new": "+ novo",
     "Keys of the page": "Teclas da página",
     "search": "buscar",
+    "the next or the previous record": "o registro seguinte ou o anterior",
     "new record": "novo registro",
     "edit the card": "editar o cartão",
     "read the long texts": "ler os textos longos",

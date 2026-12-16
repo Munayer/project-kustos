@@ -404,6 +404,14 @@ It refuses any folder it did not make, so it never touches a real base.
   on the strip below; *one step out* brings the neighbours outside, dashed. A
   row of the list lights its disc and a disc its row; a click chooses, a
   double click opens, a click on a domain cuts by it.
+  The window's daily tools are on the page too: a record's `⋯` (its history,
+  its id changed, its id, nº or link line copied, its files opened on this
+  computer; the files are also listed on the card), Base › Bulk entries
+  (people, concepts with or without their forms, forms, sources), Base ›
+  Import sources from Zotero and Export sources (ABNT, BibTeX, CSL-JSON) or
+  drafts (downloaded by the browser), Base › Check structure; `j` / `k` go
+  through the list, `g` to a register number; the backup's warning shows on
+  opening.
   Its menu (`⋯`, or the menu bar) also opens the **timeline** (everything dated, in lanes,
   following the search: the wheel zooms, dragging moves, a click opens;
   Home, `t` today, `r` when registered), the **logbook** (the register page
