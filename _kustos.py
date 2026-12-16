@@ -11668,6 +11668,8 @@ WEB_STRINGS = (
     "close, or back", "turn the pages, choose a line, open it", "the logbook's chapters",
     "the timeline: today, when registered, everything",
     "list", "graph", "Graph of the cut", "The larger domains", "Cut",
+    "Maintenance", "maintenance", "next", "stop", "error", "warning",
+    "{pos} of {total} · {e} with errors, {w} with warnings",
     "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
     "New id (it keeps its prefix):", "Bulk entries…", "Bulk entries", "Add", "KIND", "LANGUAGE", "SOURCE",
     "person", "concept", "form", "source", "Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…",
@@ -13024,6 +13026,52 @@ def web_rels_merge(body):
     return {"rels": web_rels(load_json()), "message": tr("Saved.")}
 
 
+def maintenance_order(data):
+    """The doctor's errors and warnings (check) by the records they name:
+    [(id, [(level, message)])], the records with an error first, then those
+    with only warnings, each group in register order; and the issues that
+    name no record. A message names a record when it holds its id (both
+    ends of a repeated name, say)."""
+    errors, warnings = check(data)
+    idx = by_id(data)
+    per, loose = {}, []
+    for level, msgs in (("error", errors), ("warning", warnings)):
+        for msg in msgs:
+            ids = [w for w in dict.fromkeys(re.findall(r"\w+", msg)) if w in idx and not w.startswith("__")]
+            if not ids:
+                loose.append((level, msg))
+            for rid in ids[:3]:
+                per.setdefault(rid, []).append((level, msg))
+    order = sorted(per.items(), key=lambda x: (all(l != "error" for l, _m in x[1]),
+                                               idx[x[0]].get("reg_n") or 10 ** 9, x[0]))
+    return order, loose
+
+
+def web_maintenance(data, q, coll, after=""):
+    """Maintenance for the page: among what the search and the tab leave
+    (the whole base without them), the record after `after` that the doctor
+    finds something wrong with; one fixed and saved drops out, so the next
+    press goes to the first still wrong."""
+    web_prepare(data)
+    order, loose = maintenance_order(data)
+    if (q or "").strip() or coll in COLLS:
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        keep = {r["id"] for c in COLLS if scope in (None, c) for r in base[c]}
+        order = [x for x in order if x[0] in keep]
+    if not order:
+        said = tr("Nothing to fix in this list.")
+        if loose:
+            said += " " + tr("{n} issue(s) name no record: Base › Check structure.", n=len(loose))
+        return {"id": None, "message": said}
+    ids = [rid for rid, _i in order]
+    i = (ids.index(after) + 1) % len(ids) if after in ids else 0
+    rid, issues = order[i]
+    with_errors = sum(1 for _r, iss in order if any(l == "error" for l, _m in iss))
+    return {"id": rid, "issues": [[l, m] for l, m in issues], "pos": i + 1, "total": len(order),
+            "errors": with_errors, "warnings": len(order) - with_errors}
+
+
 def web_dust(data, q, coll, skip=""):
     """Dust off for the page: among what the search and the tab leave (the
     whole register without them), the record gone longest without a visit;
@@ -13415,6 +13463,8 @@ def web_api(method, path, query, body):
             return 200, web_monads(load_json(), arg("id"), breadth, arg("kind", "all"))
         if method == "GET" and path == "/api/rels":
             return 200, web_rels(load_json())
+        if method == "GET" and path == "/api/maintenance":
+            return 200, web_maintenance(load_json(), arg("q"), arg("coll"), arg("after"))
         if method == "GET" and path == "/api/dust":
             return 200, web_dust(load_json(), arg("q"), arg("coll"), arg("skip"))
         if method == "GET" and path == "/api/basemap":      # the outline of the Earth, from beside the program
@@ -14847,6 +14897,10 @@ button { cursor: pointer; }
 .rail button.dim { opacity: .4; }
 .rail button.late .l { color: var(--warn); }
 .btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.maint { border: 1px solid var(--warn); padding: 8px 12px 10px; margin: 8px 0 12px; }
+.maint ul { margin: 4px 0 8px; padding-left: 1.1em; font: 13px/1.5 var(--mono); }
+.maint li.error b { color: var(--warn); }
+.maint li.warning b { color: var(--soft); }
 pre.out { white-space: pre-wrap; font: 13px/1.5 var(--mono); max-height: 64vh; overflow: auto; margin: 6px 0 0; }
 .bulk textarea { width: 100%; min-height: 220px; font: 14px/1.5 var(--mono); padding: 8px; border: 1px solid var(--rule);
   background: var(--paper); color: var(--ink); border-radius: var(--radius); box-sizing: border-box; }
@@ -15212,7 +15266,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
     <span class="cnt" id="topcount"></span>
     <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button></span>
-    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
+    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
 </header>
 <div id="app">
   <nav id="rail" class="rail" aria-label="filters"></nav>
@@ -15806,6 +15860,29 @@ async function bulkGo() {
   try { const j = await api("api/bulk", body); closeSheet(); toast(j.message, 6000); loadList(false); }
   catch (e) { $("#bk-hint").textContent = e.message; }
 }
+/* maintenance: as dust off goes through the unvisited, this goes through what
+   the doctor finds wrong, a record at a time, the errors first; what is wrong
+   shows above the card (also while editing); one fixed and saved drops out */
+async function maintain() {
+  closeSheet();
+  const after = (S.maint && S.rec && S.maint.id === S.rec.id) ? S.maint.id : "";
+  let j;
+  try { j = await api("api/maintenance?" + new URLSearchParams({q: S.q, coll: S.coll, after})); }
+  catch (e) { toast(e.message, 5000); return; }
+  if (!j.id) { S.maint = null; if (S.rec) renderRecord(); toast(j.message, 5000); return; }
+  S.maint = j;
+  S.fromList = true;
+  if (S.rec && S.rec.id === j.id && !S.edit) renderRecord(); else go("r/" + j.id);
+}
+function maintBanner(r) {
+  const m = S.maint;
+  if (!m || m.id !== r.id) return "";
+  return `<div class="maint"><div class="lbl">${esc(T("Maintenance"))} · ${esc(T("{pos} of {total} · {e} with errors, {w} with warnings",
+      {pos: m.pos, total: m.total, e: m.errors, w: m.warnings}))}</div><ul>` +
+    m.issues.map(([l, t]) => `<li class="${l}"><b>${esc(T(l))}</b> · ${esc(t)}</li>`).join("") + `</ul>` +
+    `<button class="btn" data-act="maint">${esc(T("next"))} (m)</button> ` +
+    `<button class="btn quiet" data-act="maint-x">${esc(T("stop"))}</button></div>`;
+}
 function stepRecord(d) {                         // j / k: the next or the previous row of the list
   const i = S.rows.findIndex(r => r.id === S.sel), n = S.rows[i < 0 ? 0 : i + d];
   if (n) { S.fromList = true; go("r/" + n.id, true); }
@@ -16290,6 +16367,7 @@ function renderRecord(changed) {
   const said = r.proposal ? T("proposal since {date}, not signed", {date: r.proposal.since})
              : r.observator ? T("observed by {name}", {name: r.observator_name}) : T("unsigned");
   const obs = `<span class="obsline" title="${esc(r.observator || T("unsigned"))}">${eye} ${esc(said)}</span>`;
+  out.push(maintBanner(r));
   out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}">${esc(r.title)}</h1>`);
   if (r.facts && r.facts.length) out.push(`<div class="sub">${esc(r.facts.join(" · "))}</div>`);
   const quick = {person: ["interactions", "Add to the log"], org: ["interactions", "Add to the log"],
@@ -16486,7 +16564,7 @@ function renderEdit() {
   const r = S.rec, f = S.edit;
   let h = head(`<button class="btn quiet" data-act="cancel">${esc(T("Cancel"))}</button>` +
                `<button class="btn primary" data-act="save">${esc(T("Save"))}</button>`);
-  h += `<div class="card"><div class="kicker">${esc(r.kind_label)}${r.n ? " · nº " + r.n : ""}</div>` +
+  h += `<div class="card">${maintBanner(r)}<div class="kicker">${esc(r.kind_label)}${r.n ? " · nº " + r.n : ""}</div>` +
        `<form id="editor" autocomplete="off">`;
   for (const fd of BOOT.fields[r.coll]) {
     h += `<div class="field" data-k="${fd.k}"${visible(fd, r.coll, r.kind, f) ? "" : " hidden"}>` +
@@ -18482,6 +18560,8 @@ document.addEventListener("click", e => {
   else if (act === "tab") { S.coll = b.dataset.coll; loadList(false); }
   else if (act === "rail") railPick(b.dataset.tok, b.dataset.coll);
   else if (act === "recmore") recMore();
+  else if (act === "maint") { menuShut(); maintain(); }
+  else if (act === "maint-x") { S.maint = null; renderRecord(); }
   else if (act === "file") api("api/open-file", {id: S.rec.id, name: b.dataset.name}).catch(e => toast(e.message, 5000));
   else if (act === "cp-id") copyText(S.rec.id);
   else if (act === "cp-n") copyText("nº " + S.rec.n);
@@ -18648,6 +18728,7 @@ document.addEventListener("keydown", e => {
   if (TL.on && tlKey(e)) { e.preventDefault(); return; }
   if ($(".book") && bookKey(e)) { e.preventDefault(); return; }
   if (e.key === "d") { dustOff(); return; }
+  if (e.key === "m") { maintain(); return; }
   if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
   if (e.key === "g") { gotoNumber(); return; }
   if (e.key === "r" && S.rec && S.rec.id && !S.edit) { readOpen(); return; }
@@ -18691,7 +18772,7 @@ function deskPlace() {
 const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
-  [T("Base"), [["dust", T("Dust off")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["-"],
+  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["-"],
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
@@ -18727,6 +18808,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menud
 function keysSheet() {
   const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
              ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
+             ["m", T("Maintenance")],
              ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
              ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
              ["t r Home", T("the timeline: today, when registered, everything")]];
@@ -18753,6 +18835,7 @@ $("#rcList").textContent = T("list");
 $("#rcGraph").textContent = T("graph");
 $("#rcList").setAttribute("aria-pressed", "true");
 $("#dustBtn").textContent = T("dust off");
+$("#maintBtn").textContent = T("maintenance");
 $("#newBox").textContent = T("+ new");
 menuBar();
 deskPlace();
@@ -34818,6 +34901,16 @@ def main():
 # must match on both sides.
 
 PT = {
+    "Maintenance": "Manutenção",
+    "maintenance": "manutenção",
+    "next": "próximo",
+    "stop": "parar",
+    "error": "erro",
+    "warning": "aviso",
+    "{pos} of {total} · {e} with errors, {w} with warnings": "{pos} de {total} · {e} com erros, {w} com avisos",
+    "Nothing to fix in this list.": "Nada a corrigir nesta lista.",
+    "{n} issue(s) name no record: Base › Check structure.":
+        "{n} problema(s) não apontam um registro: Base › Verificar estrutura.",
     "Files": "Arquivos",
     "Open": "Abrir",
     "History": "Histórico",

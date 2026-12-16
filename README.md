@@ -412,6 +412,11 @@ It refuses any folder it did not make, so it never touches a real base.
   drafts (downloaded by the browser), Base › Check structure; `j` / `k` go
   through the list, `g` to a register number; the backup's warning shows on
   opening.
+  **Maintenance** (`m`, the INDEX bar's box or Base › Maintenance) goes
+  through what the doctor finds wrong as dust off goes through the unvisited:
+  each press opens the next record of the list that has an error (then a
+  warning), with what is wrong shown above its card, also while it is edited;
+  a record fixed and saved drops out.
   Its menu (`⋯`, or the menu bar) also opens the **timeline** (everything dated, in lanes,
   following the search: the wheel zooms, dragging moves, a click opens;
   Home, `t` today, `r` when registered), the **logbook** (the register page
