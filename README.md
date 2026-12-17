@@ -322,8 +322,8 @@ It refuses any folder it did not make, so it never touches a real base.
   live in `_kustos.json` beside the rest, link to any record, and go through
   the same log and conflict merge, but outside the register. A skill saved
   over a version that changed on disk is refused and the current one
-  reloaded. `_kustos_peritia.html` is a read-only snapshot, rewritten on every
-  change; a `_peritia.json` from the panel's standalone days can be imported.
+  reloaded. No snapshot of the panel is written beside the base; a
+  `_peritia.json` from the panel's standalone days can be imported.
 - **Behind a login, for your own devices** (`python _kustos.py web --serve`):
   the same web version, long-running, asking for a password and a 6-digit
   code from an authenticator app before anything else. Meant to be reached

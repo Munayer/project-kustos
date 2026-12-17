@@ -19,7 +19,6 @@ FILES (all side by side, same prefix)
                                   made by `sign` (optional).
     _kustos.lock.<machine>.json   "Open over there" notice. Removed on close.
     _kustos_mirror.md             Readable mirror (Obsidian, phone).
-    _kustos_peritia.html          Skills panel, read-only snapshot (Peritia).
     _kustos.geojson               Every GEO, made by `geojson` on request only.
     _kustos_conflicts/            *.sync-conflict-* already merged. Nothing is deleted.
     _kustos_files/                A record's files, named by its id: s_3f9a2c1e.pdf,
@@ -10372,10 +10371,9 @@ CORPUS_HTML = r"""<!doctype html>
 # /skills, beside the base at /, served by the same server with the same
 # token, Host check and content policy; its calls go to /api/skills/...,
 # answered by peritia_api. `python _kustos.py peritia` opens the web app on
-# that page. The read-only snapshot, _kustos_peritia.html, is rewritten on
-# every change, like the body map.
+# that page. No snapshot of it is written beside the base: the skills live
+# in the base and are seen in the page.
 
-PERITIA_HTML_FILE = BASE / f"{STEM}_peritia.html"
 SKILL_KINDS = ("estudo", "pratica", "prova")
 SKILL_KIND_LABEL = {"estudo": "study", "pratica": "practice", "prova": "proof"}
 PERITIA_PARAMS = {"xp": {"estudo": 1, "pratica": 3, "prova": 8},
@@ -10742,15 +10740,6 @@ def peritia_page(boot, data, nonce=""):
     return html.replace("/*__BOOT__*/null", blob)
 
 
-def write_peritia_snapshot(data):
-    try:
-        PERITIA_HTML_FILE.write_text(
-            peritia_page({"mode": "snapshot", "data": peritia_state(data)}, data),
-            encoding="utf-8")
-    except OSError:
-        pass          # the snapshot is a convenience; it never blocks a save
-
-
 def check_skills(data, errors, warnings):
     """The doctor's look at the skills."""
     skills = data.get("skills", [])
@@ -10840,7 +10829,6 @@ def peritia_api(method, path, query, body):
             return 404, {"error": tr("Not found.")}
         if path == "/api/skill":
             data, rid = save_skill(body.get("rec") or {}, body.get("base"))
-            write_peritia_snapshot(data)
             return 200, {"state": peritia_state(data), "id": rid}
         if path == "/api/skill/delete":
             data = delete_skill(str(body.get("id") or ""))
@@ -10852,8 +10840,7 @@ def peritia_api(method, path, query, body):
             data = load_json()
             try:
                 write_mirror(data)
-                message = tr("Mirror rebuilt ({mirror}); snapshot in {snapshot}.",
-                             mirror=MIRROR_FILE.name, snapshot=PERITIA_HTML_FILE.name)
+                message = tr("Mirror rebuilt ({mirror}).", mirror=MIRROR_FILE.name)
             except SystemExit as exc:
                 message = str(exc)
         else:
@@ -10862,7 +10849,6 @@ def peritia_api(method, path, query, body):
         return 409, {"error": str(exc), "state": peritia_state(load_json())}
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    write_peritia_snapshot(data)
     out = {"state": peritia_state(data)}
     if message:
         out["message"] = message
@@ -37442,8 +37428,7 @@ PT = {
         "Este não é um arquivo do Peritia (schema peritia/…).",
     "{added} skill(s) added, {replaced} replaced by a newer version, {kept} kept as they were.":
         "{added} habilidade(s) adicionada(s), {replaced} substituída(s) por versão mais nova, {kept} mantida(s) como estavam.",
-    "Mirror rebuilt ({mirror}); snapshot in {snapshot}.":
-        "Espelho refeito ({mirror}); instantâneo em {snapshot}.",
+    "Mirror rebuilt ({mirror}).": "Espelho refeito ({mirror}).",
     "Not found.":
         "Não encontrado.",
     "This page is not the one Kustos opened: open the panel again from Kustos.":
