@@ -440,7 +440,9 @@ It refuses any folder it did not make, so it never touches a real base.
   saving goes the same way — register, log, mirror — so both can be used on
   the same base. A record changed on disk since the page opened it (in the
   window, or synced from another machine) is not overwritten without asking.
-  The menu opens the health report and the body map.
+  The menu opens the health report and the body map inside the page
+  (`#health`, `#corpus`), made by the server when asked; the report has a
+  *Print* button.
   The **link graph** is there too (*Graph* on a record, or *Link graph* in the
   menu): the same records, letters and springs as the window's, with Conway's
   life first — a lit record turns to inverse video and its links to other lit
@@ -603,11 +605,14 @@ It refuses any folder it did not make, so it never touches a real base.
   *medications* (dose, frequency, since/until, prescriber, purpose),
   *activities and habits* (aim and a diary of sessions) and *events*
   (consultations, exams, symptoms, procedures, vaccines). A minimalist
-  Vitruvian body map shows the systems involved. **Base › Health report** (or
-  `python _kustos.py health`) writes `_kustos_health.html` with two views:
+  Vitruvian body map shows the systems involved (**Base › Body map**, or
+  `python _kustos.py corpus`). **Base › Health report** (or
+  `python _kustos.py health`) opens, inside Kustos, a report with two views:
   *Consultation* (medications in use, latest values with their status, recent
   events, current activities) and *Follow-up* (trends, sessions per week, full
-  history); printing prints the view on screen.
+  history); **Print** prints the view on screen, to paper or to a PDF, when
+  you need it. Both are made on request and framed in the page: no HTML file
+  with health data is written beside the base.
 - **Res, the things of the house**: an *item* is a thing you own — its
   category (furniture, electronics, tools, books… or your own), how many,
   where it is in the home (`home › office › shelf 2`), its status (in use,

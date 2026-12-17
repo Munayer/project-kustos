@@ -9539,15 +9539,13 @@ def cmd_import_zotero(path_str):
 
 # ================================================================ body map
 #
-# The corpus has a second mirror, in HTML: the body map from the "Corpus"
-# prototype (the Vitruvian Man with one anatomical plate per system), fed with
-# the real data. It is read-only -- typing happens in the window -- and it is
-# rebuilt on every measurement save, like the markdown mirror.
+# The body map from the "Corpus" prototype (the Vitruvian Man with one
+# anatomical plate per system), fed with the real data: a read-only view of
+# the page (#corpus), made by the server on request and framed in the record
+# pane. No file is written: health data stays in the base.
 #
-# Text in the page template is written as @@English text@@; write_corpus_html()
+# Text in the page template is written as @@English text@@; corpus_page()
 # replaces each mark with tr() of it, so the page follows the interface language.
-
-CORPUS_HTML_FILE = BASE / f"{STEM}_corpus.html"
 
 # which anatomical plate each corpus system uses, and where its marker sits on
 # the figure. Systems not in this table go in a separate row.
@@ -9600,10 +9598,6 @@ def corpus_payload(data):
     return out
 
 
-def write_corpus_html(data):
-    CORPUS_HTML_FILE.write_text(corpus_page(data), encoding="utf-8")
-
-
 def corpus_page(data):
     """The body map page, as HTML text."""
     payload = json.dumps({"systems": corpus_payload(data), "built": TODAY(),
@@ -9617,14 +9611,9 @@ def corpus_page(data):
     return re.sub(r"@@(.+?)@@", lambda m: tr(m.group(1)), html)
 
 
-def cmd_corpus(open_it=True):
-    data = load_json()
-    write_corpus_html(data)
-    print(tr("{n} measurements -> {name}", n=len(data["corpus"]), name=CORPUS_HTML_FILE.name))
-    if open_it:
-        import webbrowser
-        webbrowser.open(CORPUS_HTML_FILE.as_uri())
-    return 0
+def cmd_corpus(rest=()):
+    """The body map: Kustos's web app, opened on its view #corpus."""
+    return cmd_web(list(rest) + ["--page", "corpus"])
 
 # ================================================================ health report
 #
@@ -9634,9 +9623,6 @@ def cmd_corpus(open_it=True):
 # activities) and FOLLOW-UP (the whole history: trends, how steady each
 # activity has been, every event, every medication with its period). Printing
 # prints the view on screen. Static HTML, no data leaves the folder.
-
-HEALTH_HTML_FILE = BASE / f"{STEM}_health.html"
-
 
 def _sparkline(m, width=240, height=46):
     """The readings of a measurement as a small SVG line, reference band hatched."""
@@ -9862,7 +9848,7 @@ def health_report(data):
 </nav>
 <section class="view on" id="consult">{"".join(consult)}</section>
 <section class="view" id="follow">{"".join(follow)}</section>
-<footer>{esc(tr("Made by _kustos.py from the corpus; edit the records in the window, not here."))}</footer>
+<footer>{esc(tr("Made by _kustos.py from the corpus on request; edit the records in Kustos, not here."))}</footer>
 </div>
 <script>
   document.querySelectorAll("nav button").forEach(function (b) {{
@@ -9876,18 +9862,10 @@ def health_report(data):
 """
 
 
-def write_health_html(data):
-    HEALTH_HTML_FILE.write_text(health_report(data), encoding="utf-8")
-
-
-def cmd_health(open_it=True):
-    data = load_json()
-    write_health_html(data)
-    print(tr("Health report -> {name}", name=HEALTH_HTML_FILE.name))
-    if open_it:
-        import webbrowser
-        webbrowser.open(HEALTH_HTML_FILE.as_uri())
-    return 0
+def cmd_health(rest=()):
+    """The health report: Kustos's web app, opened on its view #health, where
+    Print prints the view on screen (to paper or to a PDF)."""
+    return cmd_web(list(rest) + ["--page", "health"])
 
 
 
@@ -12170,6 +12148,7 @@ WEB_STRINGS = (
     "the timeline: today, when registered, everything",
     "list", "graph", "Graph of the cut", "The larger domains", "Cut",
     "Cellula", "Give birth", "Checkpoint…", "Name of the checkpoint (what the change is):",
+    "Print", "New tab", "Open in a tab",
     "Maintenance", "maintenance", "next", "stop", "error", "warning",
     "{pos} of {total} · {e} with errors, {w} with warnings",
     "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
@@ -15018,7 +14997,8 @@ def cmd_web(rest=()):
                 except ValueError:
                     raise SystemExit(tr("--port needs a number"))
             elif a == "--page":
-                first_page = {"skills": "skills", "practice": "#practice"}.get(
+                first_page = {"skills": "skills", "practice": "#practice", "corpus": "#corpus",
+                              "health": "#health"}.get(
                     rest[i + 1].strip().lower(), "")
             else:
                 extra_hosts.add(rest[i + 1].strip().lower())
@@ -15068,12 +15048,11 @@ def cmd_web(rest=()):
             try:
                 snapshot = marshal.loads(blob)
                 write_mirror(snapshot)
-                write_corpus_html(snapshot)
             except (SystemExit, OSError, ValueError):
                 pass                # the mirror is a readable copy; it never blocks a save
 
     def mirror_soon(data):
-        """The mirror and the body map, 1.5 s after the last save, in a thread,
+        """The mirror, 1.5 s after the last save, in a thread,
         from a snapshot of the data."""
         try:
             mirror["blob"] = marshal.dumps(data)
@@ -15098,7 +15077,7 @@ def cmd_web(rest=()):
             pass
 
         def answer(self, code, body, ctype="application/json; charset=utf-8", csp=None,
-                   cookie=None, location=None):
+                   cookie=None, location=None, frame=False):
             raw = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(
                 body, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")
             # a large JSON answer (the whole base's graph is half a megabyte) goes compressed, to
@@ -15121,7 +15100,7 @@ def cmd_web(rest=()):
                 self.send_header("Content-Security-Policy", csp)
             if serve:
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
-                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("X-Frame-Options", "SAMEORIGIN" if frame else "DENY")
                 self.send_header("Cross-Origin-Opener-Policy", "same-origin")
                 self.send_header("Cross-Origin-Resource-Policy", "same-origin")
                 self.send_header("Permissions-Policy",
@@ -15136,7 +15115,7 @@ def cmd_web(rest=()):
         def page_csp(self, nonce):
             return (f"default-src 'none'; script-src 'nonce-{nonce}'; "
                     "style-src 'unsafe-inline'; img-src 'self' data:; media-src blob: data:; "
-                    "connect-src 'self'; base-uri 'none'; form-action 'none'; "
+                    "connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; "
                     "frame-ancestors 'none'")
 
         def who(self):
@@ -15273,10 +15252,16 @@ def cmd_web(rest=()):
                             if url.path == "/skills" else web_page(web_boot(tok, serve, data), data, nonce))
                 return self.answer(200, page, "text/html; charset=utf-8", self.page_csp(nonce))
             if method == "GET" and url.path in ("/health", "/corpus"):
+                # framed by the page's own #health and #corpus (same origin only),
+                # its one script allowed by a nonce
+                nonce = secrets.token_urlsafe(16)
                 with guard:
                     data = load_json()
                     page = health_report(data) if url.path == "/health" else corpus_page(data)
-                return self.answer(200, page, "text/html; charset=utf-8")
+                page = page.replace("<script>", f'<script nonce="{nonce}">')
+                return self.answer(200, page, "text/html; charset=utf-8",
+                                   self.page_csp(nonce).replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
+                                   frame=True)
             if not url.path.startswith("/api/"):
                 return self.answer(404, {"error": tr("Not found.")})
             sent = (self.headers.get("X-Kustos-Token") or "").encode("latin-1", "replace")
@@ -15416,6 +15401,10 @@ button { cursor: pointer; }
 .rail button.dim { opacity: .4; }
 .rail button.late .l { color: var(--warn); }
 .btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.framed { display: flex; flex-direction: column; }
+.framed .rechead .btn { white-space: nowrap; text-decoration: none; }
+.framed iframe { width: 100%; height: calc(100dvh - 64px); border: 0; border-top: 1px solid var(--rule); background: var(--paper); }
+@media (min-width: 900px) { .framed iframe { height: calc(100dvh - 130px); } }
 .maint { border: 1px solid var(--warn); padding: 8px 12px 10px; margin: 8px 0 12px; }
 .maint ul { margin: 4px 0 8px; padding-left: 1.1em; font: 13px/1.5 var(--mono); }
 .maint li.error b { color: var(--warn); }
@@ -15964,6 +15953,7 @@ function route() {
   if (h === "map" || h.startsWith("map/")) return showMap(h.slice(4));
   stopMap();
   if (h === "links") return showLinks();
+  if (h === "health" || h === "corpus") return showFramed(h);
   if (h === "practice") return showPractice();
   if (h.startsWith("r/")) return showRecord(h.slice(2));
   if (h.startsWith("new/")) { const p = h.split("/"); return startNew(p[1], p[2]); }
@@ -17448,8 +17438,8 @@ function menuSheet() {
     `<button class="btn" data-act="rels">${esc(T("Link types"))}</button>` +
     `<button class="btn" data-act="map0">${esc(T("Map"))}</button>` +
     `<button class="btn" data-act="links">${esc(T("Links"))}</button>` +
-    `<a class="btn" href="health" target="_blank" rel="noopener">${esc(T("Health report"))}</a>` +
-    `<a class="btn" href="corpus" target="_blank" rel="noopener">${esc(T("Body map"))}</a>` +
+    `<button class="btn" data-act="health">${esc(T("Health report"))}</button>` +
+    `<button class="btn" data-act="corpus">${esc(T("Body map"))}</button>` +
     `<a class="btn" href="skills">${esc(T("Skills"))}</a>` +
     (BOOT.auth ? `<button class="btn" data-act="logout">${esc(T("Log out"))}</button>` : "") + `</div>` +
     `<div class="lbl">${esc(T("Theme"))}</div><div class="grid">` + BOOT.themes.map(([k, l]) =>
@@ -18440,6 +18430,19 @@ function renderLinks() {
     : `<li class="empty">${esc(T("Nothing found."))}</li>`;
   $("#lmore").hidden = L.rows.length >= L.total;
 }
+/* the health report and the body map: made by the server on request and framed
+   here, so they live inside Kustos; Print prints the report's view on screen */
+function showFramed(which) {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null; S.sel = null;
+  markSel();
+  const title = which === "health" ? T("Health report") : T("Body map");
+  document.title = title + " · Kustos";
+  $("#rec").innerHTML = `<div class="framed">` + head(
+      (which === "health" ? `<button class="btn" data-act="fr-print">${esc(T("Print"))}</button>` : "") +
+      `<a class="btn quiet" href="${which}" target="_blank" rel="noopener" title="${esc(T("Open in a tab"))}">${esc(T("New tab"))}</a>`) +
+    `<iframe id="frame" src="${which}" title="${esc(title)}"></iframe></div>`;
+}
 function showLinks() {
   document.body.classList.add("open");
   S.rec = null; S.edit = null; S.sel = null;
@@ -19101,6 +19104,9 @@ document.addEventListener("click", e => {
   else if (act === "recmore") recMore();
   else if (act === "maint") { menuShut(); maintain(); }
   else if (act === "maint-x") { S.maint = null; renderRecord(); }
+  else if (act === "health" || act === "corpus") { menuShut(); closeSheet(); go(act); }
+  else if (act === "fr-print") { try { $("#frame").contentWindow.print(); } catch (e) { toast(e.message, 5000); } }
+
   else if (act === "file") api("api/open-file", {id: S.rec.id, name: b.dataset.name}).catch(e => toast(e.message, 5000));
   else if (act === "cp-id") copyText(S.rec.id);
   else if (act === "cp-n") copyText("nº " + S.rec.n);
@@ -19319,7 +19325,7 @@ const MENUS = () => [
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
-               ["@health", T("Health report")], ["@corpus", T("Body map")], ["@skills", T("Skills")]]],
+               ["health", T("Health report")], ["corpus", T("Body map")], ["@skills", T("Skills")]]],
   [T("View"), [["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
                ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
                ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
@@ -19335,7 +19341,7 @@ function menuDrop(b) {
   if (open) return;
   const [, items] = MENUS()[+b.dataset.i];
   d.innerHTML = items.map(([act, label, x]) => act === "-" ? "<hr>" :
-    act[0] === "@" ? `<a href="${act.slice(1)}"${act === "@skills" ? "" : ' target="_blank" rel="noopener"'}>${esc(label)}</a>` :
+    act[0] === "@" ? `<a href="${act.slice(1)}">${esc(label)}</a>` :
     `<button data-act="${act}"${x ? ` data-k="${esc(x.k)}" data-fmt="${esc(x.k)}"${x.on !== undefined ? ` aria-pressed="${x.on}"` : ""}` : ""}>${esc(label)}</button>`).join("");
   const r = b.getBoundingClientRect();
   d.style.left = r.left + "px"; d.style.top = r.bottom + "px";
@@ -28198,7 +28204,6 @@ class App:
             try:
                 snapshot = marshal.loads(blob)
                 write_mirror(snapshot)
-                write_corpus_html(snapshot)
             except SystemExit as exc:
                 self._mirror_error = str(exc)
             except OSError as exc:
@@ -28237,26 +28242,29 @@ class App:
             write_mirror(data)
         except SystemExit as exc:
             self.notify(tr("Mirror not rebuilt"), str(exc))
-        try:
-            write_corpus_html(data)
-        except OSError:
-            pass
 
     def do_corpus(self):
         self.commit_if_dirty()
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            cmd_corpus(open_it=True)
-        self.say(tr("Body map rebuilt and opened: {name}", name=CORPUS_HTML_FILE.name))
+        self.open_view("corpus")
 
     def do_health(self):
         self.commit_if_dirty()
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            cmd_health(open_it=True)
-        self.say(tr("Health report made and opened: {name}", name=HEALTH_HTML_FILE.name))
+        self.open_view("health")
+
+    def open_view(self, word):
+        """The body map or the health report, in the web app (a process of
+        its own, as Peritia's), so both live in one place."""
+        import subprocess
+        exe = Path(sys.executable)
+        quiet = exe.with_name("pythonw.exe")
+        if sys.platform == "win32" and quiet.exists():
+            exe = quiet
+        try:
+            subprocess.Popen([str(exe), str(Path(__file__).resolve()), word], cwd=str(BASE))
+        except OSError as exc:
+            self.say(tr("The web version did not start: {why}", why=exc))
+            return
+        self.say(tr("It opens in the browser."))
 
     def do_mirror(self):
         self.commit_if_dirty()
@@ -35390,12 +35398,11 @@ def main():
         return cmd_real_dates(rest)
     if cmd == "mirror":
         cmd_mirror()
-        write_corpus_html(load_json())
         return 0
     if cmd == "corpus":
-        return cmd_corpus(open_it="--no-open" not in rest)
+        return cmd_corpus(rest)
     if cmd == "health":
-        return cmd_health(open_it="--no-open" not in rest)
+        return cmd_health(rest)
     if cmd == "search" and rest:
         return cmd_search(" ".join(rest))
     if cmd == "history" and rest:
@@ -35448,6 +35455,12 @@ def main():
 # must match on both sides.
 
 PT = {
+    "Print": "Imprimir",
+    "New tab": "Nova aba",
+    "Open in a tab": "Abrir numa aba",
+    "It opens in the browser.": "Abre no navegador.",
+    "Made by _kustos.py from the corpus on request; edit the records in Kustos, not here.":
+        "Feito pelo _kustos.py a partir do corpus, quando pedido; edite os registros no Kustos, não aqui.",
     "Cellula": "Célula",
     "Give birth": "Fazer nascer",
     "Checkpoint": "Ponto de partida",
