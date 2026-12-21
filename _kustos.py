@@ -111,9 +111,9 @@ USAGE
     python _kustos.py ledger [hledger|beancount] [file]
                                       the accounts (res) as a plain-text journal, in
                                       double entry (_kustos.ledger / _kustos.beancount)
-    python _kustos.py import [zotero] <export.json|.bib>
-                                      sources from Zotero or any CSL-JSON / BibTeX file
-                                      (a research agent's output too): as proposals
+    python _kustos.py import [zotero] <export.json|.bib|.ris>
+                                      sources from Zotero or any CSL-JSON / BibTeX / RIS
+                                      file (a research agent's output too): as proposals
     python _kustos.py import <notes.md>   "- Name. Notes" -> people
     python _kustos.py merge           merge *.sync-conflict-* now
     python _kustos.py history <id>    versions of a record, from the logs
@@ -35402,7 +35402,7 @@ def main():
     if cmd == "import" and rest:
         if rest[0] == "zotero" and len(rest) > 1:
             return cmd_import_zotero(rest[1])
-        if rest[0].lower().endswith((".bib", ".json")):     # CSL-JSON or BibTeX: sources
+        if rest[0].lower().endswith((".bib", ".json", ".ris")):     # CSL-JSON, BibTeX or RIS: sources
             return cmd_import_zotero(rest[0])
         return cmd_import(rest[0])
     if cmd == "normalize":

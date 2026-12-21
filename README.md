@@ -521,7 +521,7 @@ It refuses any folder it did not make, so it never touches a real base.
   is re-observed, and the criteria that keep coming back without a concept of
   their own ("make it a concept").
 - **Proposals**: what comes into the base without being typed here -- an
-  import of sources from Zotero or any CSL-JSON or BibTeX file (`python
+  import of sources from Zotero or any CSL-JSON, BibTeX or RIS file (`python
   _kustos.py import [zotero] <file>`, which is also how a research agent's
   output comes in) and the bulk entry's concepts with their forms (`name |
   gloss: form (lang)`) -- is born a *proposal*: a new record is not signed,
@@ -676,16 +676,16 @@ It refuses any folder it did not make, so it never touches a real base.
   a readable width. There, `Ctrl+F` shows what the search finds in a small list
   under it — the index's own results — chosen with ↑ ↓ (or the mouse) and
   opened with Enter, Esc to put it away, without leaving the wide card.
-- **Corridor and rooms**: a card is a corridor -- its name (which wraps
-  instead of being cut, with the id above it), its short fields, and a door
-  for each long field (NOTES, GLOSS, LOG, TASKS, LINKS, URLS...). A closed
-  door is one line: the field's title and what is inside (`+  NOTES  8 lines
-  · first line…`). A click on it opens the room alone, over the whole card,
-  with the text at the card's height -- the only thing that may scroll; what
-  belongs to the field comes with it (the LOG's `+ log`), and the LOG opens
-  on the newest. The title (`‹  NOTES  record's name`) or Esc goes back to
-  the corridor. Every record opens with its doors closed; a save keeps you
-  in the room.
+- **Drawers**: on a card in the window, the long fields (NOTES, a draft's
+  TEXT, LOG) are a preview: two lines, with the number of words beside the
+  title (`NOTES  240 words  ›`). A click on the preview, the title or the size
+  opens the whole text beside the card, in the pane THREADS uses
+  (Ctrl+Shift+G, the record's links), one at a time; it is edited there, and
+  the preview follows. The LOG opens on its newest lines. Esc, × or another
+  click on the title closes it, and THREADS comes back if it was on. Opening
+  another record keeps the drawer on the same field of its card. **View ›
+  Long fields in drawers** turns this off: each field then shows whole on the
+  card. A long name wraps instead of being cut.
 - **Search**, the "indexer": results come in alphabetic order, paged, each with its register number, with operators of search:
 
   ```
@@ -740,31 +740,43 @@ ABNT citations stay in Portuguese, as the standard itself is.
 ## Command lines (optional)
 
 ```
+python _kustos.py app [id]              the Tk window, on a record (also: tk)
 python _kustos.py doctor                data-health check
 python _kustos.py doctor --observe [--days N]   the audit of the observing (read-only)
 python _kustos.py checkpoint [name]     before changing the program: dated copies in _kustos_old/
 python _kustos.py cell [new [seed] | trace [days]] [--at YYYY-MM-DD]   the cell that lives on the base
 python _kustos.py rename <old_id> <new_id> [--apply] [--force]   a new id, everything repointed
 python _kustos.py set <id> FIELD=value ... [--apply] [--force]   change fields from the shell
+python _kustos.py files [id]            the files of _kustos_files/, by record
+python _kustos.py domains [--links [--apply] [--force]]   the domains and how many concepts each holds
+python _kustos.py rels [--promote … | --remove REL | --merge OLD NEW [--apply]]   the link types
+python _kustos.py real-dates [apply [order]]   log entries whose text starts with a date
+python _kustos.py normalize             inline #tags and dates -> tags (people)
 python _kustos.py search <texto>
 python _kustos.py cite <id|texto> [abnt|abnt-autor-data|bibtex|csl-json|bruto]  pulls citation from source
 python _kustos.py export [bibtex|csl|abnt] [arquivo]
 python _kustos.py geojson [--all] [file]   every GEO as one GeoJSON file
 python _kustos.py map [id]                  every GEO on one map, offline (read-only)
+python _kustos.py graph [id]                the links as a living graph (read-only)
+python _kustos.py timeline [id]             everything dated, on one line of time (read-only)
+python _kustos.py monads [id]               what records share without links (read-only)
 python _kustos.py ledger [hledger|beancount] [file]   the accounts as a double-entry journal
 python _kustos.py observator [p_id|name]   who signs this instance; with an argument, chooses
 python _kustos.py sign | verify            OpenPGP signatures over the logs (GnuPG, optional)
-python _kustos.py import [zotero] <export.json|.bib>   sources, as proposals
+python _kustos.py import [zotero] <export.json|.bib|.ris>   sources, as proposals
 python _kustos.py sign-proposals [<id> … | --all]    sign proposals; alone, list them
 python _kustos.py export --observator [<p_id>] <file.json>   the observator's monad, for comparing
 python _kustos.py compare <file.json> [<file2.json>]   this base (or a file) against a monad (read-only)
-python _kustos.py mirror | corpus | merge | history <id> | replay
+python _kustos.py mirror | merge | history <id> | replay
+python _kustos.py corpus | health          the body map, the health report, inside Kustos
+python _kustos.py upgrade | migrate        an older base brought up to date; the old personne + verba files
 python _kustos.py reobserve <id>           a record's observations: who, when, what changed
 python _kustos.py observe                  how much is observed again; criteria without a concept
 python _kustos.py logbook                  the base as a logbook (read-only)
 python _kustos.py peritia [--no-open] [--port N]   the web version, opened on its Skills page
 python _kustos.py web [--stay] [--no-open] [--port N] [--browser firefox|edge]   the whole base, in the browser
 python _kustos.py web --serve [--port N] [--allow-host NAME]   the same, behind a login
+python _kustos.py voices [list LANG | get LANG [VOICE] | make [LANG] | remove LANG]   Piper's voices for Practice
 python _kustos.py passwd [--no-code | --status | --logout-all | --remove]
 python _kustos.py service [install | status | stop | start | restart | remove]   Windows: web --serve at every login
 python _kustos.py backup [setup | run | status | test | remove]   Windows: an encrypted backup every day (restic)
@@ -820,10 +832,14 @@ empty repository folder gives an empty base (and `doctor` passes on it).
 language (`tr`), common, the collections (**people** `p_`, **verba**
 `c_`/`f_` concepts and forms, **sources** `s_`, **corpus** `h_` health
 records, **notes** `n_` — shown as "drafts", **res** `r_` things), geo, observator,
-observations, then file, register, conflicts, lock, doctor, monad files, mirror, search,
-history, migration, upgrade, citation, health report, peritia, web, themes, motion,
-the Tk `*Card` editors, `App` (the main window), `BookView` (the logbook), the
-`cmd_*` functions and `main()`, and finally the `PT` dict.
+observations, file, register, conflicts, lock, doctor, editing from the shell,
+checkpoint, cellula, monad files, mirror, search, history, migration, upgrade,
+citation, body map (the page's `#corpus`), health report, peritia, practice,
+web, themes, motion, cards (the Tk `*Card` editors), body map (Tk) (the same
+figure and plates on a Canvas), window (`App`, the main window), livro
+(`BookView`, the logbook), graph, monads, timeline, map, app (`cmd_app` and
+`main()`), and finally Portuguese (the `PT` dict). Most `cmd_*` functions sit
+in the section they belong to.
 
 Ideas that span several sections:
 
@@ -1183,18 +1199,18 @@ Ideas that span several sections:
 - **Long texts are markdown**: `textfield(..., pages=True)` (every NOTES and the
   draft's text) gets `MarkdownKeys`, and `fit(opening=True)` paints it before
   it is measured. The text stored stays plain.
-- **Rooms** (`make_room`, beside `textfield`): every field that `autogrow`
-  grows is a room. Its door is the title packed just before it (a hint in
-  the title's font may sit between); `room_isolate` takes everything else of
-  the card out of view, level by level, and `room_restore` puts it back as it
-  was; `room_fill` gives the text the card's height (`t.room_lines`, read by
-  `autogrow`'s cap). `close_rooms` runs on every `open_record`: a new record
-  closes every door, the same record (a save, a draft getting its id) keeps
-  the open one open. Cards are no longer paged (`long_text` is always
-  continuous) and nothing caps a field's height but `ROOM_MAX_LINES`. The
-  NAME is `NameField`, a Text that answers the Entry calls the cards make;
-  it is made on first use, since Tkinter is imported only when a window
-  opens.
+- **Drawers** (`# ---- drawers`, in `App`): `make_drawer` gives a long field
+  its drawer (`textfield(..., pages=True)` does it for every NOTES and a
+  draft's TEXT, the cards for their LOG). On the card the field is a preview
+  of `DRAWER_ROWS` lines, set by `autogrow`'s cap; `drawer_open` shows the
+  whole text in the pane THREADS uses. The text there is a Tk peer of the
+  card's field (`PeerText`, made on first use by `drawer_peer`): the same
+  text, so there is nothing to copy back before a save. `drawer_follow` runs
+  when a record opens and moves the open drawer to the same field of the new
+  card, or closes it. `ui.drawers` is written only when off; the field then
+  shows whole, up to `FIELD_MAX_LINES`. The NAME is `NameField`, a Text that
+  answers the Entry calls the cards make; it is made on first use, as
+  `PeerText` is, since Tkinter is imported only when a window opens.
 - **Motion** (`# ==== motion`): the timings are constants there, and `tween`
   follows the clock. Animate a tag's colour, not a Text's options: `configure`
   on a Text costs ~20 times as much per frame.
@@ -1298,9 +1314,10 @@ Force pushes are run by the owner, not by Claude.
   there on every system); do not switch wheel handlers on Enter/Leave --
   a click could leave one off.
   Over a card the vertical wheel scrolls the card, whatever field is under
-  the pointer; an open room's text, the one field that may scroll inside,
-  scrolls with the wheel once the card is at its end (a new gesture, so one
-  that only reaches the end does not spill into it); `text_wheel`
+  the pointer; a field that holds more than it shows (a drawer's preview)
+  scrolls inside with the wheel only once the card is at its end (a new
+  gesture, so one that only reaches the end does not spill into it), and an
+  open drawer, beside the card, scrolls by itself; `text_wheel`
   replaces Tk's own Text wheel so a card's field never scrolls by itself, and
   a `TCombobox` has no wheel at all -- it changed a record's type in passing
   (`python tools/dropdown_check.py <folder>` lists, read-only from the logs,
