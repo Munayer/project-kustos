@@ -12248,7 +12248,7 @@ WEB_STRINGS = (
     "Close", "Logbook", "Office",
     "Put every piece back in its usual place and take away the ones you added?", "Timeline",
     "Today's round", "a late task: {t}", "armchair", "arrange", "as it was",
-    "a new file: saved, it goes to its place", "click a piece, or wheel up to it · drag: turn the room · arrows: walk",
+    "a new file: saved, it goes to its place", "click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one",
     "click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room", "depth", "domain",
     "choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it",
     "drawer", "edit", "index", "next", "open", "open the drawer", "piece", "threads", "tie to…",
@@ -12256,7 +12256,7 @@ WEB_STRINGS = (
     "dusted off · {n} left in today's round", "empty", "empty shelf", "floor lamp", "front",
     "never visited", "no domain", "no links", "office", "plan", "plant", "previous", "register", "room",
     "round", "rug", "shelf {n}", "something already stands there", "table", "the doctor: {t}",
-    "the office, or back to the list", "in the office: walk or choose, turn the room",
+    "the office, or back to the list", "in the office: choose, turn the room",
     "in the office: the drawer or the piece beside", "there is no room to turn it there", "today's round is done: the lamp is lit", "visited today",
     "wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back", "width",
     "{n} days without a visit", "{n} files", "{n} links", "{n} of {total} files",
@@ -16103,7 +16103,7 @@ function search(text) {
 
 /* ---------------------------------------------------------------- moving around */
 function go(hash, replace) {
-  if (LB.on && hash.startsWith("r/")) { lbTravel(hash.slice(2)); return; }     // in the office a record is a file to walk to
+  if (LB.on && hash.startsWith("r/")) { lbTravel(hash.slice(2)); return; }     // in the office a record is a file to go to
   if (LB.on && hash.startsWith("new/")) { lbNew(...hash.split("/").slice(1)); return; }
   if (LB.on && !hash && LB.dos) { lbShut(); return; }
   if (S.office && hash.startsWith("r/")) hash = "lib/" + hash.slice(2);       // from the graph, the map…: back in the office they left
@@ -16841,14 +16841,14 @@ function rcHot(n) {
    an errand of the day's round. The frame loop runs only while something
    moves. Metres; x to the right, y up, z towards the door.
    The office is the registry seen as a place, not a page beside it: the index
-   on its left lists what the keeper stands before, the card on its right is
+   on its left lists the drawer or the bookcase one is at, the card on its right is
    the record's own (renderRecord, renderEdit), the search and the rail are the
    list's, and every place has its address (#lib/@piece.drawer, #lib/id), so
    the browser's Back is the way back. */
 const LB = {on: false, v: "", files: [], by: new Map(), domains: [], hits: null, order: "az", F: [], wall: [], room: [9, 7],
             lay: {room: null, at: {}, decor: []}, cam: null, to: null, level: 0, f: null, cell: -1, cur: 0, curf: 0,
             sel: null, dos: null, file: null, tie: null, point: null, going: false, job: 0, idx: "", trip: 0, edit: false, threads: null, spots: [], hot: null, drag: null, raf: 0, t: 0,
-            keeper: {x: 0, z: 2, way: [], step: 0, face: 1}, round: null, key: "", ptr: new Map(), keys: new Set(), held: null};
+            next: "", was: "", round: null, key: "", ptr: new Map()};
 const LBH = 3.75, LBY = 0.6, LBP = 0.52;                    // the walls' height; the room's usual angles
 const lbCalm = matchMedia("(prefers-reduced-motion: reduce)");
 const lbWait = ms => new Promise(ok => setTimeout(ok, lbCalm.matches ? 0 : ms));
@@ -16915,7 +16915,7 @@ function lbSign() {                                      // the address of where
     LB.thumb = false; here = location.hash;
   }, 260);
 }
-/* what the index lists in the office: the drawer the keeper stands before, or the bookcase; in the room, everything;
+/* what the index lists in the office: the drawer one is at, or the bookcase; in the room, everything;
    with a search, what it finds in the whole base, wherever one stands */
 function lbPlace() {
   const f = LB.f;
@@ -16926,7 +16926,7 @@ function lbPlace() {
 }
 function stopLibrary() {
   if (!LB.on) return;
-  LB.on = LB.going = false; LB.dos = LB.tie = LB.point = null; LB.trip++; lbHold(); clearTimeout(LB.job);
+  LB.on = LB.going = false; LB.dos = LB.tie = LB.point = null; LB.trip++; clearTimeout(LB.job);
   renderRows();
   cancelAnimationFrame(LB.raf); LB.raf = 0;
   document.body.classList.remove("lib");
@@ -17087,8 +17087,7 @@ function lbBuild() {
     if (LB.level === 2) { if (at && at.cell >= 0) { LB.cell = at.cell; LB.cur = LB.curf = at.i; LB.f.cells[at.cell].t = 1; } else LB.level = 1; }
     if (!LB.f) LB.level = 0;
   }
-  const k = LB.keeper;
-  if (!k.set) { k.set = true; k.x = desk[0].x - 1.6; k.z = desk[0].z + 0.9; }
+  if (!F.some(f => f.id === LB.next)) LB.next = "";
   lbAim(!LB.cam);
 }
 function lbFoot(f) { return f.r % 2 ? [f.d / 2, f.w / 2] : [f.w / 2, f.d / 2]; }      // half sizes along x and z
@@ -17160,7 +17159,6 @@ function lbFrame(now) {
     const to = LB.level && f !== LB.f ? (near(f) > near(LB.f) + 0.05 ? 0 : 0.5) : f.ghost ? 0.16 : 1;
     f.alpha = slide(f.alpha, to);
   }
-  if (lbWalk(dt)) busy = true;
   if (LB.round && lbLeft().length && !LB.level && !lbCalm.matches) LB.pulse = now;
   lbPaint();
   if (busy) LB.raf = requestAnimationFrame(lbFrame); else LB.t = 0;
@@ -17242,7 +17240,7 @@ const lbHit = e => !LB.hits || LB.hits.has(e.id);
 /* what stands behind what, from the plan: two pieces apart along one wall's direction are ordered by it */
 function lbOrder(list) {
   const cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), n = list.length;
-  const box = list.map(f => { const [hx, hz] = f.w ? lbFoot(f) : [0.15, 0.15]; return [f.x - hx, f.x + hx, f.z - hz, f.z + hz]; });
+  const box = list.map(f => { const [hx, hz] = lbFoot(f); return [f.x - hx, f.x + hx, f.z - hz, f.z + hz]; });
   const behind = list.map(() => []), wait = new Array(n).fill(0);
   const apart = (a0, a1, b0, b1, s) => Math.abs(s) < 1e-3 ? 0 : a1 <= b0 + 0.021 ? Math.sign(s) : b1 <= a0 + 0.021 ? -Math.sign(s) : 0;
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
@@ -17269,17 +17267,15 @@ function lbPaint() {
   g.fillStyle = C.wash; g.fillRect(0, 0, W, H);
   lbShell();
   const rugs = LB.F.filter(f => f.type === "rug"), rest = LB.F.filter(f => f.type !== "rug");
-  if (!LB.level) rest.push(Object.assign(LB.keeper, {type: "keeper", id: "keeper", alpha: 1}));
   const all = lbOrder(rest), ghosts = all.filter(f => f.ghost);
   for (const f of rugs.concat(all.filter(f => !f.ghost), ghosts)) {
     if (f.alpha < 0.02) continue;
     g.globalAlpha = f.alpha;
     lbAxes(f);
-    if (f !== LB.keeper) {                               // out of sight: nothing to draw
-      const r = (f.w + f.d + f.h) * LB.cam.k;
-      if (LX.ox < -r || LX.ox > W + r || LX.oy < -r || LX.oy > H + r) continue;
-      if (LB.level === 0) lbBounds(f);
-    }
+    const r = (f.w + f.d + f.h) * LB.cam.k;
+    if (LX.ox < -r || LX.ox > W + r || LX.oy < -r || LX.oy > H + r) continue;        // out of sight: nothing to draw
+    if (!LB.level) lbBounds(f);
+    if (!LB.level && f.id === LB.next) { g.globalAlpha = 1; lbFace("t", -f.w / 2 - 0.1, -f.d / 2 - 0.1, f.w / 2 + 0.1, f.d / 2 + 0.1, 0, null, C.accent, 0, 2.5); g.globalAlpha = f.alpha; }
     LBD[f.type](f);
     if (LB.edit && LB.drag && LB.drag.f === f) {
       g.setLineDash([5, 4]); lbFace("t", -f.w / 2, -f.d / 2, f.w / 2, f.d / 2, 0, null, LB.drag.bad ? C.warn : C.accent, 0, 2); g.setLineDash([]);
@@ -17479,7 +17475,7 @@ const LBD = {
     g.beginPath(); g.arc(cx, cy - r * 0.15, r * 1.15, Math.PI, 0); g.lineTo(cx + r * 1.15, cy); g.moveTo(cx - r * 1.15, cy); g.strokeStyle = C.soft; g.lineWidth = 1; g.stroke();
   },
   plant(f) {
-    const C = LB.C, g = LB.g, h = LB.keeper;
+    const C = LB.C, g = LB.g;
     lbBox(-0.16, 0, -0.16, 0.16, 0.34, 0.16, {side: 6, front: 2});
     g.strokeStyle = C.ink; g.lineWidth = Math.max(1, 0.012 * LB.cam.k);
     for (let i = 0; i < 9; i++) {
@@ -17514,21 +17510,6 @@ const LBD = {
     if (LX.f <= 0.03) { lbBox(-w, 0, -d, w, f.h, d); return; }
     lbBox(-w, 0, -d, w, f.h, d);
     for (let r = 0; r < 4; r++) lbFace("f", -w + 0.04, 0.08 + r * 0.42, w - 0.04, 0.46 + r * 0.42, d, null, LB.C.ink, lbDeep());
-  },
-  keeper(k) {                                            // the custos: a figure with a lantern, seen flat
-    const g = LB.g, C = LB.C, s = LB.cam.k, cp = Math.cos(LB.cam.pitch), x = LX.ox, y0 = LX.oy, Y = h => y0 - h * s * cp - (1 - cp) * 0;
-    const w = Math.sin(k.step * 9) * (k.way.length || LB.held ? 0.17 : 0) || 0.075, side = k.face;
-    g.beginPath(); g.ellipse(x, y0, 0.2 * s, 0.2 * s * Math.sin(LB.cam.pitch), 0, 0, 7); g.fillStyle = lbTone(7); g.fill();
-    if (LB.cam.pitch > 1.35) { g.beginPath(); g.arc(x, y0, 0.13 * s, 0, 7); lbFill(C.ink); return; }
-    g.strokeStyle = C.ink; g.lineCap = "round"; g.lineWidth = Math.max(1.6, 0.055 * s);
-    g.beginPath(); g.moveTo(x, Y(0.78)); g.lineTo(x + w * s, Y(0.02)); g.moveTo(x, Y(0.78)); g.lineTo(x - w * s, Y(0.02)); g.stroke();
-    g.beginPath(); g.moveTo(x - 0.15 * s, Y(0.7)); g.lineTo(x - 0.1 * s, Y(1.36)); g.lineTo(x + 0.1 * s, Y(1.36)); g.lineTo(x + 0.15 * s, Y(0.7)); g.closePath(); lbFill(C.ink, C.ink);
-    g.beginPath(); g.arc(x, Y(1.5), 0.105 * s, 0, 7); lbFill(C.paper, C.ink, 0, Math.max(1, 0.03 * s));
-    g.beginPath(); g.ellipse(x, Y(1.58), 0.17 * s, 0.03 * s, 0, 0, 7); lbFill(C.ink); g.fillRect(x - 0.095 * s, Y(1.7), 0.19 * s, 0.12 * s * cp);
-    const lx = x + side * 0.3 * s, ly = Y(1.0) + w * 0.1 * s;
-    g.beginPath(); g.moveTo(x + side * 0.08 * s, Y(1.25)); g.lineTo(lx, ly); g.lineWidth = Math.max(1.2, 0.04 * s); g.stroke();
-    g.beginPath(); g.rect(lx - 0.05 * s, ly, 0.1 * s, 0.15 * s); lbFill(C.accent, C.ink);
-    g.lineCap = "butt";
   }
 };
 function lbGem(x, y, z) {                                // an errand of the day's round
@@ -17681,77 +17662,22 @@ function lbThreads() {
   if (!th.fly) for (const [id, x, y] of ends) { const n = LB.by.get(id); lbSay(n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name, x, y - 16, {taken, spot: {k: "t", id}}); }
 }
 
-/* ---- the keeper walks: the shortest way round the furniture, on a quarter-metre grid */
-function lbSend(x, z) {
-  const K = LB.keeper, [w, d] = LB.room, q = 0.25, nx = Math.floor(w / q), nz = Math.floor(d / q);
-  const cell = (a, b) => [Math.min(nx - 1, Math.max(0, Math.floor((a + w / 2) / q))), Math.min(nz - 1, Math.max(0, Math.floor((b + d / 2) / q)))];
-  const shut = new Uint8Array(nx * nz);
-  for (const f of LB.F) if (f.type !== "rug") {
-    const [hx, hz] = lbFoot(f), [i0, j0] = cell(f.x - hx - 0.12, f.z - hz - 0.12), [i1, j1] = cell(f.x + hx + 0.12, f.z + hz + 0.12);
-    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) shut[j * nx + i] = 1;
-  }
-  const [si, sj] = cell(K.x, K.z), [ti, tj] = cell(x, z), from = new Int32Array(nx * nz).fill(-1), line = [sj * nx + si];
-  from[line[0]] = line[0];
-  let best = line[0], far = 1e9;
-  for (let h = 0; h < line.length; h++) {
-    const n = line[h], i = n % nx, j = (n - i) / nx, dist = Math.hypot(i - ti, j - tj);
-    if (dist < far) { far = dist; best = n; if (!dist) break; }
-    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-      const x2 = i + a, y2 = j + b, m = y2 * nx + x2;
-      if (x2 < 0 || y2 < 0 || x2 >= nx || y2 >= nz || from[m] >= 0 || (shut[m] && !shut[n]) || (a && b && (shut[j * nx + x2] || shut[y2 * nx + i]))) continue;
-      from[m] = n; line.push(m);
-    }
-  }
-  const way = [];
-  for (let n = best; n !== from[n]; n = from[n]) way.unshift([(n % nx + 0.5) * q - w / 2, (Math.floor(n / nx) + 0.5) * q - d / 2]);
-  K.way = way;
-}
-function lbSendTo(f) { const o = f.d / 2 + 0.55; lbSend(f.x + Math.sin(f.a) * o, f.z + Math.cos(f.a) * o); }
-function lbWalk(dt) {
-  const K = LB.keeper;
-  if (LB.held && !LB.level) {                 // the arrows: along the screen, not the room
-    const [a, b] = LB.held, cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), s = 0.0034 * dt, x = K.x + (a * cy + b * sy) * s, z = K.z + (-a * sy + b * cy) * s;
-    const free = (x, z) => Math.abs(x) < LB.room[0] / 2 - 0.15 && Math.abs(z) < LB.room[1] / 2 - 0.15 && !LB.F.some(f => { const [hx, hz] = lbFoot(f); return f.type !== "rug" && Math.abs(x - f.x) < hx + 0.12 && Math.abs(z - f.z) < hz + 0.12; });
-    K.way = [];
-    if (free(x, z)) { K.x = x; K.z = z; } else if (free(x, K.z)) K.x = x; else if (free(K.x, z)) K.z = z;
-    if (a) K.face = Math.sign(a);
-    K.step += dt / 1000; K.way = [];
-    lbNear();
-    return true;
-  }
-  if (!K.way.length) return false;
-  if (lbCalm.matches) { [K.x, K.z] = K.way.pop(); K.way = []; return false; }
-  let go = dt * 0.0042;
-  K.step += dt / 1000;
-  while (go > 0 && K.way.length) {
-    const [x, z] = K.way[0], dx = x - K.x, dz = z - K.z, d = Math.hypot(dx, dz), side = dx * Math.cos(LB.cam.yaw) - dz * Math.sin(LB.cam.yaw);
-    if (Math.abs(side) > 0.02) K.face = Math.sign(side);
-    if (d <= go) { K.x = x; K.z = z; K.way.shift(); go -= d; } else { K.x += dx / d * go; K.z += dz / d * go; go = 0; }
-  }
-  return true;
-}
-/* the arrows held down, wherever the focus is: the key can go up over a button, or
-   with the page out of sight, and the keeper must stop all the same */
+/* the arrows: from one place to the nearest that way, drawers in a cabinet or furniture in the room (points in screen order) */
 const lbArrows = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
-function lbHold(key, down) {
-  if (key) LB.keys.delete(key); else LB.keys.clear();
-  if (down) LB.keys.add(key);
-  const a = [...LB.keys].reduce((v, k) => [v[0] + lbArrows[k][0], v[1] + lbArrows[k][1]], [0, 0]), n = Math.hypot(...a);
-  LB.held = n ? [a[0] / n, a[1] / n] : null;
+function lbToward(a, list, way) {
+  let best = -1, far = 1e9;
+  list.forEach((b, i) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], on = dx * way[0] + dy * way[1], off = Math.abs(dx * way[1]) + Math.abs(dy * way[0]);
+    if (on > 0.02 && on + off * 3 < far) { far = on + off * 3; best = i; }
+  });
+  return best;
 }
-document.addEventListener("keyup", e => { if (lbArrows[e.key]) lbHold(e.key, false); });
-window.addEventListener("blur", () => lbHold());
-document.addEventListener("visibilitychange", () => lbHold());
-function lbNear() {                                      // what the keeper stands before, for Enter
-  const K = LB.keeper;
-  let best = null, far = 1.3;
-  for (const f of LB.F) {
-    if (!f.coll && !f.act) continue;
-    const [hx, hz] = lbFoot(f), d = Math.hypot(Math.max(0, Math.abs(K.x - f.x) - hx), Math.max(0, Math.abs(K.z - f.z) - hz));
-    if (d < far) { far = d; best = f; }
-  }
-  LB.by1 = best;
-  $("#lbwho").textContent = best ? (best.name || lbName(best.coll)) + (best.label ? " · " + best.label : "") + " · Enter" : "";
+const lbTitle = f => (f.name || lbName(f.coll)) + (f.label ? " · " + f.label : "");
+function lbChoose(way) {                                 // in the room: the piece that way, for Enter
+  const all = LB.F.filter(f => f.coll || f.act), mid = f => lbAt(f.x, f.h / 2, f.z), from = all.find(f => f.id === (LB.next || LB.was));
+  const i = from ? lbToward(mid(from), all.map(mid), way) : 0;
+  if (i >= 0) LB.next = all[i].id; else if (from) LB.next = from.id;
+  lbHud(); lbGo();
 }
 
 /* ---- going about: the room, a piece, a drawer, a file */
@@ -17791,15 +17717,14 @@ function lbNext(by) {                                    // the drawer beside (t
 function lbFocus(f) {
   if (f.act) return lbAct(f.act);
   if (!f.coll) return;
-  LB.level = 1; LB.f = f; LB.threads = null; lbHold();
+  LB.level = 1; LB.f = f; LB.threads = null; LB.was = f.id; LB.next = "";
   LB.cell = f.cells ? Math.max(0, f.cells.findIndex(c => LB.hits ? c.files.some(lbHit) : c.files.length)) : -1;
   if (LB.sel) { const at = LB.at.get(LB.sel); if (!at || at.f !== f) LB.sel = null; else if (at.cell >= 0) LB.cell = at.cell; }
-  lbSendTo(f); lbAim(); lbHud(); lbGo();
+  lbAim(); lbHud(); lbGo();
 }
 function lbOpen(f, cell, i) {
   const c = f.cells[cell];
-  if (LB.f !== f) lbSendTo(f);
-  LB.level = 2; LB.f = f; LB.cell = cell; LB.threads = null;
+  LB.level = 2; LB.f = f; LB.was = f.id; LB.cell = cell; LB.threads = null;
   LB.cur = i !== undefined ? i : Math.max(0, c.files.findIndex(lbHit));
   LB.curf = LB.cur;
   LB.sel = c.files[LB.cur] ? c.files[LB.cur].id : null;
@@ -17832,7 +17757,7 @@ function lbUp() {                                        // one step back out
   if (LB.level === 2) { LB.level = 1; lbAim(); lbHud(); lbGo(); return; }
   if (LB.level === 1) return lbHome();
   if (!DESK.matches) return lbLeave();                   // on a phone the list is a step further out; on a desk it is always there
-  LB.threads = null; LB.to = null; LB.to = lbRoomCam(LBY, LBP); lbGo();
+  LB.threads = null; LB.next = ""; LB.to = null; LB.to = lbRoomCam(LBY, LBP); lbHud(); lbGo();
 }
 function lbAct(act) {
   if (act[0] === "@") { location.href = act.slice(1); return; }
@@ -17854,7 +17779,7 @@ async function lbTravel(id, calm) {
   if (!calm && from && from !== id && LB.level && LB.at.get(from) && LB.at.get(from).f !== at.f) {
     LB.level = 0; LB.f = null; LB.threads = {from, to: [id], fly: true};
     LB.to = lbRoomCam(Math.cos(at.f.a) > 0.5 ? (LB.cam.yaw > 0 ? 0.35 : -0.35) : at.f.r === 1 ? 0.75 : -0.75, LBP);
-    lbSendTo(at.f); lbGo();
+    lbGo();
     await lbWait(430);
     if (off()) return;
   }
@@ -18133,7 +18058,7 @@ function lbClick(s, x, y) {
   if (!s) {
     if (LB.threads) { LB.threads = null; lbGo(); }
     else if (LB.level) lbUp();
-    else { const [fx, fz] = lbFloor(x, y); if (Math.abs(fx) < LB.room[0] / 2 && Math.abs(fz) < LB.room[1] / 2) { lbSend(fx, fz); lbGo(); } }
+    else if (LB.next) { LB.next = ""; lbHud(); lbGo(); }
     return;
   }
   if (s.k === "i") return lbAct(s.act);
@@ -18159,8 +18084,9 @@ function lbKey(e) {
   if (k === "q" || k === "w") { if (!LB.level) { LB.to.yaw += (k === "w" ? -1 : 1) * Math.PI / 4; lbGo(); } return true; }
   if (LB.level && (k === "[" || k === "]" || (LB.level === 1 && (k === "PageUp" || k === "PageDown")))) { lbNext(k === "]" || k === "PageDown" ? 1 : -1); return true; }
   if (LB.level === 0) {
-    if (way) { if (!e.repeat || !LB.keys.has(k)) lbHold(k, true); lbGo(); return true; }
-    if (k === "Enter" && LB.by1) { lbFocus(LB.by1); return true; }
+    if (way) { lbChoose(way); return true; }
+    const f = k === "Enter" && LB.F.find(x => x.id === LB.next);
+    if (f) { lbFocus(f); return true; }
     return false;
   }
   if (LB.level === 2) {
@@ -18173,9 +18099,7 @@ function lbKey(e) {
   const f = LB.f;
   if (f.cells) {
     if (way) {                                           // the nearest drawer that way
-      const m = c => [(c.r[0] + c.r[2]) / 2, -(c.r[1] + c.r[3]) / 2], a = m(f.cells[LB.cell]);
-      let best = -1, far = 1e9;
-      f.cells.forEach((c, i) => { const b = m(c), dx = b[0] - a[0], dy = b[1] - a[1], on = dx * way[0] + dy * way[1], off = Math.abs(dx * way[1]) + Math.abs(dy * way[0]); if (on > 0.02 && on + off * 3 < far) { far = on + off * 3; best = i; } });
+      const m = f.cells.map(c => [(c.r[0] + c.r[2]) / 2, -(c.r[1] + c.r[3]) / 2]), best = lbToward(m[LB.cell], m, way);
       if (best >= 0) { LB.cell = best; lbHud(); lbGo(); }
       return true;
     }
@@ -18222,11 +18146,11 @@ function lbHud() {
   lbSign();
   const left = lbLeft().length, all = (LB.round || []).length;
   $("#lbround").hidden = !all; $("#lbround").textContent = T("round") + " " + (all - left) + "/" + all;
-  $("#lbwho").textContent = LB.edit && LB.pick ? LB.pick.name || lbName(LB.pick.coll) || T({lamp: "floor lamp", shelf: "empty shelf"}[LB.pick.type] || LB.pick.type) : LB.level && e ? e.name : "";
+  $("#lbwho").textContent = LB.edit && LB.pick ? LB.pick.name || lbName(LB.pick.coll) || T({lamp: "floor lamp", shelf: "empty shelf"}[LB.pick.type] || LB.pick.type) : LB.level ? (e ? e.name : "") : LB.next ? lbTitle(LB.F.find(f => f.id === LB.next) || {}) + " · Enter" : "";
   $("#lbinfo").textContent = LB.level === 2 && c ? (c.files.length ? LB.cur + 1 : 0) + " / " + c.files.length
     : LB.hits ? T("{n} of {total} files", {n: LB.hits.size, total: LB.files.length}) : T("{n} files", {n: LB.files.length});
   $("#lbhint").textContent = LB.edit ? "" : LB.tie ? T("choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it") : LB.level === 2 ? T("wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back")
-    : LB.level === 1 ? T("click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room") : T("click a piece, or wheel up to it · drag: turn the room · arrows: walk");
+    : LB.level === 1 ? T("click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room") : T("click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one");
   $("#lbdos").classList.toggle("away", !!LB.tie); $("#lbhint").classList.toggle("now", !!LB.tie); $("#lbcrumb").hidden = !LB.level;
   const rm = $("#lbroom");
   if (rm) rm.textContent = LB.room.map(v => v.toFixed(1)).join(" × ") + " m";
@@ -21001,7 +20925,7 @@ function keysSheet() {
   const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
              ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
              ["m", T("Maintenance")], ["o", T("the office, or back to the list")],
-             ["← → ↑ ↓ q w", T("in the office: walk or choose, turn the room")], ["[ ]", T("in the office: the drawer or the piece beside")],
+             ["← → ↑ ↓ q w", T("in the office: choose, turn the room")], ["[ ]", T("in the office: the drawer or the piece beside")],
              ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
              ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
              ["t r Home", T("the timeline: today, when registered, everything")]];
@@ -37148,9 +37072,9 @@ PT = {
     "previous": "anterior",
     "wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back": "roda ou setas: folhear · Enter: abrir · e: editar · [ ]: a gaveta ao lado · Esc: voltar",
     "click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room": "clique: abrir · e: editar · roda: aproximar ou voltar · [ ]: o móvel ao lado · Esc: a sala",
-    "click a piece, or wheel up to it · drag: turn the room · arrows: walk": "clique num móvel, ou aproxime com a roda · arrastar: girar a sala · setas: andar",
+    "click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one": "clique num móvel, ou aproxime com a roda · arrastar: girar a sala · setas, Enter: escolher um",
     "the office, or back to the list": "o gabinete, ou de volta à lista",
-    "in the office: walk or choose, turn the room": "no gabinete: andar ou escolher, girar a sala",
+    "in the office: choose, turn the room": "no gabinete: escolher, girar a sala",
     "in the office: the drawer or the piece beside": "no gabinete: a gaveta ou o móvel ao lado",
     "Print": "Imprimir",
     "New tab": "Nova aba",

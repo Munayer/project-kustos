@@ -493,7 +493,7 @@ It refuses any folder it did not make, so it never touches a real base.
   dusty after a month without a visit. *Round* is the day's errands (a late
   task, one thing the doctor found, the three files longest unvisited), each
   marked by a diamond in the room and done when it is really done; then the
-  desk lamp is lit. The keeper walks to where you go, or with the arrows.
+  desk lamp is lit. In the room the arrows choose a piece and Enter goes to it.
   *Arrange* moves and turns the furniture (`R`), sizes the room and adds
   pieces of your own; the layout is saved in the base, so every machine has
   the same office.
