@@ -12245,18 +12245,20 @@ WEB_STRINGS = (
     '{n} perceived',
     'Nothing dated in what the search finds.',
     'Nothing dated yet.',
-    "Dust", "Kept in", "Logbook", "Office", "Open the card",
-    "Put every piece back in its usual place and take away the ones you added?", "Tied to", "Timeline",
+    "Close", "Logbook", "Office",
+    "Put every piece back in its usual place and take away the ones you added?", "Timeline",
     "Today's round", "a late task: {t}", "armchair", "arrange", "as it was",
-    "click a piece: go to it · drag: turn the room · arrows: walk",
-    "click: open · drag: move · wheel: closer · Esc: back to the room", "depth", "domain",
+    "a new file: saved, it goes to its place", "click a piece, or wheel up to it · drag: turn the room · arrows: walk",
+    "click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room", "depth", "domain",
+    "choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it",
+    "drawer", "edit", "index", "next", "open", "open the drawer", "piece", "threads", "tie to…",
     "drag a piece · R turns it · Delete takes a piece you added", "drawer {n}",
     "dusted off · {n} left in today's round", "empty", "empty shelf", "floor lamp", "front",
     "never visited", "no domain", "no links", "office", "plan", "plant", "previous", "register", "room",
     "round", "rug", "shelf {n}", "something already stands there", "table", "the doctor: {t}",
-    "the office (arrows walk, Enter opens, q e turn, Esc steps back)", "there is no room to turn it there",
-    "threads in the room", "today's round is done: the lamp is lit", "visited today",
-    "wheel or arrows: thumb through · Enter: pull the file · Esc: close the drawer", "width",
+    "the office, or back to the list", "in the office: walk or choose, turn the room",
+    "in the office: the drawer or the piece beside", "there is no room to turn it there", "today's round is done: the lamp is lit", "visited today",
+    "wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back", "width",
     "{n} days without a visit", "{n} files", "{n} links", "{n} of {total} files",
 )
 
@@ -15868,12 +15870,14 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   #app { grid-template-columns: 210px minmax(300px, 380px) 1fr; }
 }
 /* ---- the office: the room on its canvas, and a file open over it */
-.office .lbcrumb { font: 13px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 6em; }
+.office .lbcrumb { position: absolute; z-index: 2; left: 10px; top: 8px; max-width: calc(100% - 20px); padding: 2px 8px; font: 13px var(--mono); color: var(--soft);
+  background: var(--paper); border: 1px solid var(--rule); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .office .seg { border-radius: 0; }
 .office .seg button { padding: 3px 10px; min-height: 28px; font: 13px var(--mono); }
 .office canvas { cursor: grab; outline: none; }
-.office .ghint { right: auto; padding: 2px 6px; background: var(--paper); border: 1px solid var(--rule); }
-.office .ghint:empty { display: none; }
+.office .btn:disabled { opacity: .35; cursor: default; }
+.office .ghint { position: static; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+.office .ghint.now { color: var(--accent); } .office .gstatus { flex-wrap: nowrap; } .office .gstatus > :last-child { white-space: nowrap; }
 .office #lbedit { padding-top: 4px; }
 .scan::after { content: ""; position: absolute; inset: 0; pointer-events: none;      /* a phosphor screen's lines */
   background: repeating-linear-gradient(0deg, rgba(0, 0, 0, .22) 0 1px, transparent 1px 3px); }
@@ -15883,53 +15887,47 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   background: var(--paper); border: 1px solid var(--ink); box-shadow: 4px 4px 0 var(--rule); }
 .lbpanel .go { padding: 6px 0; border-top: 1px solid var(--rule); display: block; }
 .lbpanel .go.done { color: var(--faint); }
-.lbdos { position: absolute; inset: 0; z-index: 4; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); justify-items: center; padding: 26px 18px 14px; perspective: 1900px;
-  background: color-mix(in srgb, var(--wash) 62%, transparent); touch-action: auto; user-select: text; -webkit-user-select: text; }
-.folder { position: relative; width: min(1120px, 100%); height: 100%; display: grid; grid-template: minmax(0, 1fr) / minmax(240px, 34%) minmax(0, 1fr);
-  transform-origin: var(--ox, 50%) var(--oy, 50%); animation: lbrise .26s cubic-bezier(.2, .7, .2, 1); }
-.fold-l, .fold-r { min-height: 0; background: var(--paper); border: 1px solid var(--ink); }
-.fold-l { border-right: 0; background: var(--wash); transform-origin: 100% 50%; animation: lbleaf .3s .2s backwards ease-out; }
-.fold-r { position: relative; display: flex; box-shadow: 5px 5px 0 var(--rule); }
-.ftab { position: absolute; right: 18px; bottom: 100%; padding: 3px 16px 2px; font: 12px var(--mono); background: var(--paper);
+.lbrow { position: relative; flex: 1; min-height: 0; display: flex; }
+.lbrow .gcanvas { min-width: 0; }
+.lbdos { flex: none; width: clamp(390px, 44%, 660px); padding: 28px 12px 10px 8px; perspective: 1900px; background: var(--wash); border-left: 1px solid var(--rule); }
+.folder { position: relative; height: 100%; display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--rule); transform-origin: 0 var(--oy, 50%); animation: lbrise .26s cubic-bezier(.2, .7, .2, 1); }
+.ftab { position: absolute; left: 14px; bottom: 100%; padding: 3px 16px 2px; font: 12px var(--mono); background: var(--paper);
   border: 1px solid var(--ink); border-bottom: 0; max-width: 80%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lbcard { flex: 1; min-width: 0; overflow-y: auto; }
-.lbside { height: 100%; overflow-y: auto; padding: 14px 16px; }
-.lbside .lbl { margin-top: 12px; }
-.lbside .val { font: 13px/1.45 var(--mono); }
-.lbdos .lbside svg { display: block; width: 100%; max-height: 300px; margin: 4px 0 6px; }
-.lbside line { stroke: var(--rule); } .lbside rect { fill: var(--paper); stroke: var(--ink); } .lbside path { stroke: var(--ink); }
-.lbside rect.me { fill: var(--accent); }
-.lbside text { font: 9.5px var(--mono); fill: var(--soft); }
-.lbend { cursor: pointer; } .lbend:hover line { stroke: var(--accent); } .lbend:hover rect { fill: var(--accent); } .lbend:hover text { fill: var(--ink); }
-.lbacts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.cover { position: absolute; top: 0; bottom: 0; right: 0; left: max(240px, 34%); display: grid; place-content: center; justify-items: center; gap: 10px;
+.lbcard { flex: 1; min-height: 0; overflow-y: auto; outline: none; }
+.lbcard .rechead { position: sticky; top: 0; z-index: 2; } .lbcard .back { display: none; }
+.lbside .where { flex: 1 1 calc(100% - 44px); min-width: 0; }
+.lbside { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 10px; font: 12px/1.4 var(--mono); color: var(--soft);
+  background: var(--wash); border-bottom: 1px solid var(--rule); }
+.lbside .btn { min-height: 26px; padding: 2px 10px; font: 13px var(--mono); }
+.lbside .at { border: 0; background: none; padding: 2px 0; font: inherit; color: var(--ink); text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.lbcrumb button { border: 0; background: none; padding: 2px 0; font: inherit; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.lbnav { position: absolute; z-index: 2; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 4px; max-width: calc(100% - 12px); overflow-x: auto; scrollbar-width: none; }
+.lbnav .btn { white-space: nowrap; background: var(--paper); border-color: var(--ink); }
+.cover { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px;
   text-align: center; padding: 24px; background: var(--wash); border: 1px solid var(--ink); transform-origin: 0 50%; backface-visibility: hidden;
   visibility: hidden; animation: lbcover .34s .06s cubic-bezier(.5, 0, .8, .5); }
 .cover span { font: 12px var(--mono); letter-spacing: .3em; color: var(--soft); } .cover b { font: 400 28px/1.15 var(--serif); } .cover i { font: 13px var(--mono); }
-.lbdos svg { position: static; inset: auto; width: auto; height: auto; }
-.lbdos.shut { opacity: 0; transition: opacity .16s; }
 @keyframes lbrise { from { transform: scale(.12); opacity: 0; } }
-@keyframes lbleaf { from { transform: rotateY(80deg); opacity: 0; } }
 @keyframes lbcover { from { visibility: visible; transform: rotateY(0); } to { visibility: visible; transform: rotateY(-90deg); } }
-@media (max-width: 760px) {
-  .lbdos { padding: 26px 8px 8px; }
-  .folder { display: block; overflow-y: auto; background: var(--paper); border: 1px solid var(--ink); }
-  .fold-l, .fold-r { border: 0; box-shadow: none; display: block; } .fold-l { border-top: 1px solid var(--rule); }
-  .fold-l, .fold-r { flex: none; } .ftab, .cover { display: none; } .lbcard { overflow: visible; } .folder { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
-}
+@media (max-width: 1099.98px) { .lbdos { position: absolute; inset: 0; z-index: 4; width: auto; padding: 28px 8px 8px; border: 0; } .lbdos.away { display: none; } }
 @media (max-width: 899.98px) {
   .office .gbar { padding: 6px 8px; padding-top: max(6px, env(safe-area-inset-top)); }
   .office .grow-row { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .office .grow-row > * { flex: none; }
-  .office .lbcrumb { max-width: 44vw; } .office .gbar .btn { min-height: 32px; padding: 3px 10px; font: 13px var(--mono); }
+  .lbnav .btn { padding: 4px 9px; min-height: 34px; font: 13px var(--mono); } .office .gbar .btn { min-height: 32px; padding: 3px 10px; font: 13px var(--mono); }
   .rechead { gap: 2px; padding-left: 6px; padding-right: 6px; } .rechead .btn { padding: 6px 8px; font-size: 14px; white-space: nowrap; }        /* the card's bar fits a phone */
 }
-@media (pointer: coarse) { .office .ghint { display: none; } }
-@media (prefers-reduced-motion: reduce) { .folder, .fold-l, .cover { animation: none; } }
-@media (min-width: 900px) {
-  body.lib #app { grid-template-columns: 180px 1fr; }       /* the room is the list: the list's pane gives it its width */
-  body.lib #listpane { display: none; }
+@media (pointer: coarse) { .office .ghint:not(.now) { display: none; } }
+@media (prefers-reduced-motion: reduce) { .folder, .cover { animation: none; } }
+/* a card's field, edited from its name or by a double click on it */
+.card [data-f] > .lbl { cursor: pointer; } .card [data-f]:hover > .lbl::after { content: " \270e"; color: var(--accent); }
+@media (min-width: 900px) { body.lib #app { grid-template-columns: 180px 1fr; } body.lib #listpane { display: none; } }
+@media (min-width: 1200px) {                               /* the index stands beside the room, one column of names */
+  body.lib #app { grid-template-columns: 200px 250px 1fr; } body.lib #listpane { display: block; }
+  body.lib.noindex #app { grid-template-columns: 200px 1fr; } body.lib.noindex #listpane { display: none; }
+  body.lib .row { grid-template: "t n" / minmax(0, 1fr) auto; } body.lib .row .s { display: none; }
 }
-@media (min-width: 1200px) { body.lib #app { grid-template-columns: 210px 1fr; } }
+@media (max-width: 1199.98px) { .office [data-act="lb-index"] { display: none; } }
 </style>
 </head>
 <body>
@@ -15979,7 +15977,7 @@ function T(s, v) {
 const ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ESC[c]);
 const short = label => String(label).split("  ")[0];
-const S = {q: "", coll: "", rows: [], total: 0, counts: {}, order: "register", rec: null, sel: null,
+const S = {office: false, q: "", coll: "", rows: [], total: 0, counts: {}, order: "register", rec: null, sel: null,
            edit: null, dirty: false, busy: false, listY: 0, fromList: false, all: {}};
 let here = location.hash;
 
@@ -16073,25 +16071,32 @@ function renderTabs() {
     `${esc(l)}<span class="n">${n}</span></button>`).join("");
 }
 function renderRows() {
-  $("#rows").innerHTML = S.rows.length ? S.rows.map(r =>
+  const place = lbPlace(), rows = place ? place.rows : S.rows;    // in the office, before a drawer or a bookcase, the index is its own
+  $("#rows").innerHTML = rows.length ? rows.map(r =>
     `<li><button class="row" data-act="open" data-id="${esc(r.id)}" aria-current="${S.sel === r.id}">` +
     `<span class="dot c-${r.coll}"></span><span class="t">${esc(r.title)}</span>` +
     `<span class="n">${r.n ? "nº " + r.n : ""}</span>` +
     `<span class="s">${r.warn ? '<span class="warn">!</span> ' : ""}${esc(r.sub)}</span></button></li>`).join("")
     : `<li class="empty">${esc(T("Nothing found."))}</li>`;
-  $("#listinfo").textContent = T("{n} of {total}", {n: S.rows.length, total: S.total}) + " · " +
+  $("#listinfo").textContent = place ? place.label + " · " + rows.length : T("{n} of {total}", {n: S.rows.length, total: S.total}) + " · " +
     (S.order === "register" ? T("register order, newest first") : T("index, alphabetical"));
   const more = $("#moreBtn");
-  more.hidden = S.rows.length >= S.total;
+  more.hidden = !!place || S.rows.length >= S.total;
   more.textContent = T("More");
+  markSel();
 }
 function markSel() {
-  $$(".row").forEach(b => b.setAttribute("aria-current", String(b.dataset.id === S.sel)));
+  const id = LB.on && LB.sel || S.sel;
+  $$("#rows .row").forEach(b => {
+    const on = b.dataset.id === id;
+    if (on && LB.on && b.getAttribute("aria-current") !== "true") b.scrollIntoView({block: "nearest"});
+    b.setAttribute("aria-current", String(on));
+  });
 }
 function search(text) {
   S.q = text;
   $("#q").value = text;
-  if (LB.on) { if (LB.dos) lbShut(true); lbHome(); }
+  if (LB.on) lbHome();
   else if (document.body.classList.contains("open")) go("");
   loadList(false);
 }
@@ -16099,7 +16104,9 @@ function search(text) {
 /* ---------------------------------------------------------------- moving around */
 function go(hash, replace) {
   if (LB.on && hash.startsWith("r/")) { lbTravel(hash.slice(2)); return; }     // in the office a record is a file to walk to
+  if (LB.on && hash.startsWith("new/")) { lbNew(...hash.split("/").slice(1)); return; }
   if (LB.on && !hash && LB.dos) { lbShut(); return; }
+  if (S.office && hash.startsWith("r/")) hash = "lib/" + hash.slice(2);       // from the graph, the map…: back in the office they left
   const url = "#" + hash;
   if (replace) { history.replaceState(null, "", hash ? url : location.pathname); here = location.hash; route(); }
   else if (location.hash === url || (!hash && !location.hash)) route();
@@ -16166,6 +16173,8 @@ function showEmpty() {
   $("#rec").innerHTML = `<div class="empty">${esc(T("Nothing open. Choose a record from the list."))}</div>`;
 }
 async function showRecord(id) {
+  if (LB.on) return lbAgain();
+  S.office = false;
   document.body.classList.add("open");
   S.sel = id; S.edit = null; S.dirty = false;
   markSel();
@@ -16584,6 +16593,7 @@ function maintBanner(r) {
     `<button class="btn quiet" data-act="maint-x">${esc(T("stop"))}</button></div>`;
 }
 function stepRecord(d) {                         // j / k: the next or the previous row of the list
+  if (LB.on && LB.level) { lbStep(d); return; }
   const i = S.rows.findIndex(r => r.id === S.sel), n = S.rows[i < 0 ? 0 : i + d];
   if (n) { S.fromList = true; go("r/" + n.id, true); }
 }
@@ -16829,10 +16839,15 @@ function rcHot(n) {
    is worked out from the plan (lbOrder). What is drawn is what is so: a
    file's thickness is its links, dust is time without a visit, a diamond is
    an errand of the day's round. The frame loop runs only while something
-   moves. Metres; x to the right, y up, z towards the door. */
+   moves. Metres; x to the right, y up, z towards the door.
+   The office is the registry seen as a place, not a page beside it: the index
+   on its left lists what the keeper stands before, the card on its right is
+   the record's own (renderRecord, renderEdit), the search and the rail are the
+   list's, and every place has its address (#lib/@piece.drawer, #lib/id), so
+   the browser's Back is the way back. */
 const LB = {on: false, v: "", files: [], by: new Map(), domains: [], hits: null, order: "az", F: [], wall: [], room: [9, 7],
             lay: {room: null, at: {}, decor: []}, cam: null, to: null, level: 0, f: null, cell: -1, cur: 0, curf: 0,
-            sel: null, dos: null, trip: 0, edit: false, threads: null, spots: [], hot: null, drag: null, raf: 0, t: 0,
+            sel: null, dos: null, file: null, tie: null, point: null, going: false, job: 0, idx: "", trip: 0, edit: false, threads: null, spots: [], hot: null, drag: null, raf: 0, t: 0,
             keeper: {x: 0, z: 2, way: [], step: 0, face: 1}, round: null, key: "", ptr: new Map(), keys: new Set(), held: null};
 const LBH = 3.75, LBY = 0.6, LBP = 0.52;                    // the walls' height; the room's usual angles
 const lbCalm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -16848,35 +16863,80 @@ function showLibrary(id) {
     const seg = (act, items, now) => `<span class="seg">` + items.map(([k, l]) =>
       `<button data-act="${act}" data-k="${k}" aria-pressed="${k === now}">${esc(l)}</button>`).join("") + `</span>`;
     $("#rec").innerHTML = `<div class="graph office"><div class="gbar"><div class="grow-row">` +
-      `<button class="btn quiet" data-act="lb-up">&#8249; ${esc(T("Back"))}</button><span class="grow lbcrumb" id="lbcrumb"></span>` +
+      `<button class="btn quiet" data-act="lb-up" id="lbup">&#8249; ${esc(T("Back"))}</button><span class="grow"></span>` +
+      `<button class="btn quiet" data-act="lb-index" aria-pressed="true">${esc(T("index"))}</button>` +
       seg("lb-order", [["az", "A–Z"], ["dom", T("domain")], ["reg", T("register")]], LB.order) +
       seg("lb-view", [["plan", T("plan")], ["room", T("room")], ["front", T("front")]], "") +
       `<button class="btn" data-act="lb-round" id="lbround"></button>` +
       `<button class="btn quiet" data-act="lb-edit" aria-pressed="false">${esc(T("arrange"))}</button></div>` +
       `<div class="grow-row" id="lbedit" hidden></div></div>` +
-      `<div class="gcanvas" id="lbbox"><canvas id="lbcv" tabindex="0" aria-label="${esc(T("Office"))}"></canvas>` +
-      `<div class="ghint" id="lbhint"></div><div class="lbtip" id="lbtip" hidden></div><div class="lbpanel" id="lbpanel" hidden></div>` +
-      `<div class="lbdos" id="lbdos" hidden></div></div>` +
-      `<div class="gstatus"><span class="who" id="lbwho"></span><span id="lbinfo"></span></div></div>`;
+      `<div class="lbrow"><div class="gcanvas" id="lbbox"><canvas id="lbcv" tabindex="0" aria-label="${esc(T("Office"))}"></canvas>` +
+      `<span class="lbcrumb" id="lbcrumb" hidden></span><div class="lbtip" id="lbtip" hidden></div><div class="lbpanel" id="lbpanel" hidden></div>` +
+      `<div class="lbnav" id="lbnav" hidden></div></div><div class="lbdos" id="lbdos" hidden></div></div>` +
+      `<div class="gstatus"><span class="who" id="lbwho"></span><span class="ghint" id="lbhint"></span><span id="lbinfo"></span></div></div>`;
     LB.cv = $("#lbcv"); LB.g = LB.cv.getContext("2d"); LB.C = gColors(); LB.C.serif = getComputedStyle(document.documentElement).getPropertyValue("--serif").trim() || "serif";
     $("#lbbox").classList.toggle("scan", !!BOOT.mono);
     LB.tones = {};
     lbWire(LB.cv);
-    new ResizeObserver(() => { if (LB.on) { lbAim(true); lbGo(); } }).observe($("#lbbox"));
+    new ResizeObserver(() => {                           // the card opens or shuts beside the room: it glides to its new middle
+      if (!LB.on || !LB.cam) return;
+      if (LB.W) lbPan((LB.W - lbSize()[0]) / 2, 0, LB.cam);
+      lbAim(); lbPaint(); lbGo();
+    }).observe($("#lbbox"));
+    LB.W = 0; LB.dos = null; LB.idx = "";
   }
-  LB.on = true;
+  LB.on = S.office = true;
   $("#rcList").setAttribute("aria-pressed", "false"); $("#rcOffice").setAttribute("aria-pressed", "true");
   if (LB.files.length) { lbHud(); lbGo(); }
-  lbFetch().then(() => { if (id && LB.on && id !== LB.dos) lbTravel(id, true); });
+  lbFetch().then(() => { if (LB.on) lbTo(id); });
+}
+/* in and out by the same door: the record open on one side is open on the other */
+function lbEnter() {
+  if (LB.on) { lbHome(); return; }
+  const id = S.rec && S.rec.id && document.body.classList.contains("open") ? S.rec.id : "";
+  go(id ? "lib/" + id : LB.last || "lib");
+}
+function lbTo(at) {                                      // to an address: a record, @piece, @piece.drawer, or the room
+  if (at && at[0] !== "@") { if (at !== LB.dos) lbTravel(at, true); return; }
+  const [p, c] = at.slice(1).split("."), f = at && LB.F.find(x => x.id === p);
+  if (LB.dos) lbShut(true);
+  if (!f || !f.coll) { if (LB.level) lbHome(); }
+  else if (c !== undefined && f.cells && f.cells[+c]) lbOpen(f, +c);
+  else lbFocus(f);
+}
+function lbSign() {                                      // the address of where one stands, once settled
+  clearTimeout(LB.job);
+  LB.job = setTimeout(() => {
+    if (!LB.on || LB.going || LB.dos === "new") return;
+    const h = LB.dos ? "lib/" + LB.dos : !LB.level ? "lib" : "lib/@" + LB.f.id + (LB.level === 2 ? "." + LB.cell : "");
+    LB.last = h;
+    if (decodeURIComponent(location.hash) === "#" + h) return;
+    history[LB.thumb ? "replaceState" : "pushState"](null, "", "#" + h);      // thumbing through a drawer is one step
+    LB.thumb = false; here = location.hash;
+  }, 260);
+}
+/* what the index lists in the office: the drawer the keeper stands before, or the bookcase; in the room, everything;
+   with a search, what it finds in the whole base, wherever one stands */
+function lbPlace() {
+  const f = LB.f;
+  if (!LB.on || !LB.level || !f || S.q.trim()) return null;
+  const c = f.cells ? f.cells[LB.cell] : f, list = c ? c.files.filter(lbHit) : [];
+  return {label: lbName(f.coll) + (c && c.label ? " · " + c.label : ""),
+          rows: list.map(e => ({id: e.id, coll: e.coll, title: e.name, sub: e.sub, n: e.n, warn: e.mark}))};
 }
 function stopLibrary() {
   if (!LB.on) return;
-  LB.on = false; LB.dos = null; LB.trip++; lbHold();
+  LB.on = LB.going = false; LB.dos = LB.tie = LB.point = null; LB.trip++; lbHold(); clearTimeout(LB.job);
+  renderRows();
   cancelAnimationFrame(LB.raf); LB.raf = 0;
   document.body.classList.remove("lib");
   $("#rcList").setAttribute("aria-pressed", "true"); $("#rcOffice").setAttribute("aria-pressed", "false");
 }
-function lbLeave(hash) { stopLibrary(); go(hash); }
+function lbLeave() {                                     // to the list, with the same record
+  const id = LB.dos !== "new" && LB.dos || (DESK.matches && LB.sel);
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  S.dirty = S.office = false; stopLibrary(); go(id ? "r/" + id : "");
+}
 async function lbFetch() {
   LB.key = S.q + "|" + S.coll;
   let j;
@@ -16892,8 +16952,14 @@ async function lbFetch() {
     LB.lay = j.layout;
     lbRound(j.round);
     lbBuild();
+    if (LB.dos && LB.by.has(LB.dos)) { lbSide(); $(".ftab").textContent = lbTab(LB.by.get(LB.dos)); }
   }
+  const f = LB.f, c = LB.level === 2 ? f.cells[LB.cell] : f;
+  if (LB.level && !LB.going && LB.hits && LB.hits.size && !(c.files || c.cells.flatMap(x => x.files)).some(lbHit)) lbHome();     // nothing of the search here
+  LB.idx = "";
+  if (LB.threads && LB.threads.from === LB.dos) LB.threads = lbTies();
   lbHud(); lbGo();
+  if (LB.file) { const id = LB.file; LB.file = null; lbTravel(id); }
 }
 
 /* ---- the furniture: what each collection needs for what it holds */
@@ -17220,7 +17286,35 @@ function lbPaint() {
     }
   }
   g.globalAlpha = 1;
-  if (!LB.level) { lbThreads(); lbLabels(); }
+  if (!LB.level) { lbThreads(); lbLabels(); lbPoint(); } else lbPlan();
+}
+function lbPoint() {                                     // the index's row under the pointer, in the room
+  const p = LB.point && lbSpotOf(LB.point);
+  if (!p) return;
+  const [x, y] = lbAt(...p), g = LB.g;
+  g.beginPath(); g.arc(x, y, 6, 0, 7); lbFill(LB.C.accent, LB.C.paper, 0, 2);
+  lbSay(LB.by.get(LB.point).name.slice(0, 40), x, y - 20, {colour: LB.C.accent});
+}
+function lbPlan() {                                      // where one is: the room from above, in the corner; a click goes there
+  const g = LB.g, C = LB.C, [w, d] = LB.room, k = Math.min(1, LB.W / 900) * Math.min(150 / w, 120 / d), W = w * k, D = d * k, X = LB.W - W - 12, Y = 12;
+  if (LB.W < 430) return;
+  const at = (x, z) => [X + W / 2 + x * k, Y + D / 2 + z * k], box = (x, y, a, b) => [[x, y], [x + a, y], [x + a, y + b], [x, y + b]];
+  g.fillStyle = C.paper; g.fillRect(X - 5, Y - 5, W + 10, D + 10);
+  g.strokeStyle = C.ink; g.lineWidth = 1; g.strokeRect(X - 4.5, Y - 4.5, W + 9, D + 9);
+  LB.spots.push({p: box(X - 5, Y - 5, W + 10, D + 10), k: "home"});
+  for (const f of LB.F) {
+    if (!f.coll) continue;
+    const [hx, hz] = lbFoot(f), [x, y] = at(f.x - hx, f.z - hz), on = f === LB.f, hot = LB.hot && LB.hot.f === f && LB.hot.plan;
+    const any = !LB.hits || (f.cells ? f.cells.some(c => c.files.some(lbHit)) : f.files.some(lbHit));
+    g.beginPath(); g.rect(x, y, hx * 2 * k, hz * 2 * k); lbFill(on ? C.accent : hot ? C.rule : C.paper, any ? C.ink : C.rule, on || !any ? 0 : 3);
+    LB.spots.push({p: box(x - 2, y - 2, hx * 2 * k + 4, hz * 2 * k + 4), k: "f", f, plan: true});
+  }
+  const ties = LB.dos && lbTies(), from = ties && lbSpotOf(LB.dos);
+  if (!from) return;
+  const A = at(from[0], from[2]);
+  g.strokeStyle = C.accent; g.beginPath();
+  for (const id of ties.to) { const q = lbSpotOf(id); if (q) { const b = at(q[0], q[2]); g.moveTo(...A); g.lineTo(...b); g.moveTo(b[0] + 2, b[1]); g.arc(b[0], b[1], 2, 0, 7); } }
+  g.stroke();
 }
 function lbBounds(f) {
   const o = {k: "f", f, ghost: f.ghost}, w = f.w / 2, d = f.d / 2;
@@ -17615,7 +17709,7 @@ function lbSend(x, z) {
 function lbSendTo(f) { const o = f.d / 2 + 0.55; lbSend(f.x + Math.sin(f.a) * o, f.z + Math.cos(f.a) * o); }
 function lbWalk(dt) {
   const K = LB.keeper;
-  if (LB.held && !LB.level && !LB.dos) {                 // the arrows: along the screen, not the room
+  if (LB.held && !LB.level) {                 // the arrows: along the screen, not the room
     const [a, b] = LB.held, cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), s = 0.0034 * dt, x = K.x + (a * cy + b * sy) * s, z = K.z + (-a * sy + b * cy) * s;
     const free = (x, z) => Math.abs(x) < LB.room[0] / 2 - 0.15 && Math.abs(z) < LB.room[1] / 2 - 0.15 && !LB.F.some(f => { const [hx, hz] = lbFoot(f); return f.type !== "rug" && Math.abs(x - f.x) < hx + 0.12 && Math.abs(z - f.z) < hz + 0.12; });
     K.way = [];
@@ -17661,11 +17755,38 @@ function lbNear() {                                      // what the keeper stan
 }
 
 /* ---- going about: the room, a piece, a drawer, a file */
-function lbHome() {
+const lbTies = () => {                                   // the open file's links, as threads
+  const r = S.rec, id = LB.dos;
+  return !r || r.id !== id ? null : {from: id, to: [...new Set((r.out || []).concat(r.in || []).filter(a => !a.missing && a.id !== id).map(a => a.id))].slice(0, 16)};
+};
+function lbHome() {                                      // the room; with a file open, its threads across it
   if (LB.level) LB.to = null;
-  LB.level = 0; LB.f = null; LB.cell = -1; LB.threads = null;
+  LB.level = 0; LB.f = null; LB.cell = -1; LB.threads = LB.dos ? lbTies() : null;
   if (!LB.to) LB.to = lbRoomCam(LBY, LBP);
   lbAim(); lbHud(); lbGo();
+}
+function lbColl(c) {                                     // the rail's collections: to the furniture that keeps it
+  const f = c && LB.F.find(x => x.coll === c);
+  if (LB.dos && S.dirty) return;
+  if (f) lbFocus(f); else lbHome();
+}
+function lbNext(by) {                                    // the drawer beside (then the piece beside), or the piece
+  const has = l => l.some(lbHit), full = f => f.cells ? f.cells.some(c => has(c.files)) : has(f.files);
+  if (LB.level === 2) {
+    const c = LB.f.cells;
+    for (let i = LB.cell + by; c[i]; i += by) if (has(c[i].files)) { lbOpen(LB.f, i, by < 0 ? c[i].files.length - 1 : undefined); return true; }
+  }
+  const all = LB.F.filter(f => f.coll), n = all.length;
+  let i = all.indexOf(LB.f);
+  if (LB.level === 2) {                                  // the drawers go on in the next cabinet of the same collection
+    const f = all[i + by];
+    if (!f || f.coll !== LB.f.coll || !full(f)) return false;
+    const l = f.cells.map((c, j) => j).filter(j => has(f.cells[j].files)), j = l[by > 0 ? 0 : l.length - 1];
+    lbOpen(f, j, by < 0 ? f.cells[j].files.length - 1 : undefined);
+    return true;
+  }
+  for (let q = 1; q <= n; q++) { i = (i + by + n) % n; if (full(all[i]) && all[i] !== LB.f) { lbFocus(all[i]); return true; } }
+  return false;
 }
 function lbFocus(f) {
   if (f.act) return lbAct(f.act);
@@ -17677,27 +17798,41 @@ function lbFocus(f) {
 }
 function lbOpen(f, cell, i) {
   const c = f.cells[cell];
+  if (LB.f !== f) lbSendTo(f);
   LB.level = 2; LB.f = f; LB.cell = cell; LB.threads = null;
   LB.cur = i !== undefined ? i : Math.max(0, c.files.findIndex(lbHit));
   LB.curf = LB.cur;
   LB.sel = c.files[LB.cur] ? c.files[LB.cur].id : null;
-  lbAim(); lbHud(); lbGo();
+  lbFollow(); lbAim(); lbHud(); lbGo();
 }
 function lbFlip(by, to) {
-  const n = LB.f.cells[LB.cell].files.length;
+  const n = LB.f.cells[LB.cell].files.length, was = LB.cur;
   if (!n) return;
   LB.cur = Math.min(n - 1, Math.max(0, to !== undefined ? to : LB.cur + by));
   LB.sel = LB.f.cells[LB.cell].files[LB.cur].id;
-  lbHud(); lbGo();
+  if (to === undefined && LB.cur === was && Math.abs(by) === 1 && lbNext(by)) return;
+  lbFollow(); lbHud(); lbGo();
+}
+let lbFollowJob = 0;
+function lbFollow() {                                    // the open card follows the file looked at, unless it is being edited
+  clearTimeout(lbFollowJob);
+  if (!LB.dos || S.edit || LB.going || LB.tie) return;
+  lbFollowJob = setTimeout(async () => {
+    const id = LB.sel;
+    if (!LB.on || !LB.dos || S.edit || LB.going || LB.tie || !id || id === LB.dos) return;
+    const trip = LB.trip, rec = await api("api/record?id=" + encodeURIComponent(id)).catch(e => e);
+    if (trip === LB.trip && LB.sel === id && !S.edit && LB.dos) { LB.thumb = true; lbPull(id, rec, trip); }
+  }, 200);
 }
 function lbUp() {                                        // one step back out
-  if (LB.dos) return lbShut();
+  if (LB.tie) { LB.tie = null; lbHud(); return; }
   if (!$("#lbpanel").hidden) { $("#lbpanel").hidden = true; return; }
+  if (LB.dos) return lbShut();
   if (LB.edit) return lbEdit(false);
-  if (LB.threads) { LB.threads = null; lbGo(); return; }
   if (LB.level === 2) { LB.level = 1; lbAim(); lbHud(); lbGo(); return; }
   if (LB.level === 1) return lbHome();
-  lbLeave("");
+  if (!DESK.matches) return lbLeave();                   // on a phone the list is a step further out; on a desk it is always there
+  LB.threads = null; LB.to = null; LB.to = lbRoomCam(LBY, LBP); lbGo();
 }
 function lbAct(act) {
   if (act[0] === "@") { location.href = act.slice(1); return; }
@@ -17706,82 +17841,102 @@ function lbAct(act) {
 }
 /* to a file, wherever it is: out to the room with a thread from the last one, then to its place, and it opens */
 async function lbTravel(id, calm) {
+  if (LB.tie && id !== LB.tie) { const a = LB.tie; LB.tie = null; lbHud(); return linkNew(a, id); }        // the other end of a new link
   if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
-  S.dirty = false;
-  const trip = ++LB.trip, from = LB.dos || LB.sel, at = LB.at && LB.at.get(id), rec = api("api/record?id=" + encodeURIComponent(id)).catch(e => e);
-  if (!at) { lbLeave("r/" + id); return; }
-  if (LB.dos) lbShut(true);
+  S.dirty = false; S.edit = null;
+  const trip = ++LB.trip, from = LB.dos || LB.sel, rec = api("api/record?id=" + encodeURIComponent(id)).catch(e => e), off = () => trip !== LB.trip || !LB.on;
+  LB.going = true; LB.thumb = false; LB.point = null;
+  if (!LB.at || !LB.at.has(id)) { await lbFetch(); if (off()) return; }           // made or renamed a moment ago
+  const at = LB.at.get(id);
+  if (!at) { LB.going = false; const e = await rec; toast(e instanceof Error ? e.message : T("no such record"), 4000); return; }
   if (LB.edit) lbEdit(false);
   $("#lbpanel").hidden = true;
   if (!calm && from && from !== id && LB.level && LB.at.get(from) && LB.at.get(from).f !== at.f) {
-    LB.level = 0; LB.f = null; LB.to = null; LB.threads = {from, to: [id], fly: true};
+    LB.level = 0; LB.f = null; LB.threads = {from, to: [id], fly: true};
     LB.to = lbRoomCam(Math.cos(at.f.a) > 0.5 ? (LB.cam.yaw > 0 ? 0.35 : -0.35) : at.f.r === 1 ? 0.75 : -0.75, LBP);
     lbSendTo(at.f); lbGo();
     await lbWait(430);
-    if (trip !== LB.trip || !LB.on) return;
+    if (off()) return;
   }
+  if (LB.f !== at.f || !LB.level) { lbFocus(at.f); if (!calm) await lbWait(at.cell < 0 ? 380 : 260); if (off()) return; }
+  if (at.cell >= 0 && (LB.level !== 2 || LB.cell !== at.cell)) { lbOpen(at.f, at.cell, at.i); if (!calm) await lbWait(330); if (off()) return; }
+  else if (at.cell >= 0) { LB.cur = at.i; if (!calm) { lbGo(); await lbWait(160); if (off()) return; } }
   LB.sel = id;
-  if (LB.f !== at.f || !LB.level) { lbFocus(at.f); LB.sel = id; if (at.cell >= 0) LB.cell = at.cell; if (!calm) await lbWait(at.cell < 0 ? 380 : 260); if (trip !== LB.trip || !LB.on) return; }
-  if (at.cell >= 0 && (LB.level !== 2 || LB.cell !== at.cell)) { lbOpen(at.f, at.cell, at.i); if (!calm) await lbWait(330); if (trip !== LB.trip || !LB.on) return; }
-  else if (at.cell >= 0) { lbFlip(0, at.i); if (!calm) await lbWait(160); if (trip !== LB.trip || !LB.on) return; }
-  lbPull(id, await rec, trip);
+  const got = await rec;
+  if (!off()) lbPull(id, got, trip);
 }
-/* a file pulled out: the folder opens over the room, the record's own card in it */
+/* the folder beside the room: a record's own card in it, to read or to edit */
+const lbTab = e => (e.n ? "nº " + e.n + " · " : "") + (e.name.length > 34 ? e.name.slice(0, 33) + "…" : e.name);
+function lbFolder(tab, cover) {
+  const box = $("#lbdos"), sp = LB.sel && lbSpotOf(LB.sel), y = LB.level === 2 || !sp ? LB.H * 0.55 : lbAt(...sp)[1];
+  box.classList.remove("shut");
+  box.style.setProperty("--oy", Math.min(95, Math.max(5, y / LB.H * 100)).toFixed(1) + "%");
+  box.innerHTML = `<div class="folder"${box.hidden ? "" : ` style="animation:none"`}><div class="ftab">${esc(tab)}</div><div class="lbside" id="lbside"></div>` +
+    `<div class="lbcard" id="lbcard" tabindex="-1"></div>` + (box.hidden ? `<div class="cover" aria-hidden="true"><span>KUSTOS</span><b>${esc(cover)}</b></div>` : "") + `</div>`;
+  box.hidden = false;
+}
 function lbPull(id, rec, trip) {
   if (trip !== LB.trip || !LB.on) return;
-  if (rec instanceof Error) { toast(rec.message, 4000); return; }
-  const e = LB.by.get(id), box = $("#lbdos"), sp = lbSpotOf(id), [W, H] = lbSize();
-  LB.dos = id; LB.sel = id;
+  LB.going = false;
+  if (rec instanceof Error) { toast(rec.message, 4000); lbHud(); return; }
+  const e = LB.by.get(id);
+  LB.sel = id;
+  lbFolder(lbTab(e), e.name);
+  LB.dos = id;
   S.rec = rec; S.sel = id; S.edit = null; S.dirty = false;
-  history.replaceState(null, "", "#lib/" + id); here = location.hash;
-  const [x, y] = LB.level === 2 ? [W / 2, H * 0.55] : lbAt(...sp);
-  box.style.setProperty("--ox", (x / W * 100).toFixed(1) + "%"); box.style.setProperty("--oy", (y / H * 100).toFixed(1) + "%");
-  box.innerHTML = `<div class="folder"><div class="fold-l"><div class="lbside" id="lbside"></div></div>` +
-    `<div class="fold-r"><div class="ftab">${esc((e.n ? "nº " + e.n + " · " : "") + (e.name.length > 34 ? e.name.slice(0, 33) + "…" : e.name))}</div><div class="lbcard" id="lbcard"></div></div>` +
-    `<div class="cover" aria-hidden="true"><span>KUSTOS</span><b>${esc(e.name)}</b><i>${e.n ? "nº " + e.n : ""}</i></div></div>`;
-  box.hidden = false;
-  renderRecord(); lbSide(rec, e);
+  renderRecord(); lbSide();
   visitSoon(id);
   setTimeout(() => { if (LB.dos === id) { e.days = 0; lbDid(id); } }, 4200);          // looked at for a while: the dust goes
   $("#lbtip").hidden = true;
+  if (LB.want) { const k = LB.want; LB.want = null; startEdit(k); }
   lbHud(); lbGo();
+}
+function lbNew(coll, kind) {                             // a blank file, written at the desk of the office; saved, it goes to its place
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  LB.trip++; LB.going = false; LB.tie = null; LB.dos = "new";
+  lbFolder(T("New") + " · " + (BOOT.kinds[kind] || kind), BOOT.kinds[kind] || kind);
+  startNew(coll, kind); lbSide(); lbHud(); lbGo();
+}
+async function lbAgain() {                               // the open card, read again after a link was written
+  const id = LB.dos;
+  if (!id || id === "new" || S.edit) return;
+  const rec = await api("api/record?id=" + encodeURIComponent(id)).catch(() => null);
+  if (rec && LB.dos === id && !S.edit) { S.rec = rec; renderRecord(); lbSide(); lbGo(); }
+}
+function lbEditFile(k) {                                 // straight to the editor, from the drawer or the shelf
+  if (LB.dos && (LB.dos === LB.sel || !LB.level)) { if (!S.edit) startEdit(k); return; }
+  if (LB.sel) { LB.want = k || "name"; lbTravel(LB.sel, true); }
 }
 function lbShut(quick) {
   if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
   const box = $("#lbdos");
-  LB.dos = null; S.rec = null; S.edit = null; S.dirty = false;
-  history.replaceState(null, "", "#lib"); here = location.hash;
-  if (quick || lbCalm.matches) { box.hidden = true; box.innerHTML = ""; }
-  else { box.classList.add("shut"); setTimeout(() => { box.classList.remove("shut"); if (!LB.dos) { box.hidden = true; box.innerHTML = ""; } }, 170); }
+  clearTimeout(lbFollowJob);
+  LB.dos = LB.tie = LB.threads = null; S.rec = null; S.edit = null; S.dirty = false;
+  if (quick || lbCalm.matches || !DESK.matches) { box.hidden = true; box.innerHTML = ""; }
+  else { box.classList.add("shut"); setTimeout(() => { if (box.classList.contains("shut")) { box.classList.remove("shut"); box.hidden = true; box.innerHTML = ""; } }, 130); }
   LB.cv.focus({preventScroll: true});
   lbHud(); lbGo();
 }
-function lbSide(r, e) {                                  // the folder's inside cover: where it is kept, what it is tied to
-  const at = LB.at.get(e.id), C = LB.C, ends = [], seen = new Set();
-  for (const a of r.out.concat(r.in)) if (!a.missing && !seen.has(a.id)) { seen.add(a.id); ends.push(a); }
-  const n = Math.min(12, ends.length), R = 92;
-  const svg = `<svg viewBox="-170 -118 340 236" role="img" aria-label="${esc(T("Links"))}">` + ends.slice(0, n).map((a, i) => {
-    const t = i / n * 2 * Math.PI - Math.PI / 2, x = Math.cos(t) * R * 1.08, y = Math.sin(t) * R * 0.86, s = a.title.length > 15 ? a.title.slice(0, 14) + "…" : a.title;
-    return `<g class="lbend" data-act="open" data-id="${esc(a.id)}"><title>${esc(a.rel + " " + a.title)}</title><line x1="0" y1="0" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}"/>` +
-      `<rect x="${(x - 7).toFixed(1)}" y="${(y - 9).toFixed(1)}" width="14" height="18"/><path d="M${(x - 7).toFixed(1)} ${(y - 5).toFixed(1)}h14"/>` +
-      `<text x="${x.toFixed(1)}" y="${(y + 21).toFixed(1)}" text-anchor="middle">${esc(s)}</text></g>`;
-  }).join("") + `<rect class="me" x="-10" y="-13" width="20" height="26"/></svg>`;
+function lbSide() {                                      // over the card: where the file is kept, its dust, and what can be done with it from here
+  const box = $("#lbside"), e = LB.by.get(LB.dos), at = e && LB.at.get(e.id), shut = `<button class="btn" data-act="lb-shut" aria-label="${esc(T("Close"))}">×</button>`;
+  if (!box) return;
+  if (!at) { box.innerHTML = `<span class="grow">${esc(T("a new file: saved, it goes to its place"))}</span>` + shut; return; }
   const where = [lbName(e.coll), at.cell >= 0 ? T("drawer {n}", {n: at.cell + 1}) : T("shelf {n}", {n: at.f.sp[at.i][4] + 1}),
-                 at.cell >= 0 ? at.f.cells[at.cell].label : at.f.label].filter(Boolean).join(" › ");
-  const err = lbErrand(e.id);
-  $("#lbside").innerHTML = `<div class="lbl">${esc(T("Kept in"))}</div><div class="val">${esc(where)}</div>` +
-    `<div class="lbl">${esc(T("Dust"))}</div><div class="val">${esc(lbDust(e))}</div>` +
-    (err ? `<div class="lbl">${esc(T("Today's round"))}</div><div class="val warn">${esc(err.say)}</div>` : "") +
-    `<div class="lbl">${esc(T("Tied to"))} ${ends.length || ""}</div>` + (n ? svg : `<div class="val">${esc(T("no links"))}</div>`) +
-    `<div class="lbacts">` + (n ? `<button class="btn" data-act="lb-threads">${esc(T("threads in the room"))}</button>` : "") +
-    `<button class="btn" data-act="lb-step" data-by="-1">&#8249; ${esc(T("previous"))}</button><button class="btn" data-act="lb-step" data-by="1">${esc(T("next"))} &#8250;</button>` +
-    `<button class="btn quiet" data-act="lb-full">${esc(T("Open the card"))}</button></div>`;
+                 at.cell >= 0 ? at.f.cells[at.cell].label : at.f.label].filter(Boolean).join(" › "), err = lbErrand(e.id);
+  box.innerHTML = `<span class="where"><button class="at" data-act="lb-where">${esc(where)}</button> · ${esc(lbDust(e))}` +
+    (err ? ` · <span class="warn">${esc(err.say)}</span>` : "") + `</span>` + shut +
+    `<button class="btn" data-act="lb-step" data-by="-1" aria-label="${esc(T("previous"))}">&#8249;</button><button class="btn" data-act="lb-step" data-by="1" aria-label="${esc(T("next"))}">&#8250;</button>` +
+    (e.deg ? `<button class="btn" data-act="lb-threads">${esc(T("threads"))} ${e.deg}</button>` : "") +
+    `<button class="btn" data-act="lb-tie">${esc(T("tie to…"))}</button>`;
 }
 function lbStep(by) {
   const at = LB.at.get(LB.dos || LB.sel);
   if (!at) return;
-  const list = at.cell >= 0 ? at.f.cells[at.cell].files : at.f.files, n = list[at.i + by];
+  const list = at.cell >= 0 ? at.f.cells[at.cell].files : at.f.files;
+  let n = list[at.i + by];
+  while (n && !lbHit(n)) n = list[LB.at.get(n.id).i + by];
   if (n) lbTravel(n.id, true);
+  else if (LB.f === at.f && LB.level === (at.cell >= 0 ? 2 : 1) && lbNext(by) && LB.level === 2) lbTravel(LB.sel, true);
 }
 
 /* ---- the day's round: a few files that ask for a visit; kept for the day in this browser */
@@ -17874,7 +18029,15 @@ function lbWire(cv) {
       if (n) { LB.roll -= n; lbFlip(n); }
       return;
     }
-    lbZoom(x, y, gWheelZoom(e));
+    const f = gWheelZoom(e);
+    lbZoom(x, y, f);
+    // closer and closer to a piece goes to it, and to a drawer opens it; away from it steps back
+    if (LB.edit || performance.now() < (LB.wait || 0)) return;
+    const s = f > 1 && lbFind(x, y), fit = LB.level ? lbSize()[1] * 0.84 / LB.f.h : lbRoomCam(LB.to.yaw, LB.to.pitch).k, was = LB.level;
+    if (f < 1 && LB.level && (LB.level === 2 || LB.to.k < 0.62 * Math.min(fit, lbSize()[0] * 0.9 / LB.f.w))) { LB.level === 2 ? (LB.level = 1, lbAim(), lbHud(), lbGo()) : lbHome(); }
+    else if (s && !LB.level && s.k === "f" && s.f.coll && LB.to.k > 2.1 * fit) lbFocus(s.f);
+    else if (s && LB.level === 1 && s.k === "c" && LB.to.k > 1.7 * Math.min(fit, lbSize()[0] * 0.9 / LB.f.w)) lbOpen(s.f, s.cell);
+    if (LB.level !== was) LB.wait = performance.now() + 650;                       // the rest of the same gesture is not a second step
   }, {passive: false});
   cv.addEventListener("pointerdown", e => {
     cv.setPointerCapture(e.pointerId); cv.focus({preventScroll: true});
@@ -17923,8 +18086,8 @@ function lbWire(cv) {
   cv.addEventListener("pointercancel", up);
   cv.addEventListener("pointerleave", () => { if (!LB.drag) { LB.hot = null; $("#lbtip").hidden = true; lbGo(); } });
 }
-function lbPan(dx, dy) {
-  const t = LB.to, a = -dx / t.k, b = -dy / t.k, cy = Math.cos(t.yaw), sy = Math.sin(t.yaw), sp = Math.sin(t.pitch), cp = Math.cos(t.pitch);
+function lbPan(dx, dy, cam) {
+  const t = cam || LB.to, a = -dx / t.k, b = -dy / t.k, cy = Math.cos(t.yaw), sy = Math.sin(t.yaw), sp = Math.sin(t.pitch), cp = Math.cos(t.pitch);
   if (sp > 0.35) { t.x += a * cy + b / sp * sy; t.z += -a * sy + b / sp * cy; } else { t.x += a * cy; t.z -= a * sy; t.y -= b / cp; }
 }
 function lbZoom(x, y, f) {
@@ -17941,14 +18104,29 @@ function lbHover(x, y) {
     else if (s.k === "c") { const c = s.f.cells[s.cell]; say = c.files.length ? c.label + " · " + T("{n} files", {n: c.files.length}) : T("empty"); }
     else if (s.k === "i") say = s.name;
     else if (s.k === "t") say = LB.by.get(s.id).name;
+    else if (s.k === "home") say = T("Office");
     else if (s.f.act) say = s.f.name;
     else if (s.f.coll) say = lbName(s.f.coll) + (s.f.label ? " · " + s.f.label : "") + " · " + T("{n} files", {n: s.f.cells ? s.f.cells.reduce((a, c) => a + c.files.length, 0) : s.f.files.length});
   }
   tip.hidden = !say;
   if (say) { tip.textContent = say; tip.style.left = Math.min(LB.W - Math.min(320, tip.offsetWidth) - 8, x + 14) + "px"; tip.style.top = Math.max(4, y - 30) + "px"; }
   LB.cv.style.cursor = LB.edit && s && s.k === "f" ? "move" : say ? "pointer" : "grab";
-  if (!same) { LB.hot = s; lbGo(); }
+  if (!same) {
+    LB.hot = s; lbGo();
+    $$("#rows .row.hot").forEach(b => b.classList.remove("hot"));
+    const row = s && s.k === "e" && $(`#rows .row[data-id="${CSS.escape(s.e.id)}"]`);
+    if (row) { row.classList.add("hot"); row.scrollIntoView({block: "nearest"}); }
+  }
 }
+// and the other way: a row of the index lights its file, in the drawer, on the shelf or across the room
+document.addEventListener("pointerover", e => {
+  if (!LB.on || !e.target.closest) return;
+  const row = e.target.closest("#rows .row"), id = row ? row.dataset.id : null;
+  if (id === LB.point) return;
+  LB.point = id;
+  if (row || !e.target.closest("#lbcv")) LB.hot = id && LB.by.has(id) ? {k: "e", e: LB.by.get(id)} : null;
+  lbGo();
+});
 function lbClick(s, x, y) {
   $("#lbpanel").hidden = true;
   if (LB.edit) return;
@@ -17959,24 +18137,27 @@ function lbClick(s, x, y) {
     return;
   }
   if (s.k === "i") return lbAct(s.act);
+  if (s.k === "home") return lbHome();
   if (s.k === "t") return lbTravel(s.id);
   if (s.k === "c") return lbOpen(s.f, s.cell);
-  if (s.k === "e") { if (LB.level === 2 && s.i !== LB.cur) return lbFlip(0, s.i); return lbTravel(s.e.id, true); }
+  if (s.k === "e") { if (LB.level === 2 && s.i !== LB.cur && !LB.tie) return lbFlip(0, s.i); return lbTravel(s.e.id, true); }
   if (s.f === LB.f) return;
   lbFocus(s.f);
 }
 function lbKey(e) {
-  if (S.edit) return false;
   const k = e.key, way = lbArrows[k];
   if (k === "Escape") { lbUp(); return true; }
-  if (LB.dos) { if (k === "ArrowLeft" || k === "ArrowRight") { lbStep(k === "ArrowLeft" ? -1 : 1); return true; } return false; }
+  const on = document.activeElement;                     // the card's keys are the card's, a button's Enter the button's
+  if (on && k.length > 1 && (on.closest("#lbdos") || (k === "Enter" && on.closest("button, a")))) return false;
   if (LB.edit) {
     if (k === "r" || k === "R") { lbTurnPiece(); return true; }
     if ((k === "Delete" || k === "Backspace") && LB.pick && LB.pick.decor) {
       const id = LB.pick.id; LB.lay.decor = LB.lay.decor.filter(x => x[0] !== id); delete LB.lay.at[id]; LB.pick = null; lbBuild(); lbKeep(); lbGo(); return true;
     }
   }
-  if (k === "q" || k === "e") { if (LB.level) return true; LB.to.yaw += (k === "e" ? -1 : 1) * Math.PI / 4; lbGo(); return true; }
+  if (k === "e" && !LB.edit) { lbEditFile(); return true; }
+  if (k === "q" || k === "w") { if (!LB.level) { LB.to.yaw += (k === "w" ? -1 : 1) * Math.PI / 4; lbGo(); } return true; }
+  if (LB.level && (k === "[" || k === "]" || (LB.level === 1 && (k === "PageUp" || k === "PageDown")))) { lbNext(k === "]" || k === "PageDown" ? 1 : -1); return true; }
   if (LB.level === 0) {
     if (way) { if (!e.repeat || !LB.keys.has(k)) lbHold(k, true); lbGo(); return true; }
     if (k === "Enter" && LB.by1) { lbFocus(LB.by1); return true; }
@@ -18003,6 +18184,7 @@ function lbKey(e) {
   }
   if (way && f.files.length) {
     let i = f.files.findIndex(x => x.id === LB.sel);
+    if (way[0] && ((way[0] > 0 && i === f.files.length - 1) || (way[0] < 0 && i === 0))) { lbNext(way[0]); return true; }
     if (i < 0) i = way[0] < 0 ? f.files.length : -1;
     if (way[0]) i += way[0];
     else {
@@ -18012,7 +18194,7 @@ function lbKey(e) {
       if (best >= 0) i = best;
     }
     i = Math.min(f.files.length - 1, Math.max(0, i));
-    LB.sel = f.files[i].id; lbHud(); lbGo();
+    LB.sel = f.files[i].id; lbFollow(); lbHud(); lbGo();
     return true;
   }
   if (k === "Enter" && LB.sel) { lbTravel(LB.sel, true); return true; }
@@ -18028,14 +18210,24 @@ function lbHud() {
   const f = LB.f, c = f && f.cells && LB.cell >= 0 ? f.cells[LB.cell] : null, bits = [T("Office")], e = LB.sel && LB.by.get(LB.sel);
   if (LB.level && f) bits.push(lbName(f.coll) + (f.label ? " " + f.label : ""));
   if (LB.level === 2 && c) bits.push(c.label || T("empty"));
-  $("#lbcrumb").textContent = bits.join(" › ");
+  $("#lbcrumb").innerHTML = bits.map((b, i) => i === bits.length - 1 ? `<span>${esc(b)}</span>` : `<button data-act="lb-go" data-k="${i}">${esc(b)}</button>`).join(" › ");
+  $("#lbup").disabled = DESK.matches && !LB.level && !LB.dos && !LB.edit;
+  const nav = $("#lbnav"), b = (act, l, x) => `<button class="btn" data-act="${act}"${x || ""}>${l}</button>`, side = l => esc(T(l));
+  nav.hidden = !LB.level || LB.edit;
+  if (!nav.hidden) nav.innerHTML = LB.level === 2 ? b("lb-next", "« " + side("drawer"), ` data-by="-1"`) + b("lb-flip", "‹", ` data-by="-1" aria-label="${side("previous")}"`) +
+      (e ? b("lb-pull", side("open")) + b("lb-edit-file", side("edit")) : "") + b("lb-flip", "›", ` data-by="1" aria-label="${side("next")}"`) + b("lb-next", side("drawer") + " »", ` data-by="1"`)
+    : b("lb-next", "« " + side("piece"), ` data-by="-1"`) + (f.cells ? b("lb-pull", side("open the drawer")) : e ? b("lb-pull", side("open")) + b("lb-edit-file", side("edit")) : "") + b("lb-next", side("piece") + " »", ` data-by="1"`);
+  const idx = LB.level ? [f.id, LB.cell, LB.order, LB.v, S.q, S.coll].join("|") : "room";
+  if (idx !== LB.idx) { LB.idx = idx; renderRows(); } else markSel();
+  lbSign();
   const left = lbLeft().length, all = (LB.round || []).length;
   $("#lbround").hidden = !all; $("#lbround").textContent = T("round") + " " + (all - left) + "/" + all;
   $("#lbwho").textContent = LB.edit && LB.pick ? LB.pick.name || lbName(LB.pick.coll) || T({lamp: "floor lamp", shelf: "empty shelf"}[LB.pick.type] || LB.pick.type) : LB.level && e ? e.name : "";
   $("#lbinfo").textContent = LB.level === 2 && c ? (c.files.length ? LB.cur + 1 : 0) + " / " + c.files.length
     : LB.hits ? T("{n} of {total} files", {n: LB.hits.size, total: LB.files.length}) : T("{n} files", {n: LB.files.length});
-  $("#lbhint").textContent = LB.edit ? "" : LB.level === 2 ? T("wheel or arrows: thumb through · Enter: pull the file · Esc: close the drawer")
-    : LB.level === 1 ? T("click: open · drag: move · wheel: closer · Esc: back to the room") : T("click a piece: go to it · drag: turn the room · arrows: walk");
+  $("#lbhint").textContent = LB.edit ? "" : LB.tie ? T("choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it") : LB.level === 2 ? T("wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back")
+    : LB.level === 1 ? T("click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room") : T("click a piece, or wheel up to it · drag: turn the room · arrows: walk");
+  $("#lbdos").classList.toggle("away", !!LB.tie); $("#lbhint").classList.toggle("now", !!LB.tie); $("#lbcrumb").hidden = !LB.level;
   const rm = $("#lbroom");
   if (rm) rm.textContent = LB.room.map(v => v.toFixed(1)).join(" × ") + " m";
 }
@@ -18044,10 +18236,8 @@ function lbDo(act, b) {
   if (act === "lb-up") return lbUp();
   if (act === "lb-order") {
     LB.order = b.dataset.k; $$('[data-act="lb-order"]').forEach(x => x.setAttribute("aria-pressed", String(x === b)));
-    if (LB.dos) lbShut(true);
-    LB.level = 0; LB.f = null; LB.threads = null; lbBuild(); lbHud(); lbGo();
+    lbBuild(); LB.idx = ""; if (LB.dos) lbSide(); lbHud(); lbGo();
   } else if (act === "lb-view") {
-    if (LB.dos) lbShut(true);
     const keep = LB.level ? LB.f.a : 0;
     if (LB.level) lbHome();
     LB.to = b.dataset.k === "plan" ? lbRoomCam(0, Math.PI / 2) : b.dataset.k === "front" ? lbRoomCam(keep, 0.06) : lbRoomCam(LBY, LBP);
@@ -18055,11 +18245,21 @@ function lbDo(act, b) {
   } else if (act === "lb-round") lbRoundPanel();
   else if (act === "lb-edit") lbEdit(!LB.edit);
   else if (act === "lb-step") lbStep(+b.dataset.by);
-  else if (act === "lb-full") lbLeave("r/" + LB.dos);
+  else if (act === "lb-shut") lbShut();
+  else if (act === "lb-index") b.setAttribute("aria-pressed", String(!document.body.classList.toggle("noindex")));
+  else if (act === "lb-go") { if (b.dataset.k === "0") lbHome(); else { LB.level = 1; lbAim(); lbHud(); lbGo(); } }
+  else if (act === "lb-next") lbNext(+b.dataset.by);
+  else if (act === "lb-flip") lbFlip(+b.dataset.by);
+  else if (act === "lb-pull") { if (LB.level === 1 && LB.f.cells) lbOpen(LB.f, LB.cell); else if (LB.sel) lbTravel(LB.sel, true); }
+  else if (act === "lb-edit-file") lbEditFile();
+  else if (act === "lb-where") lbTravel(LB.dos, !!LB.level);
+  else if (act === "lb-tie") { LB.tie = LB.dos; lbHud(); }
   else if (act === "lb-threads") {
-    const id = LB.dos, r = S.rec, to = [...new Set(r.out.concat(r.in).filter(a => !a.missing && a.id !== id).map(a => a.id))].slice(0, 16);
-    lbShut(true); lbHome(); LB.sel = id; LB.threads = {from: id, to}; lbGo();
-  } else if (act === "lb-add") {
+    const t = lbTies();
+    if (getComputedStyle($("#lbdos")).position === "absolute") lbShut(true);     // a narrow page: the card would hide them
+    lbHome(); LB.threads = t; lbGo();
+  }
+  else if (act === "lb-add") {
     let n = 1; while (LB.lay.decor.some(x => x[0] === "x" + n)) n++;
     LB.lay.decor.push(["x" + n, b.dataset.k]); lbBuild();
     const f = LB.F.find(x => x.id === "x" + n);          // to the first free place, from the middle out
@@ -18244,7 +18444,7 @@ function closeRecord() {
   showEmpty();
   if (wasOpen) window.scrollTo(0, S.listY);
 }
-function sec(label, html) { return `<div class="sec"><span class="lbl">${esc(label)}</span>${html}</div>`; }
+function sec(label, html, k) { return `<div class="sec"${k ? ` data-f="${k}"` : ""}><span class="lbl">${esc(label)}</span>${html}</div>`; }
 
 function logHtml(items, key) {
   const list = (items || []).slice().reverse().sort((a, b) => String(b.date).localeCompare(String(a.date)));
@@ -18325,7 +18525,7 @@ function renderRecord(changed) {
              : r.observator ? T("observed by {name}", {name: r.observator_name}) : T("unsigned");
   const obs = `<span class="obsline" title="${esc(r.observator || T("unsigned"))}">${eye} ${esc(said)}</span>`;
   out.push(maintBanner(r));
-  out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}">${esc(r.title)}</h1>`);
+  out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}" data-f="name">${esc(r.title)}</h1>`);
   if (r.facts && r.facts.length) out.push(`<div class="sub">${esc(r.facts.join(" · "))}</div>`);
   const quick = {person: ["interactions", "Add to the log"], org: ["interactions", "Add to the log"],
                  item: ["log", "Add to the log"], account: ["entries", "Add an entry"],
@@ -18338,7 +18538,7 @@ function renderRecord(changed) {
   for (const fd of BOOT.fields[r.coll]) {
     if (fd.k === "name" || fd.k === "edges" || fd.k === "org" || !visible(fd, r.coll, r.kind, f)) continue;
     const v = f[fd.k], label = short(fd.label), m = ch.has(fd.k);
-    const put = h => out.push(m ? h.replace('class="sec"', 'class="sec changed"') : h);
+    const put = h => out.push(h.replace('class="sec"', `class="sec${m ? " changed" : ""}" data-f="${fd.k}"`));
     if (fd.w === "circles") {
       if (v && v.length) { flush(); put(sec(label, `<div class="chips">${v.map(c => `<span class="chip">${esc(optLabel(fd, c))}</span>`).join("")}</div>`)); }
       continue;
@@ -18347,7 +18547,7 @@ function renderRecord(changed) {
     if (v == null || v === "") continue;
     const linked = fd.k === "source" && r.source && r.source.id;
     if ((fd.w === "line" || fd.w === "choice" || fd.w === "suggest") && !linked && !["tags", "domains"].includes(fd.k) && String(v).length <= 48) {
-      facts.push(`<div${m ? ' class="changed"' : ""}><span class="lbl">${esc(label)}</span><div class="val">${esc(fd.w === "choice" ? optLabel(fd, v) : v)}</div></div>`);
+      facts.push(`<div${m ? ' class="changed"' : ""} data-f="${fd.k}"><span class="lbl">${esc(label)}</span><div class="val">${esc(fd.w === "choice" ? optLabel(fd, v) : v)}</div></div>`);
       continue;
     }
     flush();
@@ -18374,7 +18574,7 @@ function renderRecord(changed) {
                : `<div class="go">${esc(f)}</div>`).join("") + `</div>`));
   if (r.cite) out.push(sec(T("Citation (ABNT)"), `<div class="cite">${esc(r.cite)}</div>` +
     `<button class="btn quiet" data-act="copy">${esc(T("Copy"))}</button>`));
-  if (r.out.length) out.push(sec(T("Links"), `<ul class="links">${r.out.map(a => goItem(a, true)).join("")}</ul>`)
+  if (r.out.length) out.push(sec(T("Links"), `<ul class="links">${r.out.map(a => goItem(a, true)).join("")}</ul>`, "edges")
     .replace('class="sec"', ch.has("edges") ? 'class="sec changed"' : 'class="sec"'));
   if (r.in.length) out.push(sec(T("Cited by"), `<ul class="links">${r.in.map(a => goItem(a, false)).join("")}</ul>`));
   if (r.skills && r.skills.length) out.push(sec(T("Skills"), `<ul class="links">${r.skills.map(k =>
@@ -18542,12 +18742,14 @@ function revisible() {
   }
 }
 function toTop() { window.scrollTo(0, 0); $("#recpane").scrollTop = 0; if ($("#lbcard")) $("#lbcard").scrollTop = 0; }
-function startEdit() {
+function startEdit(k) {                                  // k: the field it starts at
   if (!S.rec) return;
   S.edit = JSON.parse(JSON.stringify(S.rec.form));
   S.dirty = false;
   renderEdit();
   toTop();
+  const el = k && document.getElementById("f-" + k);
+  if (el) { el.focus({preventScroll: true}); el.closest(".field").scrollIntoView({block: "center"}); }
 }
 function startNew(coll, kind) {
   if (!BOOT.fields[coll]) return go("");
@@ -18582,6 +18784,7 @@ async function save(force) {
                                       opened: r.opened || "", form: S.edit, force: !!force});
     const before = r.id ? r.form : null;
     S.dirty = false; S.edit = null; S.rec = j.record; S.sel = j.record.id;
+    if (LB.on) { if (!r.id) LB.file = j.record.id; LB.dos = j.record.id; }      // a new file goes to its place once the office has it
     history.replaceState(null, "", (LB.on ? "#lib/" : "#r/") + encodeURIComponent(j.record.id));
     here = location.hash;
     const changed = before ? Object.keys(j.record.form).filter(k =>
@@ -18631,7 +18834,7 @@ async function del() {
   catch (e) { toast(e.message, 4000); return; }
   S.dirty = false; S.edit = null;
   toast(T("Deleted. The previous version is in the log."));
-  go("", true);
+  if (LB.on) { LB.sel = null; lbShut(true); } else go("", true);
   loadList(false, true);
 }
 
@@ -19814,6 +20017,7 @@ async function linkDelete(i) {
 function linkChanged(card) {
   if (G.on) graphFetch(G.center);
   if (here === "#links") loadLinks(false);
+  if (LB.on) lbFetch();
   if (S.rec && S.rec.id && [card.a.id, card.b.id].includes(S.rec.id)) showRecord(S.rec.id);
   if (card.edges.length) linkCard(card.a.id, card.b.id, card);
   else { closeSheet(); if (G.on) G.selLink = null; }
@@ -20532,7 +20736,7 @@ document.addEventListener("click", e => {
   else if (act === "recmore") recMore();
   else if (act === "maint") { menuShut(); maintain(); }
   else if (act === "maint-x") { S.maint = null; renderRecord(); }
-  else if (act === "health" || act === "corpus") { menuShut(); closeSheet(); go(act); }
+  else if (act === "health" || act === "corpus") { menuShut(); closeSheet(); S.fromList = true; go(act); }
   else if (act === "fr-print") { try { $("#frame").contentWindow.print(); } catch (e) { toast(e.message, 5000); } }
 
   else if (act === "file") api("api/open-file", {id: S.rec.id, name: b.dataset.name}).catch(e => toast(e.message, 5000));
@@ -20550,11 +20754,11 @@ document.addEventListener("click", e => {
   else if (act === "bulk") { menuShut(); bulkSheet(); }
   else if (act === "bulk-go") bulkGo();
   else if (act.startsWith("lb-")) lbDo(act, b);
-  else if (act === "office") { menuShut(); closeSheet(); if (LB.on) lbHome(); else go("lib"); }
+  else if (act === "office") { menuShut(); closeSheet(); lbEnter(); }
   else if (act === "rc-graph") { menuShut(); S.fromList = true; go("rc"); }
-  else if (act === "rc-list") { if (LB.on) lbLeave(LB.dos || LB.sel ? "r/" + (LB.dos || LB.sel) : ""); else if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
+  else if (act === "rc-list") { if (LB.on) lbLeave(); else if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
   else if (act === "rc-step") { RC.step = !RC.step; b.setAttribute("aria-pressed", String(RC.step)); rcFetch(); }
-  else if (act === "railcoll") { S.coll = S.coll === b.dataset.coll ? "" : b.dataset.coll; loadList(false); }
+  else if (act === "railcoll") { S.coll = S.coll === b.dataset.coll ? "" : b.dataset.coll; loadList(false); if (LB.on) lbColl(S.coll); }
   else if (act === "mb") menuDrop(b);
   else if (act === "keys") keysSheet();
   else if (act === "read") readOpen();
@@ -20641,6 +20845,11 @@ document.addEventListener("click", e => {
   else if (act === "sg-pick") { sgPick(+b.dataset.i, true); sgPress(false); }
 });
 document.addEventListener("focusin", e => { if (e.target.id === "ob-crit") obsFillCriteria(); });
+// a field of the card: a click on its name, or two on what it says, edits it there
+for (const [ev, on] of [["click", ".card [data-f] > .lbl"], ["dblclick", ".card [data-f]"]]) document.addEventListener(ev, e => {
+  const el = e.target.closest && e.target.closest(on);
+  if (el && S.rec && S.rec.id && !S.edit && !e.target.closest("button, a, input, textarea, select")) { getSelection().removeAllRanges(); startEdit(el.closest("[data-f]").dataset.f); }
+});
 // the suggestions in LINKS: the keys that move the caret, a click in the field, the field losing
 // the keys; a press on the list keeps the keys in the field (the mouse) or at least the list (a finger)
 document.addEventListener("keyup", e => sgCaret(e.target));
@@ -20710,7 +20919,7 @@ document.addEventListener("keydown", e => {
   if ($(".book") && bookKey(e)) { e.preventDefault(); return; }
   if (e.key === "d") { dustOff(); return; }
   if (e.key === "m") { maintain(); return; }
-  if (e.key === "o" && !LB.on) { go("lib"); return; }
+  if (e.key === "o") { if (LB.on) lbLeave(); else lbEnter(); return; }
   if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
   if (e.key === "g") { gotoNumber(); return; }
   if (e.key === "r" && S.rec && S.rec.id && !S.edit) { readOpen(); return; }
@@ -20791,7 +21000,8 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menud
 function keysSheet() {
   const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
              ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
-             ["m", T("Maintenance")], ["o", T("the office (arrows walk, Enter opens, q e turn, Esc steps back)")],
+             ["m", T("Maintenance")], ["o", T("the office, or back to the list")],
+             ["← → ↑ ↓ q w", T("in the office: walk or choose, turn the room")], ["[ ]", T("in the office: the drawer or the piece beside")],
              ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
              ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
              ["t r Home", T("the timeline: today, when registered, everything")]];
@@ -36924,18 +37134,24 @@ PT = {
     "never visited": "nunca visitada",
     "visited today": "visitada hoje",
     "{n} days without a visit": "{n} dias sem visita",
-    "Kept in": "Guardada em",
     "drawer {n}": "gaveta {n}",
     "shelf {n}": "prateleira {n}",
-    "Dust": "Pó",
-    "Tied to": "Ligada a",
-    "threads in the room": "fios na sala",
+    "threads": "fios",
+    "tie to…": "ligar a…",
+    "index": "índice",
+    "drawer": "gaveta",
+    "piece": "móvel",
+    "edit": "editar",
+    "open the drawer": "abrir a gaveta",
+    "a new file: saved, it goes to its place": "ficha nova: ao salvar, vai para o seu lugar",
+    "choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it": "escolha a ficha a que ligar: numa gaveta, numa prateleira, no índice ou pela busca · Esc: desistir",
     "previous": "anterior",
-    "Open the card": "abrir a ficha",
-    "wheel or arrows: thumb through · Enter: pull the file · Esc: close the drawer": "roda ou setas: folhear · Enter: puxar a ficha · Esc: fechar a gaveta",
-    "click: open · drag: move · wheel: closer · Esc: back to the room": "clique: abrir · arrastar: mover · roda: aproximar · Esc: voltar à sala",
-    "click a piece: go to it · drag: turn the room · arrows: walk": "clique num móvel: ir até ele · arrastar: girar a sala · setas: andar",
-    "the office (arrows walk, Enter opens, q e turn, Esc steps back)": "o gabinete (setas andam, Enter abre, q e giram, Esc recua)",
+    "wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back": "roda ou setas: folhear · Enter: abrir · e: editar · [ ]: a gaveta ao lado · Esc: voltar",
+    "click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room": "clique: abrir · e: editar · roda: aproximar ou voltar · [ ]: o móvel ao lado · Esc: a sala",
+    "click a piece, or wheel up to it · drag: turn the room · arrows: walk": "clique num móvel, ou aproxime com a roda · arrastar: girar a sala · setas: andar",
+    "the office, or back to the list": "o gabinete, ou de volta à lista",
+    "in the office: walk or choose, turn the room": "no gabinete: andar ou escolher, girar a sala",
+    "in the office: the drawer or the piece beside": "no gabinete: a gaveta ou o móvel ao lado",
     "Print": "Imprimir",
     "New tab": "Nova aba",
     "Open in a tab": "Abrir numa aba",

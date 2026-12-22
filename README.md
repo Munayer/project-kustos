@@ -470,15 +470,25 @@ It refuses any folder it did not make, so it never touches a real base.
   drafts are in the desk's drawers, things on a shelf; there are as many
   pieces as the base needs. One camera shows it as a floor plan, as a room or
   face on (*plan*, *room*, *front*): drag turns it, the wheel comes closer.
-  Click a piece, then a drawer: the wheel or the arrows thumb through its
-  files, Enter pulls one out, and the folder opens on the record's own card,
-  to read, to tick, to edit and save there. Its inside cover says where it is
-  kept and draws what it is tied to: a click there goes to that file, *threads
-  in the room* shows all of them from where they stand. The search and the
-  rail thin the room out to what they find (Enter in the search walks from one
-  to the next). The clock opens the timeline, the terminal the link graph, the
-  map the map, the blackboard the practice, the figure the body map, the book
-  the logbook, the glass dish the cell.
+  Click a piece, then a drawer (or let the wheel take you there and back): the
+  wheel or the arrows thumb through its files, `[` `]` go to the drawer or the
+  piece beside. Enter opens a file: its folder comes to stand beside the room
+  with the record's own card, to read, to tick, and to edit and save there (`e`,
+  or a click on a field's name, or two on its text, here as in the list).
+  *New*, *Delete* and *tie to…* (choose the other file wherever it is) work
+  without leaving the room, and a new file goes to its place when saved.
+  The office is the registry itself, not a page beside it: the index on its
+  left lists the drawer or the bookcase you stand before (with a search, all it
+  finds), a row under the pointer lights its file and a file its row, the rail
+  leads to a collection's furniture, and the card follows the file you look at
+  unless you are editing. *Threads* draws the open file's links across the room,
+  the small plan in the corner says where you are and takes you elsewhere, the
+  path above it goes back up, and so does the browser's Back. *list* and
+  *office* (`o`) are two views of the same record, and the graph, the timeline
+  or the map return to the office when they were opened from it. Enter in the
+  search walks from one find to the next. The clock opens the timeline, the
+  terminal the link graph, the map the map, the blackboard the practice, the
+  figure the body map, the book the logbook, the glass dish the cell.
   What it shows is what is so: a file is as thick as its links are many, and
   dusty after a month without a visit. *Round* is the day's errands (a late
   task, one thing the doctor found, the three files longest unvisited), each
@@ -982,7 +992,8 @@ Ideas that span several sections:
   (one oval per disc, `colour_signers`' colours) on records signed by another
   than the base's observator, and `lay_legend` the legend; the page has no monads.
 - **The office** (`# ---- the office`, before `web_api`, and in the page
-  `LB` and the `lb*` functions; route `#lib`, `#lib/<id>`): `office_files` is
+  `LB` and the `lb*` functions; routes `#lib`, `#lib/<id>`,
+  `#lib/@<piece>`, `#lib/@<piece>.<drawer>`): `office_files` is
   one row per record (kind, name, links, days unvisited, the doctor's mark,
   domain) and what the round is made of; `web_office` sends it only when
   `office_stamp` (the file on disk and the day) differs from the page's
@@ -995,10 +1006,15 @@ Ideas that span several sections:
   new piece is a function of `LBD` in its own metres; `lbOrder` works out
   what hides what from the floor plan. `lbPaint` runs only while something
   moves; spines are drawn a tone at a time, with letters only on the piece in
-  front. A record opens in the folder through the page's own `renderRecord`
-  and `renderEdit` (`recBox` says where), and `go("r/…")` while the office is
-  open walks to the file instead (`lbTravel`), so dust off, maintenance and
-  every link work in it unchanged. Colours come from `gColors`, shades are
+  front. The folder (`#lbdos`) stands beside the canvas and holds the page's own
+  `renderRecord` and `renderEdit` (`recBox` says where; `LB.dos` is its record,
+  or `"new"`), at any level; `go("r/…")` and `go("new/…")` while the office is
+  open come to `lbTravel` and `lbNew` instead, so dust off, maintenance and
+  every link work in it unchanged. `lbPlace` gives `renderRows` the index of
+  the place, `lbFollow` keeps the card with the file looked at (never while
+  `S.edit`), `lbSign` writes the address once a move has settled (nothing else
+  touches the history) and `lbTo` reads it back, `lbEnter` and `lbLeave` pass
+  the open record between the list and the office. Colours come from `gColors`, shades are
   dithers of the ink (`lbTone`; fewer dots, not more, on a phosphor). Time a
   change on 5 000 invented records.
 - **Practice** (`# ==== practice`, the web app's `#practice`): `drill_items`
