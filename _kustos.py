@@ -16833,7 +16833,7 @@ function rcHot(n) {
 const LB = {on: false, v: "", files: [], by: new Map(), domains: [], hits: null, order: "az", F: [], wall: [], room: [9, 7],
             lay: {room: null, at: {}, decor: []}, cam: null, to: null, level: 0, f: null, cell: -1, cur: 0, curf: 0,
             sel: null, dos: null, trip: 0, edit: false, threads: null, spots: [], hot: null, drag: null, raf: 0, t: 0,
-            keeper: {x: 0, z: 2, way: [], step: 0, face: 1}, round: null, key: "", ptr: new Map()};
+            keeper: {x: 0, z: 2, way: [], step: 0, face: 1}, round: null, key: "", ptr: new Map(), keys: new Set(), held: null};
 const LBH = 3.75, LBY = 0.6, LBP = 0.52;                    // the walls' height; the room's usual angles
 const lbCalm = matchMedia("(prefers-reduced-motion: reduce)");
 const lbWait = ms => new Promise(ok => setTimeout(ok, lbCalm.matches ? 0 : ms));
@@ -16871,7 +16871,7 @@ function showLibrary(id) {
 }
 function stopLibrary() {
   if (!LB.on) return;
-  LB.on = false; LB.dos = null; LB.trip++;
+  LB.on = false; LB.dos = null; LB.trip++; lbHold();
   cancelAnimationFrame(LB.raf); LB.raf = 0;
   document.body.classList.remove("lib");
   $("#rcList").setAttribute("aria-pressed", "true"); $("#rcOffice").setAttribute("aria-pressed", "false");
@@ -17615,12 +17615,12 @@ function lbSend(x, z) {
 function lbSendTo(f) { const o = f.d / 2 + 0.55; lbSend(f.x + Math.sin(f.a) * o, f.z + Math.cos(f.a) * o); }
 function lbWalk(dt) {
   const K = LB.keeper;
-  if (LB.held) {                                         // the arrows: along the screen, not the room
+  if (LB.held && !LB.level && !LB.dos) {                 // the arrows: along the screen, not the room
     const [a, b] = LB.held, cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), s = 0.0034 * dt, x = K.x + (a * cy + b * sy) * s, z = K.z + (-a * sy + b * cy) * s;
     const free = (x, z) => Math.abs(x) < LB.room[0] / 2 - 0.15 && Math.abs(z) < LB.room[1] / 2 - 0.15 && !LB.F.some(f => { const [hx, hz] = lbFoot(f); return f.type !== "rug" && Math.abs(x - f.x) < hx + 0.12 && Math.abs(z - f.z) < hz + 0.12; });
     K.way = [];
     if (free(x, z)) { K.x = x; K.z = z; } else if (free(x, K.z)) K.x = x; else if (free(K.x, z)) K.z = z;
-    if (a) K.face = a;
+    if (a) K.face = Math.sign(a);
     K.step += dt / 1000; K.way = [];
     lbNear();
     return true;
@@ -17636,6 +17636,18 @@ function lbWalk(dt) {
   }
   return true;
 }
+/* the arrows held down, wherever the focus is: the key can go up over a button, or
+   with the page out of sight, and the keeper must stop all the same */
+const lbArrows = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
+function lbHold(key, down) {
+  if (key) LB.keys.delete(key); else LB.keys.clear();
+  if (down) LB.keys.add(key);
+  const a = [...LB.keys].reduce((v, k) => [v[0] + lbArrows[k][0], v[1] + lbArrows[k][1]], [0, 0]), n = Math.hypot(...a);
+  LB.held = n ? [a[0] / n, a[1] / n] : null;
+}
+document.addEventListener("keyup", e => { if (lbArrows[e.key]) lbHold(e.key, false); });
+window.addEventListener("blur", () => lbHold());
+document.addEventListener("visibilitychange", () => lbHold());
 function lbNear() {                                      // what the keeper stands before, for Enter
   const K = LB.keeper;
   let best = null, far = 1.3;
@@ -17658,7 +17670,7 @@ function lbHome() {
 function lbFocus(f) {
   if (f.act) return lbAct(f.act);
   if (!f.coll) return;
-  LB.level = 1; LB.f = f; LB.threads = null;
+  LB.level = 1; LB.f = f; LB.threads = null; lbHold();
   LB.cell = f.cells ? Math.max(0, f.cells.findIndex(c => LB.hits ? c.files.some(lbHit) : c.files.length)) : -1;
   if (LB.sel) { const at = LB.at.get(LB.sel); if (!at || at.f !== f) LB.sel = null; else if (at.cell >= 0) LB.cell = at.cell; }
   lbSendTo(f); lbAim(); lbHud(); lbGo();
@@ -17910,8 +17922,6 @@ function lbWire(cv) {
   cv.addEventListener("pointerup", up);
   cv.addEventListener("pointercancel", up);
   cv.addEventListener("pointerleave", () => { if (!LB.drag) { LB.hot = null; $("#lbtip").hidden = true; lbGo(); } });
-  cv.addEventListener("keyup", () => { LB.held = null; });
-  cv.addEventListener("blur", () => { LB.held = null; });
 }
 function lbPan(dx, dy) {
   const t = LB.to, a = -dx / t.k, b = -dy / t.k, cy = Math.cos(t.yaw), sy = Math.sin(t.yaw), sp = Math.sin(t.pitch), cp = Math.cos(t.pitch);
@@ -17957,7 +17967,7 @@ function lbClick(s, x, y) {
 }
 function lbKey(e) {
   if (S.edit) return false;
-  const k = e.key, way = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[k];
+  const k = e.key, way = lbArrows[k];
   if (k === "Escape") { lbUp(); return true; }
   if (LB.dos) { if (k === "ArrowLeft" || k === "ArrowRight") { lbStep(k === "ArrowLeft" ? -1 : 1); return true; } return false; }
   if (LB.edit) {
@@ -17968,7 +17978,7 @@ function lbKey(e) {
   }
   if (k === "q" || k === "e") { if (LB.level) return true; LB.to.yaw += (k === "e" ? -1 : 1) * Math.PI / 4; lbGo(); return true; }
   if (LB.level === 0) {
-    if (way) { LB.held = way; lbGo(); return true; }
+    if (way) { if (!e.repeat || !LB.keys.has(k)) lbHold(k, true); lbGo(); return true; }
     if (k === "Enter" && LB.by1) { lbFocus(LB.by1); return true; }
     return false;
   }
