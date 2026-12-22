@@ -90,8 +90,9 @@ USAGE
                                       log entries whose text starts with a date:
                                       list them, or move that date into the entry
     python _kustos.py mirror          rebuild the markdown mirror
-    python _kustos.py corpus          rebuild the body map (HTML) and open it
-    python _kustos.py health          make the health report (HTML) and open it
+    python _kustos.py corpus          open the body map, in the web app
+    python _kustos.py health          open the health report, in the web app
+    python _kustos.py office          open the office: the base as a room of files
     python _kustos.py search <text>   literal search across the collections
     python _kustos.py cite <id|text> [abnt|abnt-autor-data|bibtex|csl-json|bruto]
     python _kustos.py export [bibtex|csl|abnt] [file]
@@ -12244,6 +12245,19 @@ WEB_STRINGS = (
     '{n} perceived',
     'Nothing dated in what the search finds.',
     'Nothing dated yet.',
+    "Dust", "Kept in", "Logbook", "Office", "Open the card",
+    "Put every piece back in its usual place and take away the ones you added?", "Tied to", "Timeline",
+    "Today's round", "a late task: {t}", "armchair", "arrange", "as it was",
+    "click a piece: go to it · drag: turn the room · arrows: walk",
+    "click: open · drag: move · wheel: closer · Esc: back to the room", "depth", "domain",
+    "drag a piece · R turns it · Delete takes a piece you added", "drawer {n}",
+    "dusted off · {n} left in today's round", "empty", "empty shelf", "floor lamp", "front",
+    "never visited", "no domain", "no links", "office", "plan", "plant", "previous", "register", "room",
+    "round", "rug", "shelf {n}", "something already stands there", "table", "the doctor: {t}",
+    "the office (arrows walk, Enter opens, q e turn, Esc steps back)", "there is no room to turn it there",
+    "threads in the room", "today's round is done: the lamp is lit", "visited today",
+    "wheel or arrows: thumb through · Enter: pull the file · Esc: close the drawer", "width",
+    "{n} days without a visit", "{n} files", "{n} links", "{n} of {total} files",
 )
 
 
@@ -13854,6 +13868,102 @@ def web_recorte(data, q, coll, step=False):
             "loose": sum(1 for n in ids if not deg[n])}
 
 
+# ---- the office: the base drawn as a room, every record a file in it
+
+OFFICE_DECOR = ("plant", "armchair", "table", "rug", "lamp", "shelf")   # pieces arrange mode adds
+OFFICE_PIECES = 80          # pieces of furniture a layout keeps, at most
+_WEB_OFFICE = {"stamp": None, "files": None}
+
+
+def office_files(data):
+    """Every record as the office shows it, and what the day's round is made
+    of. files: [id, collection, kind, name, subtitle, register number, links,
+    days since the last visit (-1 never), mark, domain]; mark is 1 for a
+    warning of the doctor, 2 for an error, 3 for a late task; domain an index
+    into `domains` (the first one the record is in; a domain is in itself)."""
+    web_prepare(data)
+    adj, dix, seen = graph_adjacency(data), domain_index(data), seen_read()
+    names = sorted((d for d in dix["names"]), key=lambda d: (-len(dix["members"][d]), d))
+    dom = {d: i for i, d in enumerate(names)}
+    order, _loose = maintenance_order(data)
+    mark = {rid: 2 if any(lv == "error" for lv, _m in iss) else 1 for rid, iss in order}
+    today, late = date.today(), []
+    for p in data["people"]:
+        due = [t for t in dated_tasks(p) if t["due"] <= today.isoformat()]
+        if due:
+            mark[p["id"]] = 3
+            late.append([p["id"], due[0].get("text", "")])
+    files, pool = [], []
+    for c, coll in enumerate(COLLS):
+        for r in data[coll]:
+            if r["id"].startswith("__"):
+                continue
+            title, sub = list_row_text(r, data)
+            when = last_visit(r, seen)[:10]
+            try:
+                days = max(0, (today - date.fromisoformat(when)).days) if when else -1
+            except ValueError:
+                days = -1
+            own = dix["of"].get(r["id"], ())
+            d = dom.get(r["id"], min((dom[x] for x in own if x in dom), default=-1))
+            files.append([r["id"], c, graph_kind(r) if coll not in ("corpus", "notes", "res") else web_kind(r),
+                          one_liner(title, 70), one_liner(sub, 90), r.get("reg_n") or 0,
+                          len(adj.get(r["id"], ())), days, mark.get(r["id"], 0), d])
+            pool.append(r)
+    dusty = [r["id"] for r in dust_order(pool, seen)[:3]]
+    fix = [[rid, iss[0][1]] for rid, iss in order[:1]]
+    return {"files": files, "domains": [dix["names"][d].get("name") or d for d in names],
+            "round": {"dust": dusty, "fix": fix, "task": late[:1]}}
+
+
+def office_stamp():
+    """The version of the base the office is made from, and the day (dust)."""
+    return "-".join(str(x) for x in (_disk_stamp() or (0, 0))) + "-" + TODAY()
+
+
+def web_office(data, q, coll, have=""):
+    """The office for the page: its files, sent only when the base changed
+    since `have` (the version the page holds), and which of them the search
+    and the tab leave (`hits`, None without either)."""
+    stamp = office_stamp()
+    out = {"v": stamp, "layout": office_layout((data.get("ui") or {}).get("office"))}
+    if have != stamp:
+        if _WEB_OFFICE["stamp"] != stamp:
+            _WEB_OFFICE.update(stamp=stamp, files=office_files(data))
+        out.update(_WEB_OFFICE["files"])
+    if (q or "").strip() or coll in COLLS:
+        web_prepare(data)
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        out["hits"] = [r["id"] for c in COLLS if scope in (None, c) for r in base[c]]
+    else:
+        out["hits"] = None
+    return out
+
+
+def office_layout(raw):
+    """Where the furniture stands, read as untrusted: {"room": [width, depth],
+    "at": {piece: [x, z, quarter turns]}, "decor": [[id, type]]}. Metres;
+    whatever does not read is left out, so the piece goes to its usual place."""
+    def num(v, lo, hi):
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        return round(min(hi, max(lo, float(v))), 2) if ok else None
+
+    raw = raw if isinstance(raw, dict) else {}
+    room = raw.get("room")
+    room = [num(room[0], 6, 60), num(room[1], 5, 60)] if isinstance(room, list) and len(room) == 2 else None
+    at, decor = {}, []
+    for k, v in list((raw.get("at") if isinstance(raw.get("at"), dict) else {}).items())[:OFFICE_PIECES]:
+        if re.fullmatch(r"[a-z]{1,12}[0-9-]{0,6}", str(k)) and isinstance(v, list) and len(v) == 3:
+            x, z, r = num(v[0], -40, 40), num(v[1], -40, 40), num(v[2], 0, 3)
+            if None not in (x, z, r):
+                at[k] = [x, z, int(r)]
+    for v in (raw.get("decor") if isinstance(raw.get("decor"), list) else [])[:OFFICE_PIECES]:
+        if isinstance(v, list) and len(v) == 2 and re.fullmatch(r"x[0-9]{1,4}", str(v[0])) and v[1] in OFFICE_DECOR:
+            decor.append([v[0], v[1]])
+    return {"room": room if room and None not in room else None, "at": at, "decor": decor}
+
+
 def web_api(method, path, query, body):
     """One call from the page: (status, answer). Writes reread the disk first,
     like every save; a stale stamp gets 409 with the record as it is now."""
@@ -13927,6 +14037,8 @@ def web_api(method, path, query, body):
             return 200, web_goto(n)
         if method == "GET" and path == "/api/recorte":
             return 200, web_recorte(load_json(), arg("q"), arg("coll"), arg("step") == "1")
+        if method == "GET" and path == "/api/office":
+            return 200, web_office(load_json(), arg("q"), arg("coll"), arg("have"))
         if method == "GET" and path == "/api/timeline":
             return 200, web_timeline(load_json(), arg("q"), arg("coll"), arg("reg") == "1")
         if method == "GET" and path == "/api/book":
@@ -13983,6 +14095,9 @@ def web_api(method, path, query, body):
             return 200, {"rels": web_rels(load_json()), "message": tr("Saved.")}
         if path == "/api/rels/merge":
             return 200, web_rels_merge(body)
+        if path == "/api/office/layout":       # the office arranged: where its furniture stands
+            data = save_ui({"office": office_layout(body.get("layout"))})
+            return 200, {"ok": True, "v": office_stamp(), "data": data}
         if path == "/api/theme":               # the page's menu: the window's theme, for both
             key = str(body.get("theme") or "")
             if key not in THEMES:
@@ -14984,7 +15099,7 @@ def cmd_web(rest=()):
                     raise SystemExit(tr("--port needs a number"))
             elif a == "--page":
                 first_page = {"skills": "skills", "practice": "#practice", "corpus": "#corpus",
-                              "health": "#health"}.get(
+                              "health": "#health", "office": "#lib"}.get(
                     rest[i + 1].strip().lower(), "")
             else:
                 extra_hosts.add(rest[i + 1].strip().lower())
@@ -15752,6 +15867,69 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 @media (min-width: 1200px) {
   #app { grid-template-columns: 210px minmax(300px, 380px) 1fr; }
 }
+/* ---- the office: the room on its canvas, and a file open over it */
+.office .lbcrumb { font: 13px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 6em; }
+.office .seg { border-radius: 0; }
+.office .seg button { padding: 3px 10px; min-height: 28px; font: 13px var(--mono); }
+.office canvas { cursor: grab; outline: none; }
+.office .ghint { right: auto; padding: 2px 6px; background: var(--paper); border: 1px solid var(--rule); }
+.office .ghint:empty { display: none; }
+.office #lbedit { padding-top: 4px; }
+.scan::after { content: ""; position: absolute; inset: 0; pointer-events: none;      /* a phosphor screen's lines */
+  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, .22) 0 1px, transparent 1px 3px); }
+.lbtip { position: absolute; z-index: 2; max-width: 320px; padding: 3px 8px; font: 12px/1.4 var(--mono); background: var(--paper);
+  color: var(--ink); border: 1px solid var(--ink); pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbpanel { position: absolute; z-index: 3; right: 12px; top: 10px; width: min(360px, calc(100% - 24px)); padding: 12px 14px;
+  background: var(--paper); border: 1px solid var(--ink); box-shadow: 4px 4px 0 var(--rule); }
+.lbpanel .go { padding: 6px 0; border-top: 1px solid var(--rule); display: block; }
+.lbpanel .go.done { color: var(--faint); }
+.lbdos { position: absolute; inset: 0; z-index: 4; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); justify-items: center; padding: 26px 18px 14px; perspective: 1900px;
+  background: color-mix(in srgb, var(--wash) 62%, transparent); touch-action: auto; user-select: text; -webkit-user-select: text; }
+.folder { position: relative; width: min(1120px, 100%); height: 100%; display: grid; grid-template: minmax(0, 1fr) / minmax(240px, 34%) minmax(0, 1fr);
+  transform-origin: var(--ox, 50%) var(--oy, 50%); animation: lbrise .26s cubic-bezier(.2, .7, .2, 1); }
+.fold-l, .fold-r { min-height: 0; background: var(--paper); border: 1px solid var(--ink); }
+.fold-l { border-right: 0; background: var(--wash); transform-origin: 100% 50%; animation: lbleaf .3s .2s backwards ease-out; }
+.fold-r { position: relative; display: flex; box-shadow: 5px 5px 0 var(--rule); }
+.ftab { position: absolute; right: 18px; bottom: 100%; padding: 3px 16px 2px; font: 12px var(--mono); background: var(--paper);
+  border: 1px solid var(--ink); border-bottom: 0; max-width: 80%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbcard { flex: 1; min-width: 0; overflow-y: auto; }
+.lbside { height: 100%; overflow-y: auto; padding: 14px 16px; }
+.lbside .lbl { margin-top: 12px; }
+.lbside .val { font: 13px/1.45 var(--mono); }
+.lbdos .lbside svg { display: block; width: 100%; max-height: 300px; margin: 4px 0 6px; }
+.lbside line { stroke: var(--rule); } .lbside rect { fill: var(--paper); stroke: var(--ink); } .lbside path { stroke: var(--ink); }
+.lbside rect.me { fill: var(--accent); }
+.lbside text { font: 9.5px var(--mono); fill: var(--soft); }
+.lbend { cursor: pointer; } .lbend:hover line { stroke: var(--accent); } .lbend:hover rect { fill: var(--accent); } .lbend:hover text { fill: var(--ink); }
+.lbacts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.cover { position: absolute; top: 0; bottom: 0; right: 0; left: max(240px, 34%); display: grid; place-content: center; justify-items: center; gap: 10px;
+  text-align: center; padding: 24px; background: var(--wash); border: 1px solid var(--ink); transform-origin: 0 50%; backface-visibility: hidden;
+  visibility: hidden; animation: lbcover .34s .06s cubic-bezier(.5, 0, .8, .5); }
+.cover span { font: 12px var(--mono); letter-spacing: .3em; color: var(--soft); } .cover b { font: 400 28px/1.15 var(--serif); } .cover i { font: 13px var(--mono); }
+.lbdos svg { position: static; inset: auto; width: auto; height: auto; }
+.lbdos.shut { opacity: 0; transition: opacity .16s; }
+@keyframes lbrise { from { transform: scale(.12); opacity: 0; } }
+@keyframes lbleaf { from { transform: rotateY(80deg); opacity: 0; } }
+@keyframes lbcover { from { visibility: visible; transform: rotateY(0); } to { visibility: visible; transform: rotateY(-90deg); } }
+@media (max-width: 760px) {
+  .lbdos { padding: 26px 8px 8px; }
+  .folder { display: block; overflow-y: auto; background: var(--paper); border: 1px solid var(--ink); }
+  .fold-l, .fold-r { border: 0; box-shadow: none; display: block; } .fold-l { border-top: 1px solid var(--rule); }
+  .fold-l, .fold-r { flex: none; } .ftab, .cover { display: none; } .lbcard { overflow: visible; } .folder { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+}
+@media (max-width: 899.98px) {
+  .office .gbar { padding: 6px 8px; padding-top: max(6px, env(safe-area-inset-top)); }
+  .office .grow-row { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .office .grow-row > * { flex: none; }
+  .office .lbcrumb { max-width: 44vw; } .office .gbar .btn { min-height: 32px; padding: 3px 10px; font: 13px var(--mono); }
+  .rechead { gap: 2px; padding-left: 6px; padding-right: 6px; } .rechead .btn { padding: 6px 8px; font-size: 14px; white-space: nowrap; }        /* the card's bar fits a phone */
+}
+@media (pointer: coarse) { .office .ghint { display: none; } }
+@media (prefers-reduced-motion: reduce) { .folder, .fold-l, .cover { animation: none; } }
+@media (min-width: 900px) {
+  body.lib #app { grid-template-columns: 180px 1fr; }       /* the room is the list: the list's pane gives it its width */
+  body.lib #listpane { display: none; }
+}
+@media (min-width: 1200px) { body.lib #app { grid-template-columns: 210px 1fr; } }
 </style>
 </head>
 <body>
@@ -15759,7 +15937,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   <nav class="menubar" id="menubar"></nav>
   <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
     <span class="cnt" id="topcount"></span>
-    <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button></span>
+    <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button></span>
     <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
 </header>
 <div id="app">
@@ -15853,6 +16031,7 @@ async function loadList(more, keep) {
   $("#topcount").textContent = T("{n} records", {n: S.total});
   if (TL.on && TL.key !== S.q + "|" + S.coll + "|" + TL.reg) tlFetch(false);
   if (RC.on && RC.key !== S.q + "|" + S.coll + "|" + RC.step) rcFetch();
+  if (LB.on) lbFetch();                    // a search, or a save: the office asks for what changed
 }
 /* the rail: the window's filters; a click puts its words in the search, or takes them out */
 const qWords = q => q.trim().split(/\s+/).filter(Boolean);
@@ -15912,12 +16091,15 @@ function markSel() {
 function search(text) {
   S.q = text;
   $("#q").value = text;
-  if (document.body.classList.contains("open")) go("");
+  if (LB.on) { if (LB.dos) lbShut(true); lbHome(); }
+  else if (document.body.classList.contains("open")) go("");
   loadList(false);
 }
 
 /* ---------------------------------------------------------------- moving around */
 function go(hash, replace) {
+  if (LB.on && hash.startsWith("r/")) { lbTravel(hash.slice(2)); return; }     // in the office a record is a file to walk to
+  if (LB.on && !hash && LB.dos) { lbShut(); return; }
   const url = "#" + hash;
   if (replace) { history.replaceState(null, "", hash ? url : location.pathname); here = location.hash; route(); }
   else if (location.hash === url || (!hash && !location.hash)) route();
@@ -15928,9 +16110,11 @@ function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (!h.startsWith("tl")) stopTimeline();
   if (!h.startsWith("mo/")) stopMonads();
-  if (h.startsWith("g/")) { stopMap(); return showGraph(h.slice(2)); }
+  if (h.startsWith("g/")) { stopMap(); stopLibrary(); return showGraph(h.slice(2)); }
   stopGraph();
   if (h !== "rc") stopRecorte();
+  if (h !== "lib" && !h.startsWith("lib/")) stopLibrary();
+  else { stopMap(); return showLibrary(h.slice(4)); }
   if (h === "rc") { stopMap(); return showRecorte(); }
   if (h === "tl") { stopMap(); return showTimeline(); }
   if (h.startsWith("mo/")) { stopMap(); return showMonads(h.slice(3)); }
@@ -15955,6 +16139,7 @@ window.addEventListener("hashchange", () => {
 });
 window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
 function back() {
+  if (LB.on) { lbUp(); return; }
   if (S.fromList && history.length > 1) history.back();
   else go("");
 }
@@ -16633,6 +16818,1252 @@ function rcHot(n) {
   }
 }
 
+/* ---------------------------------------------------------------- the office
+   The base as a room, every record a file in it: sources on bookcases, verba
+   in a card catalogue, people in filing cabinets, health in its own cabinet,
+   drafts in the desk's drawers, things on a shelf; the clock, the map, the
+   terminal and the rest open the views they stand for. One orthographic
+   camera draws all of it (an architect's axonometry): from above it is the
+   floor plan, at an angle the room, face on a front elevation, so letters
+   stay true at every angle and no 3D library is needed. The order of drawing
+   is worked out from the plan (lbOrder). What is drawn is what is so: a
+   file's thickness is its links, dust is time without a visit, a diamond is
+   an errand of the day's round. The frame loop runs only while something
+   moves. Metres; x to the right, y up, z towards the door. */
+const LB = {on: false, v: "", files: [], by: new Map(), domains: [], hits: null, order: "az", F: [], wall: [], room: [9, 7],
+            lay: {room: null, at: {}, decor: []}, cam: null, to: null, level: 0, f: null, cell: -1, cur: 0, curf: 0,
+            sel: null, dos: null, trip: 0, edit: false, threads: null, spots: [], hot: null, drag: null, raf: 0, t: 0,
+            keeper: {x: 0, z: 2, way: [], step: 0, face: 1}, round: null, key: "", ptr: new Map()};
+const LBH = 3.75, LBY = 0.6, LBP = 0.52;                    // the walls' height; the room's usual angles
+const lbCalm = matchMedia("(prefers-reduced-motion: reduce)");
+const lbWait = ms => new Promise(ok => setTimeout(ok, lbCalm.matches ? 0 : ms));
+const lbHash = s => { let h = 7; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h; };
+
+/* ---- the page's part: the bar, the canvas, the folder */
+function showLibrary(id) {
+  document.body.classList.add("open", "lib");
+  S.edit = null; S.dirty = false;
+  document.title = T("Office") + " · Kustos";
+  if (!$("#lbcv")) {
+    const seg = (act, items, now) => `<span class="seg">` + items.map(([k, l]) =>
+      `<button data-act="${act}" data-k="${k}" aria-pressed="${k === now}">${esc(l)}</button>`).join("") + `</span>`;
+    $("#rec").innerHTML = `<div class="graph office"><div class="gbar"><div class="grow-row">` +
+      `<button class="btn quiet" data-act="lb-up">&#8249; ${esc(T("Back"))}</button><span class="grow lbcrumb" id="lbcrumb"></span>` +
+      seg("lb-order", [["az", "A–Z"], ["dom", T("domain")], ["reg", T("register")]], LB.order) +
+      seg("lb-view", [["plan", T("plan")], ["room", T("room")], ["front", T("front")]], "") +
+      `<button class="btn" data-act="lb-round" id="lbround"></button>` +
+      `<button class="btn quiet" data-act="lb-edit" aria-pressed="false">${esc(T("arrange"))}</button></div>` +
+      `<div class="grow-row" id="lbedit" hidden></div></div>` +
+      `<div class="gcanvas" id="lbbox"><canvas id="lbcv" tabindex="0" aria-label="${esc(T("Office"))}"></canvas>` +
+      `<div class="ghint" id="lbhint"></div><div class="lbtip" id="lbtip" hidden></div><div class="lbpanel" id="lbpanel" hidden></div>` +
+      `<div class="lbdos" id="lbdos" hidden></div></div>` +
+      `<div class="gstatus"><span class="who" id="lbwho"></span><span id="lbinfo"></span></div></div>`;
+    LB.cv = $("#lbcv"); LB.g = LB.cv.getContext("2d"); LB.C = gColors(); LB.C.serif = getComputedStyle(document.documentElement).getPropertyValue("--serif").trim() || "serif";
+    $("#lbbox").classList.toggle("scan", !!BOOT.mono);
+    LB.tones = {};
+    lbWire(LB.cv);
+    new ResizeObserver(() => { if (LB.on) { lbAim(true); lbGo(); } }).observe($("#lbbox"));
+  }
+  LB.on = true;
+  $("#rcList").setAttribute("aria-pressed", "false"); $("#rcOffice").setAttribute("aria-pressed", "true");
+  if (LB.files.length) { lbHud(); lbGo(); }
+  lbFetch().then(() => { if (id && LB.on && id !== LB.dos) lbTravel(id, true); });
+}
+function stopLibrary() {
+  if (!LB.on) return;
+  LB.on = false; LB.dos = null; LB.trip++;
+  cancelAnimationFrame(LB.raf); LB.raf = 0;
+  document.body.classList.remove("lib");
+  $("#rcList").setAttribute("aria-pressed", "true"); $("#rcOffice").setAttribute("aria-pressed", "false");
+}
+function lbLeave(hash) { stopLibrary(); go(hash); }
+async function lbFetch() {
+  LB.key = S.q + "|" + S.coll;
+  let j;
+  try { j = await api("api/office?" + new URLSearchParams({q: S.q, coll: S.coll, have: LB.v})); }
+  catch (e) { toast(e.message, 4000); return; }
+  if (!LB.on) return;
+  LB.hits = j.hits ? new Set(j.hits) : null;
+  if (j.files) {
+    LB.v = j.v; LB.domains = j.domains;
+    LB.files = j.files.map(([id, c, kind, name, sub, n, deg, days, mark, dom]) =>
+      ({id, coll: BOOT.colls[c][0], kind, name, sub, n, deg, days, mark, dom, h: lbHash(id)}));
+    LB.by = new Map(LB.files.map(f => [f.id, f]));
+    LB.lay = j.layout;
+    lbRound(j.round);
+    lbBuild();
+  }
+  lbHud(); lbGo();
+}
+
+/* ---- the furniture: what each collection needs for what it holds */
+const lbCol = new Intl.Collator(BOOT.lang, {sensitivity: "base", numeric: true});
+function lbSorted(list) {
+  const key = {az: (a, b) => lbCol.compare(a.name, b.name), reg: (a, b) => a.n - b.n || lbCol.compare(a.name, b.name),
+               dom: (a, b) => (a.dom < 0) - (b.dom < 0) || a.dom - b.dom || lbCol.compare(a.name, b.name)}[LB.order];
+  return list.slice().sort(key);
+}
+function lbSpan(list) {                                  // what a drawer or a bookcase says it holds
+  if (!list.length) return "";
+  const a = list[0], b = list[list.length - 1];
+  if (LB.order === "dom") return a.dom === b.dom ? (a.dom < 0 ? T("no domain") : LB.domains[a.dom]) : LB.domains[a.dom] + " …";
+  if (LB.order === "reg") return "nº " + a.n + (b.n !== a.n ? "–" + b.n : "");
+  const w = s => s.name.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 3);
+  return w(a) === w(b) ? w(a) : w(a) + " – " + w(b);
+}
+function lbChunks(list, cap) {                           // a domain starts a drawer of its own
+  const out = [];
+  let now = null;
+  for (const f of list) {
+    if (!now || now.length >= cap || (LB.order === "dom" && now[0].dom !== f.dom && now.length > cap * 0.25)) out.push(now = []);
+    now.push(f);
+  }
+  return out;
+}
+const lbName = c => (BOOT.colls.find(x => x[0] === c) || ["", c])[1];
+function lbCabinets(coll, pre, o) {                      // cabinets of drawers: catalogue, filing cabinet, desk
+  const list = lbSorted(LB.files.filter(f => f.coll === coll)), per = o.cells.length;
+  let cap = Math.min(o.cap, Math.max(o.least || 4, Math.ceil(list.length / per)));
+  let parts = lbChunks(list, cap);
+  while (o.one && parts.length > per) parts = lbChunks(list, cap = Math.ceil(cap * 1.3));
+  const out = [];
+  for (let i = 0; i < Math.max(1, Math.ceil(parts.length / per)); i++)
+    out.push({id: pre + i, type: "drawers", look: o.look, coll, w: o.w, h: o.h, d: o.d,
+              cells: o.cells.map((c, k) => ({r: c, files: parts[i * per + k] || [], t: 0})).map(c => (c.label = lbSpan(c.files), c))});
+  return out;
+}
+function lbCases(coll, pre, o) {                         // bookcases: as many as the spines need
+  const list = lbSorted(LB.files.filter(f => f.coll === coll)), n = list.length;
+  const thick = n < 80 ? o.fat || 0.085 : n < 400 ? 0.058 : 0.04, out = [];
+  const R = o.rows, rh = (o.h - 0.22) / R, wide = o.w - 0.12;
+  let f = null, row = 0, x = 0;
+  const open = () => { out.push(f = {id: pre + out.length, type: "case", coll, w: o.w, h: o.h, d: o.d, rows: R, rh, files: [], sp: []}); row = 0; x = 0; };
+  open();
+  for (const e of list) {
+    const w = thick * (0.8 + 0.14 * Math.min(9, e.deg));
+    const cut = LB.order === "dom" && f.files.length && f.files[f.files.length - 1].dom !== e.dom && x > 0;
+    if (cut) x += 0.05;
+    if (x + w > wide) { row++; x = 0; if (row >= R) open(); }
+    f.files.push(e);
+    f.sp.push([-wide / 2 + x, 0.1 + (R - 1 - row) * rh + 0.03, w, rh * (0.7 + 0.2 * (e.h % 97) / 97), row]);
+    x += w;
+  }
+  for (const c of out) c.label = lbSpan(c.files);
+  return out;
+}
+const lbGrid = (cols, rows, w, y0, h, gap) => {          // the fronts of the drawers, top left first
+  const out = [], cw = w / cols, ch = h / rows;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++)
+    out.push([-w / 2 + c * cw + gap, y0 + h - (r + 1) * ch + gap, -w / 2 + (c + 1) * cw - gap, y0 + h - r * ch - gap]);
+  return out;
+};
+function lbBuild() {
+  const has = c => LB.files.some(f => f.coll === c), big = LB.files.filter(f => f.coll === "entries").length > 400;
+  const F = [];
+  const few = LB.files.filter(f => f.coll === "sources").length < 60;
+  const cases = has("sources") ? lbCases("sources", "books", few ? {w: 1.8, h: 1.75, d: 0.36, rows: 4, fat: 0.1} : {w: 2.4, h: 2.75, d: 0.36, rows: 7}) : [];
+  const cat = has("entries") ? lbCabinets("entries", "verba", big
+    ? {look: "catalog", w: 2.1, h: 1.55, d: 0.55, cap: 60, cells: lbGrid(6, 6, 2.02, 0.42, 1.06, 0.012)}
+    : {look: "catalog", w: 1.5, h: 1.35, d: 0.55, cap: 60, cells: lbGrid(4, 4, 1.42, 0.42, 0.86, 0.014)}) : [];
+  const cab = has("people") ? lbCabinets("people", "people", {look: "cabinet", w: 0.62, h: 1.4, d: 0.62, cap: 48, least: 5, cells: lbGrid(1, 4, 0.58, 0.05, 1.3, 0.02)}) : [];
+  const med = has("corpus") ? lbCabinets("corpus", "corpus", {look: "health", w: 0.8, h: 1.4, d: 0.45, cap: 200, least: 6, one: true, cells: lbGrid(1, 3, 0.74, 0.05, 1.28, 0.02)}) : [];
+  const res = has("res") ? lbCases("res", "res", {w: 1.5, h: 1.35, d: 0.45, rows: 3, fat: 0.13}) : [];
+  const leg = x => [0, 1, 2].map(i => [x - 0.21, 0.5 - i * 0.22, x + 0.21, 0.7 - i * 0.22]);
+  const desk = lbCabinets("notes", "desk", {look: "desk", w: 1.9, h: 0.76, d: 0.85, cap: 400, least: 6, one: true,
+                                            cells: leg(-0.7).concat(leg(0.7))});
+  // the walls: most bookcases at the back, the rest with verba on the left, people and health on the right
+  const back = cases.slice(0, Math.max(Math.min(2, cases.length), Math.ceil(cases.length * 0.62)));
+  const left = cat.concat(res, cases.slice(back.length)), right = cab.concat(med);
+  const run = (l, g) => l.reduce((a, f) => a + f.w + g, 0);
+  const W = Math.max(8, run(back, 0.06) + 1.6), D = Math.max(6.4, run(left, 0.3) + 1, run(right, 0.12) + 3);
+  LB.room = LB.lay.room || [Math.ceil(W * 2) / 2, Math.ceil(D * 2) / 2];
+  const [w, d] = LB.room;
+  let x = -run(back, 0.06) / 2;
+  for (const f of back) { Object.assign(f, {x: x + f.w / 2, z: -d / 2 + f.d / 2 + 0.02, r: 0}); x += f.w + 0.06; }
+  let z = -d / 2 + 0.75;
+  for (const f of left) { Object.assign(f, {x: -w / 2 + f.d / 2 + 0.02, z: z + f.w / 2, r: 1}); z += f.w + 0.3; }
+  z = -d / 2 + 0.75;
+  for (const f of right) { Object.assign(f, {x: w / 2 - f.d / 2 - 0.02, z: z + f.w / 2, r: 3}); z += f.w + 0.12; }
+  const rend = z;
+  desk.forEach(f => Object.assign(f, {x: w * 0.08, z: d * 0.12, r: 0}));
+  F.push(...back, ...left, ...right, ...desk,
+    {id: "book", type: "lectern", w: 0.6, h: 1.15, d: 0.5, x: -w * 0.22, z: d * 0.3, r: 0, act: "book0", name: T("Logbook")},
+    {id: "cell", type: "dish", w: 0.5, h: 1.1, d: 0.5, x: w * 0.32, z: d * 0.32, r: 0, act: "cell", name: T("Cellula")});
+  LB.lay.decor.forEach(([id, t], i) => F.push({id, type: t, decor: true, x: -1 + (i % 5) * 0.6, z: d * 0.38, r: 0,
+    ...{plant: {w: 0.5, h: 1.5, d: 0.5}, armchair: {w: 0.85, h: 0.95, d: 0.85}, table: {w: 1.2, h: 0.72, d: 0.7},
+        rug: {w: 2.4, h: 0.01, d: 1.6}, lamp: {w: 0.36, h: 1.6, d: 0.36}, shelf: {w: 1.2, h: 1.8, d: 0.35}}[t]}));
+  LB.deskf = desk[0];
+  // what hangs on the walls: over the low furniture as it first stood, so arranging leaves it in its place
+  const over = (f, def) => f ? (f.r === 1 || f.r === 3 ? f.z : f.x) : def;
+  LB.wall = [
+    {id: "clock", on: "n", u: 0, y: 3.32, w: 0.5, h: 0.5, act: "timeline", name: T("Timeline")},
+    {id: "board", on: "w", u: over(cat[0], 0), y: 2.35, w: 1.7, h: 0.95, act: "practice", name: T("Practice")},
+    {id: "map", on: "e", u: over(cab[Math.floor((cab.length - 1) / 2)], 0), y: 2.35, w: 1.7, h: 0.95, act: "map0", name: T("Map")},
+    {id: "chart", on: "e", u: med[0] ? Math.max(med[0].z, over(cab[Math.floor((cab.length - 1) / 2)], 0) + 1.35) : 1.5, y: 2.3, w: 0.8, h: 1.15, act: "corpus", name: T("Body map")},
+    {id: "skills", on: "w", u: over(cat[0], 0) + 1.45, y: 2.4, w: 0.7, h: 0.55, act: "@skills", name: T("Skills")},
+    {id: "window", on: "e", u: Math.min(d / 2 - 0.9, rend + 0.95), y: 2.05, w: 1.3, h: 1.5}];
+  for (const f of F) {
+    const at = LB.lay.at[f.id];
+    if (at) { f.x = at[0]; f.z = at[1]; f.r = at[2]; }
+    f.a = f.r * Math.PI / 2;
+    lbInside(f);
+    f.alpha = 1;
+  }
+  LB.F = F;
+  LB.at = new Map();                                     // where each file is
+  for (const f of F) {
+    if (f.type === "case") f.files.forEach((e, i) => LB.at.set(e.id, {f, cell: -1, i}));
+    else if (f.cells) f.cells.forEach((c, k) => c.files.forEach((e, i) => LB.at.set(e.id, {f, cell: k, i})));
+  }
+  if (LB.f) {                                            // keep the place across a change of the base
+    const was = LB.f.id, at = LB.sel && LB.at.get(LB.sel);
+    LB.f = (at && at.f) || F.find(f => f.id === was) || null;
+    if (LB.level === 2) { if (at && at.cell >= 0) { LB.cell = at.cell; LB.cur = LB.curf = at.i; LB.f.cells[at.cell].t = 1; } else LB.level = 1; }
+    if (!LB.f) LB.level = 0;
+  }
+  const k = LB.keeper;
+  if (!k.set) { k.set = true; k.x = desk[0].x - 1.6; k.z = desk[0].z + 0.9; }
+  lbAim(!LB.cam);
+}
+function lbFoot(f) { return f.r % 2 ? [f.d / 2, f.w / 2] : [f.w / 2, f.d / 2]; }      // half sizes along x and z
+function lbInside(f) {
+  const [hx, hz] = lbFoot(f), [w, d] = LB.room;
+  f.x = Math.min(w / 2 - hx, Math.max(-w / 2 + hx, f.x));
+  f.z = Math.min(d / 2 - hz, Math.max(-d / 2 + hz, f.z));
+}
+function lbClash(f) {
+  const [ax, az] = lbFoot(f);
+  return f.type !== "rug" && LB.F.some(o => {
+    if (o === f || o.type === "rug") return false;
+    const [bx, bz] = lbFoot(o);
+    return Math.abs(o.x - f.x) < ax + bx - 0.02 && Math.abs(o.z - f.z) < az + bz - 0.02;
+  });
+}
+
+/* ---- the camera: where it looks (x, y, z), its two angles and its scale; `to` is where it is going */
+function lbSize() { return [LB.cv.clientWidth || 800, LB.cv.clientHeight || 600]; }
+function lbTurn(a) {                                     // the same angle, the short way round
+  const now = LB.cam ? LB.cam.yaw : 0;
+  return a + Math.round((now - a) / (2 * Math.PI)) * 2 * Math.PI;
+}
+function lbRoomCam(yaw, pitch) {
+  const [W, H] = lbSize(), [w, d] = LB.room, s = Math.abs(Math.sin(yaw)), c = Math.abs(Math.cos(yaw)), sp = Math.sin(pitch), cp = Math.cos(pitch);
+  return {x: 0, y: LBH / 2 * cp, z: 0, yaw: lbTurn(yaw), pitch,
+          k: Math.min(W * 0.94 / (w * c + d * s), H * 0.9 / ((w * s + d * c) * sp + LBH * cp))};
+}
+function lbAim(now) {                                    // the camera for the level, the piece and the drawer
+  if (!LB.cv) return;
+  const [W, H] = lbSize(), f = LB.f;
+  let t;
+  if (LB.level && f) {
+    const s = Math.sin(f.a), c = Math.cos(f.a);
+    if (LB.level === 2) {
+      const q = f.cells[LB.cell].r, cw = q[2] - q[0], p = 0.72, u = (q[0] + q[2]) / 2, out = f.d / 2 + cw * 0.66;
+      t = {x: f.x + u * c + out * s, y: q[1] + cw * 0.3, z: f.z - u * s + out * c, yaw: lbTurn(f.a), pitch: p,
+           k: Math.min(W * 0.86 / cw, H * 0.92 / (cw * 1.3))};
+    } else t = {x: f.x + f.d / 2 * s, y: f.h * 0.5, z: f.z + f.d / 2 * c, yaw: lbTurn(f.a), pitch: 0.1, k: Math.min(W * 0.9 / f.w, H * 0.84 / f.h)};
+  } else t = lbRoomCam(LB.to && LB.level === 0 ? LB.to.yaw : LBY, LB.to && LB.level === 0 ? LB.to.pitch : LBP);
+  LB.to = t;
+  if (now || !LB.cam) LB.cam = {...t};
+}
+function lbEase(dt) {
+  const c = LB.cam, t = LB.to, u = lbCalm.matches ? 1 : 1 - Math.exp(-dt / 125);
+  let far = 0;
+  for (const k of ["x", "y", "z", "yaw", "pitch"]) { const d = t[k] - c[k]; far = Math.max(far, Math.abs(d) * (k === "yaw" || k === "pitch" ? 2 : 1)); c[k] += d * u; }
+  const dk = Math.log(t.k / c.k); far = Math.max(far, Math.abs(dk)); c.k *= Math.exp(dk * u);
+  if (far < 0.0015) { Object.assign(c, t); return false; }
+  return true;
+}
+function lbGo() { if (LB.on && !LB.raf && LB.cam) { LB.t = 0; LB.raf = requestAnimationFrame(lbFrame); } }
+function lbFrame(now) {
+  LB.raf = 0;
+  if (!LB.on || !LB.cv.isConnected) return;
+  const dt = LB.t ? Math.min(50, now - LB.t) : 16;
+  LB.t = now;
+  let busy = lbEase(dt);
+  const u = lbCalm.matches ? 1 : 1 - Math.exp(-dt / 95);
+  const slide = (v, to) => { if (Math.abs(to - v) < 0.004) return to; busy = true; return v + (to - v) * u; };
+  LB.curf = slide(LB.curf, LB.cur);
+  const cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), near = f => f.x * sy + f.z * cy;
+  for (const f of LB.F) {
+    if (f.cells) f.cells.forEach((c, i) => { c.t = slide(c.t, LB.level === 2 && LB.f === f && LB.cell === i ? 1 : 0); });
+    // what stands between the eye and what it looks at gives way; a piece seen from behind its wall is a ghost
+    const front = Math.cos(LB.cam.yaw - f.a);
+    const wall = f.r === 1 || f.r === 3 ? Math.abs(f.x) > LB.room[0] / 2 - 0.9 : f.z < -LB.room[1] / 2 + 0.9;
+    f.ghost = !LB.level && wall && f.coll && front < -0.12 && LB.cam.pitch < 1.2;
+    const to = LB.level && f !== LB.f ? (near(f) > near(LB.f) + 0.05 ? 0 : 0.5) : f.ghost ? 0.16 : 1;
+    f.alpha = slide(f.alpha, to);
+  }
+  if (lbWalk(dt)) busy = true;
+  if (LB.round && lbLeft().length && !LB.level && !lbCalm.matches) LB.pulse = now;
+  lbPaint();
+  if (busy) LB.raf = requestAnimationFrame(lbFrame); else LB.t = 0;
+}
+
+/* ---- drawing: a frame per piece of furniture, its axes on the screen */
+const LX = {};
+function lbAxes(f) {
+  const c = LB.cam, a = c.yaw - (f.a || 0), ca = Math.cos(a), sa = Math.sin(a), sp = Math.sin(c.pitch), cp = Math.cos(c.pitch);
+  [LX.ox, LX.oy] = lbAt(f.x, f.y || 0, f.z);
+  LX.xx = ca * c.k; LX.xy = sa * sp * c.k; LX.yy = -cp * c.k; LX.zx = -sa * c.k; LX.zy = ca * sp * c.k;
+  LX.f = ca; LX.r = sa;
+}
+function lbAt(x, y, z) {                                 // a point of the room on the screen
+  const c = LB.cam, dx = x - c.x, dy = y - c.y, dz = z - c.z, cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+  return [LB.W / 2 + (dx * cy - dz * sy) * c.k, LB.H / 2 + ((dx * sy + dz * cy) * Math.sin(c.pitch) - dy * Math.cos(c.pitch)) * c.k];
+}
+const lbX = (x, y, z) => LX.ox + x * LX.xx + z * LX.zx, lbYy = (x, y, z) => LX.oy + x * LX.xy + y * LX.yy + z * LX.zy;
+function lbQuad(p, a0, b0, a1, b1, c) {                  // a rectangle in a plane: f front (x, y), s side (z, y), t top (x, z)
+  const P = p === "f" ? [[a0, b0, c], [a1, b0, c], [a1, b1, c], [a0, b1, c]] : p === "s" ? [[c, b0, a0], [c, b0, a1], [c, b1, a1], [c, b1, a0]]
+    : [[a0, c, b0], [a1, c, b0], [a1, c, b1], [a0, c, b1]];
+  const g = LB.g;
+  g.moveTo(lbX(...P[0]), lbYy(...P[0])); g.lineTo(lbX(...P[1]), lbYy(...P[1]));
+  g.lineTo(lbX(...P[2]), lbYy(...P[2])); g.lineTo(lbX(...P[3]), lbYy(...P[3])); g.closePath();
+  return P;
+}
+function lbTone(t, colour) {                             // a dither: t of 16 dots, as a one-bit screen shades
+  const key = t + (colour || "ink");
+  if (LB.tones[key]) return LB.tones[key];
+  const c = document.createElement("canvas"), M = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  c.width = c.height = 4;
+  const g = c.getContext("2d");
+  g.fillStyle = LB.C[colour || "ink"];
+  M.forEach((m, i) => { if (m < t) g.fillRect(i % 4, i >> 2, 1, 1); });
+  return LB.tones[key] = LB.g.createPattern(c, "repeat");
+}
+const lbDeep = () => BOOT.mono ? 2 : 9;                    // the dark inside of a thing: on a phosphor, fewer dots, not more
+const lbPit = () => BOOT.mono ? LB.C.wash : LB.C.ink;
+function lbFill(fill, stroke, tone, lw) {
+  const g = LB.g;
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (tone) { g.fillStyle = lbTone(tone); g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw || 1; g.stroke(); }
+}
+function lbFace(p, a0, b0, a1, b1, c, fill, stroke, tone, lw) { LB.g.beginPath(); lbQuad(p, a0, b0, a1, b1, c); lbFill(fill, stroke, tone, lw); }
+function lbBox(x0, y0, z0, x1, y1, z1, o) {              // the faces of a box the eye sees: side, top, front or back
+  const C = LB.C, q = o || {}, fill = q.fill || C.paper, line = q.line || C.ink;
+  if (Math.abs(LX.r) > 0.01) lbFace("s", z0, y0, z1, y1, LX.r > 0 ? x1 : x0, fill, line, q.side === undefined ? 5 : q.side);
+  if (LB.cam.pitch > 0.01) lbFace("t", x0, z0, x1, z1, y1, fill, line, q.top || 0);
+  if (LX.f > 0.01) lbFace("f", x0, y0, x1, y1, z1, fill, line, q.front || 0);
+  else if (LX.f < -0.01) lbFace("f", x0, y0, x1, y1, z0, fill, line, q.back === undefined ? 3 : q.back);
+}
+/* letters on a plane: (x, y, z) is where they start, `size` in metres; up the spine, or along the face */
+function lbText(s, x, y, z, size, o) {
+  const g = LB.g, px = size * LB.cam.k, q = o || {};
+  if (px < (q.min || 6.5) || !s) return;
+  const k = LB.cam.k, ux = LX.xx / k, uy = LX.xy / k, lean = q.lean || 0;
+  let vx = 0 - LX.zx / k * Math.sin(lean), vy = -(LX.yy * Math.cos(lean) + LX.zy * Math.sin(lean)) / k;
+  const X = lbX(x, y, z), Y = lbYy(x, y, z);
+  g.save();
+  if (q.flat) g.transform(ux, uy, LX.zx / k, LX.zy / k, X, Y);
+  else if (q.up) g.transform(-vx, -vy, ux, uy, X, Y);
+  else g.transform(ux, uy, vx, vy, X, Y);
+  g.font = (q.style || "") + " " + px.toFixed(2) + "px " + (q.serif ? LB.C.serif : LB.C.mono);
+  g.textAlign = q.align || "left"; g.textBaseline = q.base || "alphabetic";
+  g.fillStyle = q.colour || LB.C.ink;
+  let t = String(s);
+  if (q.max) {
+    const m = q.max * k;
+    if (g.measureText(t).width > m) { let n = Math.max(1, Math.floor(t.length * m / g.measureText(t).width)); while (n > 1 && g.measureText(t.slice(0, n) + "…").width > m) n--; t = t.slice(0, n) + "…"; }
+  }
+  g.fillText(t, 0, 0);
+  g.restore();
+}
+function lbSpot(P, o) {                                  // where the pointer finds something: the last drawn is the nearest
+  LB.spots.push({p: P.map(q => [lbX(...q), lbYy(...q)]), ...o});
+}
+const lbHit = e => !LB.hits || LB.hits.has(e.id);
+/* what stands behind what, from the plan: two pieces apart along one wall's direction are ordered by it */
+function lbOrder(list) {
+  const cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), n = list.length;
+  const box = list.map(f => { const [hx, hz] = f.w ? lbFoot(f) : [0.15, 0.15]; return [f.x - hx, f.x + hx, f.z - hz, f.z + hz]; });
+  const behind = list.map(() => []), wait = new Array(n).fill(0);
+  const apart = (a0, a1, b0, b1, s) => Math.abs(s) < 1e-3 ? 0 : a1 <= b0 + 0.021 ? Math.sign(s) : b1 <= a0 + 0.021 ? -Math.sign(s) : 0;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const a = box[i], b = box[j], x = apart(a[0], a[1], b[0], b[1], sy), z = apart(a[2], a[3], b[2], b[3], cy);
+    const s = x && z && x !== z ? 0 : x || z;            // 1: j is nearer the eye; apart both ways, neither hides the other
+    if (s > 0) { behind[i].push(j); wait[j]++; } else if (s < 0) { behind[j].push(i); wait[i]++; }
+  }
+  const depth = i => list[i].x * sy + list[i].z * cy, left = new Set(list.keys()), out = [];
+  while (left.size) {
+    let best = -1;
+    for (const i of left) if (!wait[i] && (best < 0 || depth(i) < depth(best))) best = i;
+    if (best < 0) for (const i of left) if (best < 0 || depth(i) < depth(best)) best = i;
+    left.delete(best); out.push(list[best]);
+    for (const j of behind[best]) wait[j]--;
+  }
+  return out;
+}
+function lbPaint() {
+  const cv = LB.cv, g = LB.g, dpr = Math.min(2, devicePixelRatio || 1), [W, H] = lbSize(), C = LB.C;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  LB.W = W; LB.H = H; LB.spots = [];
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.imageSmoothingEnabled = false; g.lineJoin = "round";
+  g.fillStyle = C.wash; g.fillRect(0, 0, W, H);
+  lbShell();
+  const rugs = LB.F.filter(f => f.type === "rug"), rest = LB.F.filter(f => f.type !== "rug");
+  if (!LB.level) rest.push(Object.assign(LB.keeper, {type: "keeper", id: "keeper", alpha: 1}));
+  const all = lbOrder(rest), ghosts = all.filter(f => f.ghost);
+  for (const f of rugs.concat(all.filter(f => !f.ghost), ghosts)) {
+    if (f.alpha < 0.02) continue;
+    g.globalAlpha = f.alpha;
+    lbAxes(f);
+    if (f !== LB.keeper) {                               // out of sight: nothing to draw
+      const r = (f.w + f.d + f.h) * LB.cam.k;
+      if (LX.ox < -r || LX.ox > W + r || LX.oy < -r || LX.oy > H + r) continue;
+      if (LB.level === 0) lbBounds(f);
+    }
+    LBD[f.type](f);
+    if (LB.edit && LB.drag && LB.drag.f === f) {
+      g.setLineDash([5, 4]); lbFace("t", -f.w / 2, -f.d / 2, f.w / 2, f.d / 2, 0, null, LB.drag.bad ? C.warn : C.accent, 0, 2); g.setLineDash([]);
+    }
+  }
+  g.globalAlpha = 1;
+  if (!LB.level) { lbThreads(); lbLabels(); }
+}
+function lbBounds(f) {
+  const o = {k: "f", f, ghost: f.ghost}, w = f.w / 2, d = f.d / 2;
+  if (Math.abs(LX.r) > 0.01) { const x = LX.r > 0 ? w : -w; lbSpot([[x, 0, -d], [x, 0, d], [x, f.h, d], [x, f.h, -d]], o); }
+  if (LB.cam.pitch > 0.01) lbSpot([[-w, f.h, -d], [w, f.h, -d], [w, f.h, d], [-w, f.h, d]], o);
+  const z = LX.f > 0 ? d : -d;
+  if (Math.abs(LX.f) > 0.01) lbSpot([[-w, 0, z], [w, 0, z], [w, f.h, z], [-w, f.h, z]], o);
+}
+function lbShell() {                                     // the floor and the walls that face the eye
+  const [w, d] = LB.room, C = LB.C, g = LB.g, cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), dim = LB.level ? 0.55 : 1;
+  lbAxes({x: 0, z: 0, a: 0});
+  g.globalAlpha = 1;
+  lbFace("t", -w / 2, -d / 2, w / 2, d / 2, 0, C.paper, C.ink);
+  g.globalAlpha = dim * (LB.edit ? 1 : 0.75);
+  g.beginPath();                                         // the boards; in arrange mode, the half-metre grid
+  if (LB.edit) {
+    for (let x = -w / 2; x <= w / 2 + 0.01; x += 0.5) { g.moveTo(lbX(x, 0, -d / 2), lbYy(x, 0, -d / 2)); g.lineTo(lbX(x, 0, d / 2), lbYy(x, 0, d / 2)); }
+    for (let z = -d / 2; z <= d / 2 + 0.01; z += 0.5) { g.moveTo(lbX(-w / 2, 0, z), lbYy(-w / 2, 0, z)); g.lineTo(lbX(w / 2, 0, z), lbYy(w / 2, 0, z)); }
+  } else for (let z = -d / 2, i = 0; z < d / 2 - 0.01; z += 0.5, i++) {
+    g.moveTo(lbX(-w / 2, 0, z), lbYy(-w / 2, 0, z)); g.lineTo(lbX(w / 2, 0, z), lbYy(w / 2, 0, z));
+    for (let x = -w / 2 + (i % 3) * 0.9 + 0.4; x < w / 2; x += 2.6) { g.moveTo(lbX(x, 0, z), lbYy(x, 0, z)); g.lineTo(lbX(x, 0, Math.min(d / 2, z + 0.5)), lbYy(x, 0, Math.min(d / 2, z + 0.5))); }
+  }
+  g.strokeStyle = C.rule; g.lineWidth = 1; g.stroke();
+  const walls = [["n", 0, cy, w], ["w", 1, sy, d], ["e", 3, -sy, d], ["s", 2, -cy, w]];
+  for (const [name, r, facing, span] of walls) {
+    if (facing <= 0.02 || LB.cam.pitch > 1.45) continue;
+    const a = r * Math.PI / 2, off = r % 2 ? w / 2 : d / 2;
+    lbAxes({x: -Math.sin(a) * off, z: -Math.cos(a) * off, a});
+    g.globalAlpha = 1;
+    lbFace("f", -span / 2, 0, span / 2, LBH, 0, C.paper, C.ink);
+    g.globalAlpha = dim;
+    lbFace("f", -span / 2, 0, span / 2, 0.14, 0, null, C.rule);
+    lbFace("f", -span / 2, LBH - 0.1, span / 2, LBH, 0, null, C.rule);
+    for (const o of LB.wall) if (o.on === name) lbHang(o, r === 1 ? -o.u : o.u);
+  }
+}
+
+/* ---- what each piece looks like */
+const LBD = {
+  case(f) {
+    const C = LB.C, g = LB.g, w = f.w / 2, d = f.d / 2, k = LB.cam.k;
+    if (LX.f <= 0.03) { lbBox(-w, 0, -d, w, f.h, d); return; }
+    if (Math.abs(LX.r) > 0.01) lbFace("s", -d, 0, d, f.h, LX.r > 0 ? w : -w, C.paper, C.ink, 5);
+    lbFace("t", -w, -d, w, d, f.h, C.paper, C.ink);
+    lbFace("f", -w, 0, w, f.h, d, C.paper, C.ink);
+    lbFace("f", -w + 0.05, 0.1, w - 0.05, f.h - 0.12, d, null, C.ink, lbDeep());
+    // the spines, a colour at a time: outside the cut a hollow, then three tones of file
+    const z = d - 0.01, zones = [[], [], [], []], close = k > 150, dim = [];
+    f.files.forEach((e, i) => { (lbHit(e) ? zones[1 + e.h % 3] : dim).push(i); });
+    const put = (idx, fill, tone, line) => {
+      if (!idx.length) return;
+      g.beginPath();
+      for (const i of idx) { const s = f.sp[i]; lbQuad("f", s[0], s[1], s[0] + s[2], s[1] + s[3], z); }
+      lbFill(fill, k > 34 ? line : null, tone, k > 90 ? 1 : 0.6);
+    };
+    put(dim, C.wash, 0, C.rule);
+    put(zones[1], C.paper, 0, C.ink); put(zones[2], C.paper, 2, C.ink); put(zones[3], mix(C.paper, C.ink, 0.16), 0, C.ink);
+    if (k > 60) {                                        // a label on each spine, and dust where nobody came for a month
+      g.beginPath();
+      f.files.forEach((e, i) => { const s = f.sp[i]; if (lbHit(e)) lbQuad("f", s[0] + s[2] * 0.14, s[1] + s[3] * 0.1, s[0] + s[2] * 0.86, s[1] + s[3] * 0.86, z); });
+      lbFill(C.paper, close ? C.rule : null, 0, 0.6);
+      g.beginPath();
+      f.files.forEach((e, i) => { const s = f.sp[i]; if (lbHit(e) && (e.days < 0 || e.days > 30)) lbQuad("f", s[0], s[1] + s[3] * (e.days < 0 || e.days > 90 ? 0.8 : 0.9), s[0] + s[2], s[1] + s[3], z); });
+      lbFill(null, null, 7);
+    }
+    for (let r = 1; r < f.rows; r++) lbFace("f", -w + 0.05, 0.1 + r * f.rh - 0.012, w - 0.05, 0.1 + r * f.rh + 0.014, d, C.paper, k > 34 ? C.ink : null);
+    if (LB.f === f || (close && !LB.level)) f.files.forEach((e, i) => {      // the neighbours keep their spines blank
+      const s = f.sp[i], on = e.id === LB.sel, hot = LB.hot && LB.hot.e === e;
+      const P = [[s[0], s[1], z], [s[0] + s[2], s[1], z], [s[0] + s[2], s[1] + s[3], z], [s[0], s[1] + s[3], z]];
+      if (LB.f === f) lbSpot(P, {k: "e", e, f, i});
+      if (on || hot) lbFace("f", s[0] - 0.004, s[1], s[0] + s[2] + 0.004, s[1] + s[3] + 0.03, z, on ? C.accent : C.paper, on ? C.accent : C.ink, 0, 1.6);
+      const px = s[2] * k;
+      if (px > 10) lbText(e.name, s[0] + s[2] * 0.5, s[1] + s[3] * 0.12, z, Math.min(s[2] * 0.62, 13 / k), {up: true, base: "middle", max: s[3] * 0.72, min: 6, colour: on ? C.paper : lbHit(e) ? C.ink : C.faint});
+      if (lbErrand(e.id)) lbGem(s[0] + s[2] / 2, s[1] + s[3] + 0.02, z);
+    });
+    lbFace("f", -w * 0.62, f.h - 0.105, w * 0.62, f.h - 0.02, d, C.paper, C.ink);
+    lbText(f.label, 0, f.h - 0.085, d, 0.06, {align: "center", max: f.w * 0.58, min: 7});
+    if (LB.level === 0 && lbHas(f)) lbGem(0, f.h + 0.1, 0);
+  },
+  drawers(f) {
+    const C = LB.C, w = f.w / 2, d = f.d / 2, k = LB.cam.k;
+    if (f.look === "catalog") {
+      for (const [x, z] of [[-w + 0.04, -d + 0.04], [w - 0.1, -d + 0.04], [-w + 0.04, d - 0.1], [w - 0.1, d - 0.1]]) lbBox(x, 0, z, x + 0.06, 0.36, z + 0.06);
+      lbBox(-w, 0.36, -d, w, f.h, d);
+    } else if (f.look === "desk") {
+      lbBox(-w + 0.03, 0.02, -d + 0.05, -w + 0.5, f.h - 0.05, d - 0.03);
+      lbBox(w - 0.5, 0.02, -d + 0.05, w - 0.03, f.h - 0.05, d - 0.03);
+      if (LX.f > 0.01) lbFace("f", -w + 0.5, 0.3, w - 0.5, f.h - 0.05, -d + 0.08, C.paper, C.ink, lbDeep());
+    } else lbBox(-w, 0, -d, w, f.h, d);
+    const zf = f.look === "desk" ? d - 0.03 : d;
+    let open = -1;
+    const out = Math.max(0, ...f.cells.map(c => c.t));
+    LB.g.globalAlpha = f.alpha * (1 - 0.72 * out);          // one open: the others recede
+    if (LX.f > 0.03) f.cells.forEach((c, i) => {
+      if (c.t > 0.01) { open = i; return; }
+      const [x0, y0, x1, y1] = c.r, cw = x1 - x0, ch = y1 - y0, hits = LB.hits ? c.files.filter(lbHit).length : c.files.length;
+      const hot = LB.hot && LB.hot.f === f && LB.hot.cell === i, cur = LB.level === 1 && LB.f === f && LB.cell === i;
+      lbFace("f", x0, y0, x1, y1, zf, hot || cur ? C.wash : C.paper, C.ink, LB.hits && hits ? 3 : 0, cur || hot ? 2 : k * cw > 30 ? 1 : 0.6);
+      if (LB.f === f) lbSpot([[x0, y0, zf], [x1, y0, zf], [x1, y1, zf], [x0, y1, zf]], {k: "c", f, cell: i});
+      if (k * cw < 9) return;
+      const lh = Math.min(ch * 0.36, cw * 0.17), ly = y0 + ch * 0.52;         // the label's frame, the pull under it
+      lbFace("f", x0 + cw * 0.09, ly, x1 - cw * 0.09, ly + lh, zf, C.paper, C.ink, 0, 0.8);
+      lbText(c.label, (x0 + x1) / 2, ly + lh * 0.28, zf, lh * 0.6, {align: "center", max: cw * 0.78, colour: hits ? C.ink : C.faint});
+      lbFace("f", x0 + cw * 0.4, y0 + ch * 0.2, x1 - cw * 0.4, y0 + ch * 0.34, zf, C.ink, null);
+      if (c.files.length) lbText(LB.hits ? hits + "/" + c.files.length : String(c.files.length), x1 - cw * 0.05, y0 + ch * 0.1, zf, lh * 0.5, {align: "right", colour: C.soft});
+      if (LB.level && c.files.some(e => lbErrand(e.id))) lbGem(x0 + cw * 0.08, y1 - ch * 0.2, zf);
+    });
+    LB.g.globalAlpha = f.alpha;
+    if (f.look === "health" && LX.f > 0.03) { lbFace("f", -0.03, f.h - 0.075, 0.03, f.h - 0.015, d, C.warn, null); }
+    if (f.look === "desk") {
+      lbBox(-w, f.h - 0.05, -d, w, f.h, d);
+      LBD.top(f);
+    }
+    if (open >= 0) lbDrawer(f, open, zf);
+    if (LB.level === 0 && lbHas(f)) lbGem(f.look === "desk" ? -0.35 : 0, f.h + 0.12, 0);
+  },
+  top(f) {                                               // on the desk: the terminal, the tray of drafts, the lamp of the round
+    const C = LB.C, h = f.h, g = LB.g;
+    const term = () => {
+      lbBox(0.2, h, -0.28, 0.72, h + 0.05, 0.05); lbBox(0.24, h + 0.05, -0.26, 0.68, h + 0.42, 0.02);
+      if (LX.f > 0.03) {
+        lbFace("f", 0.28, h + 0.1, 0.64, h + 0.38, 0.02, C.ink, C.ink);
+        const P = [[0.33, 0.17], [0.42, 0.3], [0.5, 0.2], [0.58, 0.32], [0.47, 0.34]];
+        g.strokeStyle = C.paper; g.lineWidth = 1; g.beginPath();
+        for (const [a, b] of [[0, 1], [1, 2], [2, 3], [1, 4], [4, 3]]) { g.moveTo(lbX(P[a][0], h + P[a][1], 0.02), lbYy(P[a][0], h + P[a][1], 0.02)); g.lineTo(lbX(P[b][0], h + P[b][1], 0.02), lbYy(P[b][0], h + P[b][1], 0.02)); }
+        g.stroke();
+      }
+      const o = {k: "i", act: "graph0", name: T("Link graph")};
+      lbSpot([[0.2, h, 0.05], [0.72, h, 0.05], [0.72, h + 0.42, 0.02], [0.2, h + 0.42, 0.02]], o);
+      if (Math.abs(LX.r) > 0.05) { const x = LX.r > 0 ? 0.68 : 0.24; lbSpot([[x, h, -0.26], [x, h, 0.02], [x, h + 0.42, 0.02], [x, h + 0.42, -0.26]], o); }
+      if (LB.cam.pitch > 0.05) lbSpot([[0.24, h + 0.42, -0.26], [0.68, h + 0.42, -0.26], [0.68, h + 0.42, 0.02], [0.24, h + 0.42, 0.02]], o);
+      lbBox(0.24, h, 0.12, 0.68, h + 0.025, 0.3);
+    };
+    const tray = () => { const n = Math.min(6, Math.ceil((LB.F.find(x => x.coll === "notes") || {cells: []}).cells.reduce((a, c) => a + c.files.length, 0) / 6)); for (let i = 0; i < n; i++) lbBox(-0.62 + (i % 2) * 0.015, h + i * 0.018, -0.2, -0.3 + (i % 2) * 0.015, h + (i + 1) * 0.018, 0.22, {side: 2}); };
+    const lamp = () => {                                 // lit when the day's round is done
+      const lit = LB.round && !lbLeft().length, x = -0.78, z = -0.25;
+      lbBox(x - 0.07, h, z - 0.07, x + 0.07, h + 0.02, z + 0.07);
+      g.strokeStyle = C.ink; g.lineWidth = Math.max(1, 0.016 * LB.cam.k); g.beginPath();
+      g.moveTo(lbX(x, h + 0.02, z), lbYy(x, h + 0.02, z)); g.lineTo(lbX(x, h + 0.36, z), lbYy(x, h + 0.36, z)); g.lineTo(lbX(x + 0.16, h + 0.42, z), lbYy(x + 0.16, h + 0.42, z)); g.stroke();
+      const cx = lbX(x + 0.19, h + 0.38, z), cy = lbYy(x + 0.19, h + 0.38, z), r = 0.075 * LB.cam.k;
+      g.beginPath(); g.arc(cx, cy, r, Math.PI, 0); g.closePath(); lbFill(lit ? C.accent : C.paper, C.ink);
+      if (lit) { g.strokeStyle = C.accent; g.beginPath(); for (let i = 1; i < 6; i++) { const a = Math.PI * i / 6; g.moveTo(cx + Math.cos(a) * r * 1.3, cy + Math.sin(a) * r * 1.3); g.lineTo(cx + Math.cos(a) * r * 2.1, cy + Math.sin(a) * r * 2.1); } g.stroke(); }
+    };
+    for (const part of LX.r >= 0 ? [lamp, tray, term] : [term, tray, lamp]) part();
+  },
+  lectern(f) {
+    const C = LB.C, g = LB.g;
+    lbBox(-0.2, 0, -0.18, 0.2, 0.05, 0.18); lbBox(-0.05, 0.05, -0.05, 0.05, 0.85, 0.05);
+    const P = [[-0.32, 0.84, 0.24], [0.32, 0.84, 0.24], [0.32, 1.12, -0.2], [-0.32, 1.12, -0.2]];
+    g.beginPath(); P.forEach((p, i) => g[i ? "lineTo" : "moveTo"](lbX(...p), lbYy(...p))); g.closePath(); lbFill(C.paper, C.ink, LX.f < 0 && LB.cam.pitch < 0.6 ? 5 : 0);
+    g.beginPath(); g.moveTo(lbX(0, 0.84, 0.24), lbYy(0, 0.84, 0.24)); g.lineTo(lbX(0, 1.12, -0.2), lbYy(0, 1.12, -0.2));
+    for (let i = 1; i < 7; i++) for (const s of [-1, 1]) { const t = i / 7.5, y = 0.84 + 0.28 * t, z = 0.24 - 0.44 * t; g.moveTo(lbX(s * 0.05, y, z), lbYy(s * 0.05, y, z)); g.lineTo(lbX(s * 0.27, y, z), lbYy(s * 0.27, y, z)); }
+    g.strokeStyle = C.soft; g.lineWidth = 0.8; g.stroke();
+  },
+  dish(f) {                                              // the cell: a ring with an arc per collection, under glass
+    const C = LB.C, g = LB.g, k = LB.cam.k, sp = Math.sin(LB.cam.pitch);
+    lbBox(-0.22, 0, -0.22, 0.22, 0.72, 0.22);
+    const cx = lbX(0, 0.74, 0), cy = lbYy(0, 0.74, 0), r = 0.17 * k;
+    g.beginPath(); g.ellipse(cx, cy, r, Math.max(1, r * sp), 0, 0, 7); lbFill(C.paper, C.ink);
+    const n = BOOT.colls.length;
+    for (let i = 0; i < n; i++) { const a = i / n * 2 * Math.PI; g.beginPath(); g.ellipse(cx, cy, r * 0.7, Math.max(0.6, r * 0.7 * sp), 0, a + 0.1, a + 2 * Math.PI / n - 0.1); g.strokeStyle = C.accent; g.lineWidth = Math.max(1, 0.03 * k); g.stroke(); }
+    g.beginPath(); g.arc(cx, cy - r * 0.15, r * 1.15, Math.PI, 0); g.lineTo(cx + r * 1.15, cy); g.moveTo(cx - r * 1.15, cy); g.strokeStyle = C.soft; g.lineWidth = 1; g.stroke();
+  },
+  plant(f) {
+    const C = LB.C, g = LB.g, h = LB.keeper;
+    lbBox(-0.16, 0, -0.16, 0.16, 0.34, 0.16, {side: 6, front: 2});
+    g.strokeStyle = C.ink; g.lineWidth = Math.max(1, 0.012 * LB.cam.k);
+    for (let i = 0; i < 9; i++) {
+      const a = i * 2.4, r = 0.12 + 0.22 * ((i * 37 % 10) / 10), y = 0.75 + 0.7 * ((i * 53 % 10) / 10), x = Math.cos(a) * r, z = Math.sin(a) * r;
+      const A = [lbX(0, 0.34, 0), lbYy(0, 0.34, 0)], B = [lbX(x, y, z), lbYy(x, y, z)], M = [lbX(x * 0.2, y * 0.95, z * 0.2), lbYy(x * 0.2, y * 0.95, z * 0.2)];
+      g.beginPath(); g.moveTo(...A); g.quadraticCurveTo(...M, ...B); g.stroke();
+      g.beginPath(); g.ellipse(B[0], B[1], 0.1 * LB.cam.k, 0.04 * LB.cam.k, a, 0, 7); lbFill(C.paper, C.ink, 6);
+    }
+  },
+  armchair() {
+    const back = () => lbBox(-0.4, 0.08, -0.42, 0.4, 0.92, -0.22, {side: 7, back: 5}), seat = () => lbBox(-0.27, 0.08, -0.22, 0.27, 0.44, 0.4, {front: 2});
+    const l = () => lbBox(-0.42, 0.08, -0.22, -0.27, 0.62, 0.4), r = () => lbBox(0.27, 0.08, -0.22, 0.42, 0.62, 0.4);
+    const mid = LX.r >= 0 ? [l, seat, r] : [r, seat, l];
+    for (const p of LX.f >= 0 ? [back, ...mid] : [...mid, back]) p();
+  },
+  table() {
+    for (const [x, z] of [[-0.56, -0.31], [0.5, -0.31], [-0.56, 0.25], [0.5, 0.25]]) lbBox(x, 0, z, x + 0.06, 0.68, z + 0.06);
+    lbBox(-0.6, 0.68, -0.35, 0.6, 0.72, 0.35);
+  },
+  rug(f) {
+    const w = f.w / 2, d = f.d / 2;
+    lbFace("t", -w, -d, w, d, 0, LB.C.paper, LB.C.ink, 3); lbFace("t", -w + 0.14, -d + 0.14, w - 0.14, d - 0.14, 0, LB.C.paper, LB.C.ink, 6); lbFace("t", -w + 0.3, -d + 0.3, w - 0.3, d - 0.3, 0, LB.C.paper, LB.C.rule);
+  },
+  lamp() {
+    const g = LB.g, C = LB.C, k = LB.cam.k;
+    lbBox(-0.14, 0, -0.14, 0.14, 0.03, 0.14);
+    g.strokeStyle = C.ink; g.lineWidth = Math.max(1, 0.02 * k); g.beginPath(); g.moveTo(lbX(0, 0.03, 0), lbYy(0, 0.03, 0)); g.lineTo(lbX(0, 1.3, 0), lbYy(0, 1.3, 0)); g.stroke();
+    const x = lbX(0, 1.3, 0), y = lbYy(0, 1.3, 0), y2 = lbYy(0, 1.6, 0); g.beginPath(); g.moveTo(x - 0.2 * k, y); g.lineTo(x + 0.2 * k, y); g.lineTo(x + 0.12 * k, y2); g.lineTo(x - 0.12 * k, y2); g.closePath(); lbFill(C.paper, C.ink, 2);
+  },
+  shelf(f) {
+    const w = f.w / 2, d = f.d / 2;
+    if (LX.f <= 0.03) { lbBox(-w, 0, -d, w, f.h, d); return; }
+    lbBox(-w, 0, -d, w, f.h, d);
+    for (let r = 0; r < 4; r++) lbFace("f", -w + 0.04, 0.08 + r * 0.42, w - 0.04, 0.46 + r * 0.42, d, null, LB.C.ink, lbDeep());
+  },
+  keeper(k) {                                            // the custos: a figure with a lantern, seen flat
+    const g = LB.g, C = LB.C, s = LB.cam.k, cp = Math.cos(LB.cam.pitch), x = LX.ox, y0 = LX.oy, Y = h => y0 - h * s * cp - (1 - cp) * 0;
+    const w = Math.sin(k.step * 9) * (k.way.length || LB.held ? 0.17 : 0) || 0.075, side = k.face;
+    g.beginPath(); g.ellipse(x, y0, 0.2 * s, 0.2 * s * Math.sin(LB.cam.pitch), 0, 0, 7); g.fillStyle = lbTone(7); g.fill();
+    if (LB.cam.pitch > 1.35) { g.beginPath(); g.arc(x, y0, 0.13 * s, 0, 7); lbFill(C.ink); return; }
+    g.strokeStyle = C.ink; g.lineCap = "round"; g.lineWidth = Math.max(1.6, 0.055 * s);
+    g.beginPath(); g.moveTo(x, Y(0.78)); g.lineTo(x + w * s, Y(0.02)); g.moveTo(x, Y(0.78)); g.lineTo(x - w * s, Y(0.02)); g.stroke();
+    g.beginPath(); g.moveTo(x - 0.15 * s, Y(0.7)); g.lineTo(x - 0.1 * s, Y(1.36)); g.lineTo(x + 0.1 * s, Y(1.36)); g.lineTo(x + 0.15 * s, Y(0.7)); g.closePath(); lbFill(C.ink, C.ink);
+    g.beginPath(); g.arc(x, Y(1.5), 0.105 * s, 0, 7); lbFill(C.paper, C.ink, 0, Math.max(1, 0.03 * s));
+    g.beginPath(); g.ellipse(x, Y(1.58), 0.17 * s, 0.03 * s, 0, 0, 7); lbFill(C.ink); g.fillRect(x - 0.095 * s, Y(1.7), 0.19 * s, 0.12 * s * cp);
+    const lx = x + side * 0.3 * s, ly = Y(1.0) + w * 0.1 * s;
+    g.beginPath(); g.moveTo(x + side * 0.08 * s, Y(1.25)); g.lineTo(lx, ly); g.lineWidth = Math.max(1.2, 0.04 * s); g.stroke();
+    g.beginPath(); g.rect(lx - 0.05 * s, ly, 0.1 * s, 0.15 * s); lbFill(C.accent, C.ink);
+    g.lineCap = "butt";
+  }
+};
+function lbGem(x, y, z) {                                // an errand of the day's round
+  const g = LB.g, X = lbX(x, y, z), Y = lbYy(x, y, z) - 8, r = Math.min(9, Math.max(5, 0.06 * LB.cam.k));
+  g.beginPath(); g.moveTo(X, Y - r * 1.3); g.lineTo(X + r, Y); g.lineTo(X, Y + r * 1.3); g.lineTo(X - r, Y); g.closePath(); lbFill(LB.C.warn, LB.C.paper, 0, 1.5);
+}
+function lbHang(o, u) {                                  // on a wall: its axes are the wall's
+  const C = LB.C, g = LB.g, w = o.w / 2, h = o.h / 2, k = LB.cam.k;
+  const line = pts => { pts.forEach((p, i) => g[i ? "lineTo" : "moveTo"](lbX(u + p[0], o.y + p[1], 0), lbYy(u + p[0], o.y + p[1], 0))); };
+  const hot = LB.hot && LB.hot.o === o;
+  if (o.id === "clock") {
+    const R = 0.25, now = new Date(), ring = r => { g.beginPath(); for (let i = 0; i <= 28; i++) { const a = i / 28 * 2 * Math.PI, X = u + Math.cos(a) * r, Y = o.y + Math.sin(a) * r; g[i ? "lineTo" : "moveTo"](lbX(X, Y, 0), lbYy(X, Y, 0)); } };
+    ring(R); lbFill(hot ? C.wash : C.paper, C.ink, 0, 1.5);
+    g.beginPath();
+    for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; line([[Math.sin(a) * R * 0.82, Math.cos(a) * R * 0.82], [Math.sin(a) * R * 0.94, Math.cos(a) * R * 0.94]]); }
+    const m = now.getMinutes() / 30 * Math.PI, H = (now.getHours() % 12 + now.getMinutes() / 60) / 6 * Math.PI;
+    line([[0, 0], [Math.sin(m) * R * 0.76, Math.cos(m) * R * 0.76]]); line([[0, 0], [Math.sin(H) * R * 0.5, Math.cos(H) * R * 0.5]]);
+    g.strokeStyle = C.ink; g.lineWidth = 1.4; g.stroke();
+  } else {
+    lbFace("f", u - w, o.y - h, u + w, o.y + h, 0, hot ? C.wash : C.paper, C.ink, o.id === "board" ? (BOOT.mono ? 1 : 12) : 0, 1.5);
+    if (o.id !== "window") lbFace("f", u - w + 0.05, o.y - h + 0.05, u + w - 0.05, o.y + h - 0.05, 0, null, C.ink, 0, 0.7);
+    g.beginPath();
+    if (o.id === "map") {
+      for (let i = 1; i < 6; i++) line([[-w + i * o.w / 6, -h + 0.05], [-w + i * o.w / 6, h - 0.05]]);
+      for (let i = 1; i < 4; i++) line([[-w + 0.05, -h + i * o.h / 4], [w - 0.05, -h + i * o.h / 4]]);
+      g.strokeStyle = C.rule; g.lineWidth = 0.8; g.stroke();
+      for (const s of [[[-0.62, 0.3], [-0.3, 0.33], [-0.2, 0.18], [-0.38, 0.06], [-0.46, 0.02], [-0.55, 0.14]], [[-0.36, 0], [-0.18, -0.04], [-0.14, -0.14], [-0.26, -0.34], [-0.32, -0.2]],
+                       [[-0.04, 0.32], [0.16, 0.36], [0.2, 0.22], [0.02, 0.16]], [[-0.02, 0.12], [0.2, 0.12], [0.24, -0.02], [0.12, -0.26], [0.04, -0.08]], [[0.24, 0.34], [0.66, 0.32], [0.62, 0.14], [0.44, 0.02], [0.3, 0.12]], [[0.5, -0.14], [0.68, -0.12], [0.66, -0.26], [0.52, -0.26]]]) { g.beginPath(); line(s); g.closePath(); lbFill(C.paper, C.ink, 5, 0.8); }
+    } else if (o.id === "chart") {                       // the Vitruvian figure, in a stroke
+      const ring = []; for (let i = 0; i <= 30; i++) { const a = i / 30 * 2 * Math.PI; ring.push([Math.cos(a) * 0.33, Math.sin(a) * 0.33 - 0.02]); }
+      line(ring); line([[-0.28, 0.24], [0.28, 0.24], [0.28, -0.33], [-0.28, -0.33], [-0.28, 0.24]]);
+      g.strokeStyle = C.rule; g.lineWidth = 0.8; g.stroke(); g.beginPath();
+      const hd = []; for (let i = 0; i <= 12; i++) { const a = i / 12 * 2 * Math.PI; hd.push([Math.cos(a) * 0.045, Math.sin(a) * 0.055 + 0.2]); }
+      line(hd); line([[0, 0.145], [0, -0.06]]); line([[-0.28, 0.12], [0, 0.12], [0.28, 0.12]]); line([[-0.24, 0.24], [0, 0.11], [0.24, 0.24]]); line([[-0.05, -0.34], [0, -0.06], [0.05, -0.34]]); line([[-0.2, -0.27], [0, -0.06], [0.2, -0.27]]);
+      g.strokeStyle = C.ink; g.lineWidth = 1.2; g.stroke();
+    } else if (o.id === "skills") {
+      for (let i = 0; i < 4; i++) line([[-0.2, 0.1 - i * 0.07], [0.2 - i * 0.05, 0.1 - i * 0.07]]);
+      g.strokeStyle = C.soft; g.stroke(); g.beginPath(); const s = []; for (let i = 0; i <= 10; i++) { const a = i / 10 * 2 * Math.PI; s.push([0.2 + Math.cos(a) * 0.05, -0.14 + Math.sin(a) * 0.05]); } line(s); lbFill(C.accent, C.ink);
+    } else if (o.id === "board") {
+      lbText("a, b, c", u - w + 0.16, o.y + 0.12, 0, 0.2, {serif: true, style: "italic", colour: BOOT.mono ? C.ink : C.paper, min: 5});
+      for (let i = 0; i < 2; i++) line([[-0.6, -0.08 - i * 0.14], [0.5 - i * 0.4, -0.08 - i * 0.14]]);
+      g.strokeStyle = BOOT.mono ? C.ink : C.paper; g.lineWidth = 1.5; g.stroke();
+    } else if (o.id === "window") {                      // the hour outside: the sun or the moon, higher at noon and midnight
+      const t = new Date().getHours() + new Date().getMinutes() / 60, day = t >= 6 && t < 18, a = ((day ? t - 6 : (t + 6) % 24) / 12) * Math.PI;
+      const night = BOOT.mono ? 1 : 10;
+      if (!day) lbFace("f", u - w, o.y - h, u + w, o.y + h, 0, null, null, night);
+      const sx = lbX(u - Math.cos(a) * 0.48, o.y - 0.4 + Math.sin(a) * 0.85, 0), sy = lbYy(u - Math.cos(a) * 0.48, o.y - 0.4 + Math.sin(a) * 0.85, 0);
+      g.beginPath(); g.arc(sx, sy, 0.1 * k, 0, 7); lbFill(BOOT.mono ? C.ink : C.paper, C.ink); if (!day) { g.beginPath(); g.arc(sx + 0.05 * k, sy - 0.02 * k, 0.085 * k, 0, 7); lbFill(BOOT.mono ? C.paper : mix(C.paper, C.ink, 0.62)); }
+      g.beginPath(); line([[-w, -0.42], [-0.3, -0.28], [0.1, -0.44], [w, -0.3]]); g.strokeStyle = C.ink; g.lineWidth = 1; g.stroke();
+      g.beginPath(); line([[0, -h], [0, h]]); line([[-w, 0.1], [w, 0.1]]); g.lineWidth = 2; g.stroke();
+      lbFace("f", u - w - 0.08, o.y - h - 0.07, u + w + 0.08, o.y - h, 0, C.paper, C.ink);
+    }
+  }
+  if (o.act) lbSpot([[u - w, o.y - h, 0], [u + w, o.y - h, 0], [u + w, o.y + h, 0], [u - w, o.y + h, 0]], {k: "i", act: o.act, name: o.name, o});
+}
+
+/* ---- a drawer open: its files stand in it, those before the one looked at tipped forward */
+function lbDrawer(f, i, zf) {
+  const c = f.cells[i], C = LB.C, g = LB.g, k = LB.cam.k, [x0, y0, x1, y1] = c.r, cw = x1 - x0, ch = Math.min(y1 - y0, cw * 0.5);
+  const E = cw * 1.3 * c.t, z1 = zf + E, n = c.files.length, mine = LB.f === f && LB.cell === i;
+  lbFace("f", x0, y0, x1, y1, zf, lbPit(), C.ink);
+  lbFace("t", x0, zf, x1, z1, y0, C.paper, C.ink, BOOT.mono ? 2 : 8);
+  for (const x of LX.r > 0 ? [x0, x1] : [x1, x0]) lbFace("s", zf, y0, z1, y0 + ch * 0.8, x, C.paper, C.ink, 4);
+  const cur = mine ? LB.curf : 0, m = n - 1, zc = zf + E * (0.7 - 0.42 * (m ? cur / m : 0)), H = cw * 0.62, W = cw * 0.92 / 2, X = (x0 + x1) / 2;
+  const ease = (u, many, room) => many <= 0 ? 0 : Math.min(room, many * cw * 0.17) * Math.log(1 + u) / Math.log(1 + many);
+  const Q = (lean, z, px, py) => [px, y0 + 0.01 + py * Math.cos(lean), z + py * Math.sin(lean)];
+  for (let j = n - 1; j >= 0; j--) {
+    const e = c.files[j], u = j - cur;
+    let z = u >= 0 ? zc - ease(u, m - cur, zc - zf - cw * 0.04) : zc + ease(-u, cur, z1 - zc - cw * 0.05);
+    const t = Math.min(1, Math.max(0, -u)), up = Math.max(0, 1 - Math.abs(u)) * cw * 0.05;
+    let lean = u >= 0 ? -0.05 - 0.13 * Math.min(1, u) : -0.05 + 1.3 * t * t * (3 - 2 * t);
+    const lim = Math.asin(Math.min(1, Math.max(0.05, (z1 + cw * 0.1 - z) / H))); if (lean > lim) lean = lim;
+    const on = Math.abs(u) < 0.5, hit = lbHit(e), hot = LB.hot && LB.hot.e === e && !on;
+    const face = Math.cos(lean + LB.cam.pitch) > 0, P = [[-W, up], [W, up], [W, H + up], [-W, H + up]].map(([a, b]) => Q(lean, z, X + a, b));
+    const path = pts => { g.beginPath(); pts.forEach((p, q) => g[q ? "lineTo" : "moveTo"](lbX(...p), lbYy(...p))); g.closePath(); };
+    const tw = W * 0.66, tx = X - W + W * 0.03 + (j % 3) * tw * 0.98, th = cw * 0.055;
+    const tab = [[tx, H + up], [tx + tw * 0.94, H + up], [tx + tw * 0.86, H + up + th], [tx + tw * 0.08, H + up + th]].map(([a, b]) => Q(lean, z, a, b));
+    const paper = hit ? (e.h % 3 === 2 ? mix(C.paper, C.ink, 0.07) : C.paper) : C.wash, line = hit ? C.ink : C.rule;
+    path(tab); lbFill(on ? C.accent : paper, line);
+    path(P); lbFill(paper, line, face ? 0 : 3, on || hot ? 1.8 : 1);
+    if (mine) { lbSpot(P, {k: "e", e, f, i: j}); lbSpot(tab, {k: "e", e, f, i: j}); }
+    if (!face) continue;
+    const gap = Math.abs(u) > 6 && n > 14 ? cw * 0.02 : cw * 0.06;
+    if (k * gap > 7 || on) lbText(e.name, tx + tw * 0.1, Q(lean, z, 0, H + up + th * 0.26)[1], Q(lean, z, 0, H + up + th * 0.26)[2], cw * 0.036, {lean, max: tw * 0.78, min: 7, colour: on ? C.paper : hit ? C.ink : C.faint});
+    if (lbErrand(e.id)) { const q = Q(lean, z, tx + tw * 0.5, H + up + th); lbGem(...q); }
+    if (Math.abs(u) > 1.2) continue;
+    const at = (s, px, py, size, o) => { const q = Q(lean, z, X + px, py + up); lbText(s, q[0], q[1], q[2], size, {lean, ...o}); };
+    at((BOOT.kinds[e.kind] || BOOT.kindLabels[e.kind] || lbName(e.coll)) + (e.n ? " · nº " + e.n : ""), -W * 0.9, H * 0.86, cw * 0.032, {colour: C.soft});
+    const words = e.name.split(/\s+/), L = [""]; for (const w of words) { if ((L[L.length - 1] + " " + w).length > 27 && L[L.length - 1]) L.push(w); else L[L.length - 1] = (L[L.length - 1] + " " + w).trim(); }
+    L.slice(0, 2).forEach((s, q) => at(q === 1 && L.length > 2 ? s + "…" : s, -W * 0.9, H * (0.68 - q * 0.15), cw * 0.062, {serif: true, max: W * 1.8}));
+    const s = e.sub.match(/.{1,46}(\s|$)/g) || []; s.slice(0, 2).forEach((v, q) => at(v.trim(), -W * 0.9, H * ((L.length > 1 ? 0.36 : 0.5) - q * 0.09), cw * 0.034, {colour: C.soft, max: W * 1.8}));
+    at([e.deg ? T("{n} links", {n: e.deg}) : T("no links"), lbDust(e)].join(" · "), -W * 0.9, H * 0.07, cw * 0.03, {colour: e.days > 30 || e.days < 0 ? C.warn : C.faint, max: W * 1.8});
+  }
+  lbFace("f", x0, y0, x1, y0 + ch * 0.86, z1, C.paper, C.ink, 0, 1.4);
+  if (LX.f > 0.03) {
+    const lh = Math.min(ch * 0.3, cw * 0.1);
+    lbFace("f", X - cw * 0.3, y0 + ch * 0.46, X + cw * 0.3, y0 + ch * 0.46 + lh, z1, C.paper, C.ink);
+    lbText(c.label, X, y0 + ch * 0.46 + lh * 0.26, z1, lh * 0.62, {align: "center", max: cw * 0.56});
+    lbFace("f", X - cw * 0.09, y0 + ch * 0.14, X + cw * 0.09, y0 + ch * 0.26, z1, C.ink, null);
+  }
+  if (mine && !n) lbText(T("empty"), X, y0 + 0.02, zf + E * 0.5, cw * 0.06, {align: "center", flat: true, colour: C.soft});
+}
+const lbDust = e => e.days < 0 ? T("never visited") : e.days === 0 ? T("visited today") : T("{n} days without a visit", {n: e.days});
+
+/* ---- over the room: a name for each group, and the threads of a file */
+function lbSay(s, x, y, o) {
+  const g = LB.g, C = LB.C, q = o || {};
+  g.font = "12px " + C.mono; g.textAlign = "center"; g.textBaseline = "middle";
+  const w = g.measureText(s).width + 12;
+  if (q.taken) { for (let i = 0; i < 12 && q.taken.some(b => Math.abs(b[0] - x) < (b[2] + w) / 2 && Math.abs(b[1] - y) < 19); i++) y += 19 * (i % 2 ? -1 : 1) * (i + 1); q.taken.push([x, y, w]); }
+  x = Math.min(LB.W - w / 2 - 3, Math.max(w / 2 + 3, x));
+  g.fillStyle = C.paper; g.fillRect(x - w / 2, y - 9, w, 18);
+  g.strokeStyle = q.colour || C.rule; g.lineWidth = 1; g.strokeRect(x - w / 2 + 0.5, y - 8.5, w - 1, 17);
+  g.fillStyle = q.ink || C.ink; g.fillText(s, x, y + 0.5);
+  if (q.spot) LB.spots.push({p: [[x - w / 2, y - 9], [x + w / 2, y - 9], [x + w / 2, y + 9], [x - w / 2, y + 9]], ...q.spot});
+}
+function lbLabels() {
+  if (LB.threads || LB.edit) return;
+  const by = {}, taken = [];
+  for (const f of LB.F) if (f.coll) (by[f.coll + (f.r || 0)] = by[f.coll + (f.r || 0)] || []).push(f);
+  for (const fs of Object.values(by)) {
+    const f = fs[Math.floor((fs.length - 1) / 2)], x = fs.reduce((a, q) => a + q.x, 0) / fs.length, z = fs.reduce((a, q) => a + q.z, 0) / fs.length;
+    const n = fs.reduce((a, q) => a + (q.cells ? q.cells.flatMap(c => c.files) : q.files).filter(lbHit).length, 0);
+    const [X, Y] = lbAt(x, f.h + (f.look === "desk" ? 0.62 : 0.16), z);
+    lbSay(lbName(f.coll) + " " + n, X, Y - 6, {taken, ink: n ? LB.C.ink : LB.C.faint, spot: {k: "f", f, label: true}});
+  }
+}
+function lbSpotOf(id) {                                  // where a file is in the room, in metres
+  const at = LB.at.get(id);
+  if (!at) return null;
+  const f = at.f, s = Math.sin(f.a), c = Math.cos(f.a);
+  const [u, y] = at.cell < 0 ? [f.sp[at.i][0] + f.sp[at.i][2] / 2, f.sp[at.i][1] + f.sp[at.i][3] / 2]
+    : [(f.cells[at.cell].r[0] + f.cells[at.cell].r[2]) / 2, (f.cells[at.cell].r[1] + f.cells[at.cell].r[3]) / 2];
+  return [f.x + u * c + f.d / 2 * s, y, f.z - u * s + f.d / 2 * c];
+}
+function lbThreads() {
+  const th = LB.threads, C = LB.C, g = LB.g;
+  if (!th) return;
+  const A = lbSpotOf(th.from);
+  if (!A) return;
+  const [ax, ay] = lbAt(...A), taken = [];
+  const ends = th.to.map(id => [id, lbSpotOf(id)]).filter(x => x[1]).map(([id, p]) => [id, ...lbAt(...p)]);
+  for (const [, x, y] of ends) {
+    g.beginPath(); g.moveTo(ax, ay); g.quadraticCurveTo((ax + x) / 2, Math.max(ay, y) + 24 + Math.abs(ax - x) * 0.12, x, y);
+    g.strokeStyle = C.accent; g.lineWidth = 1.6; g.stroke();
+    g.beginPath(); g.arc(x, y, 3.5, 0, 7); lbFill(C.accent, C.paper);
+  }
+  const e = LB.by.get(th.from);
+  lbSay(e.name.slice(0, 40), ax, ay - 18, {taken, colour: C.accent, ink: C.accent, spot: {k: "t", id: th.from}});
+  if (!th.fly) for (const [id, x, y] of ends) { const n = LB.by.get(id); lbSay(n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name, x, y - 16, {taken, spot: {k: "t", id}}); }
+}
+
+/* ---- the keeper walks: the shortest way round the furniture, on a quarter-metre grid */
+function lbSend(x, z) {
+  const K = LB.keeper, [w, d] = LB.room, q = 0.25, nx = Math.floor(w / q), nz = Math.floor(d / q);
+  const cell = (a, b) => [Math.min(nx - 1, Math.max(0, Math.floor((a + w / 2) / q))), Math.min(nz - 1, Math.max(0, Math.floor((b + d / 2) / q)))];
+  const shut = new Uint8Array(nx * nz);
+  for (const f of LB.F) if (f.type !== "rug") {
+    const [hx, hz] = lbFoot(f), [i0, j0] = cell(f.x - hx - 0.12, f.z - hz - 0.12), [i1, j1] = cell(f.x + hx + 0.12, f.z + hz + 0.12);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) shut[j * nx + i] = 1;
+  }
+  const [si, sj] = cell(K.x, K.z), [ti, tj] = cell(x, z), from = new Int32Array(nx * nz).fill(-1), line = [sj * nx + si];
+  from[line[0]] = line[0];
+  let best = line[0], far = 1e9;
+  for (let h = 0; h < line.length; h++) {
+    const n = line[h], i = n % nx, j = (n - i) / nx, dist = Math.hypot(i - ti, j - tj);
+    if (dist < far) { far = dist; best = n; if (!dist) break; }
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const x2 = i + a, y2 = j + b, m = y2 * nx + x2;
+      if (x2 < 0 || y2 < 0 || x2 >= nx || y2 >= nz || from[m] >= 0 || (shut[m] && !shut[n]) || (a && b && (shut[j * nx + x2] || shut[y2 * nx + i]))) continue;
+      from[m] = n; line.push(m);
+    }
+  }
+  const way = [];
+  for (let n = best; n !== from[n]; n = from[n]) way.unshift([(n % nx + 0.5) * q - w / 2, (Math.floor(n / nx) + 0.5) * q - d / 2]);
+  K.way = way;
+}
+function lbSendTo(f) { const o = f.d / 2 + 0.55; lbSend(f.x + Math.sin(f.a) * o, f.z + Math.cos(f.a) * o); }
+function lbWalk(dt) {
+  const K = LB.keeper;
+  if (LB.held) {                                         // the arrows: along the screen, not the room
+    const [a, b] = LB.held, cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), s = 0.0034 * dt, x = K.x + (a * cy + b * sy) * s, z = K.z + (-a * sy + b * cy) * s;
+    const free = (x, z) => Math.abs(x) < LB.room[0] / 2 - 0.15 && Math.abs(z) < LB.room[1] / 2 - 0.15 && !LB.F.some(f => { const [hx, hz] = lbFoot(f); return f.type !== "rug" && Math.abs(x - f.x) < hx + 0.12 && Math.abs(z - f.z) < hz + 0.12; });
+    K.way = [];
+    if (free(x, z)) { K.x = x; K.z = z; } else if (free(x, K.z)) K.x = x; else if (free(K.x, z)) K.z = z;
+    if (a) K.face = a;
+    K.step += dt / 1000; K.way = [];
+    lbNear();
+    return true;
+  }
+  if (!K.way.length) return false;
+  if (lbCalm.matches) { [K.x, K.z] = K.way.pop(); K.way = []; return false; }
+  let go = dt * 0.0042;
+  K.step += dt / 1000;
+  while (go > 0 && K.way.length) {
+    const [x, z] = K.way[0], dx = x - K.x, dz = z - K.z, d = Math.hypot(dx, dz), side = dx * Math.cos(LB.cam.yaw) - dz * Math.sin(LB.cam.yaw);
+    if (Math.abs(side) > 0.02) K.face = Math.sign(side);
+    if (d <= go) { K.x = x; K.z = z; K.way.shift(); go -= d; } else { K.x += dx / d * go; K.z += dz / d * go; go = 0; }
+  }
+  return true;
+}
+function lbNear() {                                      // what the keeper stands before, for Enter
+  const K = LB.keeper;
+  let best = null, far = 1.3;
+  for (const f of LB.F) {
+    if (!f.coll && !f.act) continue;
+    const [hx, hz] = lbFoot(f), d = Math.hypot(Math.max(0, Math.abs(K.x - f.x) - hx), Math.max(0, Math.abs(K.z - f.z) - hz));
+    if (d < far) { far = d; best = f; }
+  }
+  LB.by1 = best;
+  $("#lbwho").textContent = best ? (best.name || lbName(best.coll)) + (best.label ? " · " + best.label : "") + " · Enter" : "";
+}
+
+/* ---- going about: the room, a piece, a drawer, a file */
+function lbHome() {
+  if (LB.level) LB.to = null;
+  LB.level = 0; LB.f = null; LB.cell = -1; LB.threads = null;
+  if (!LB.to) LB.to = lbRoomCam(LBY, LBP);
+  lbAim(); lbHud(); lbGo();
+}
+function lbFocus(f) {
+  if (f.act) return lbAct(f.act);
+  if (!f.coll) return;
+  LB.level = 1; LB.f = f; LB.threads = null;
+  LB.cell = f.cells ? Math.max(0, f.cells.findIndex(c => LB.hits ? c.files.some(lbHit) : c.files.length)) : -1;
+  if (LB.sel) { const at = LB.at.get(LB.sel); if (!at || at.f !== f) LB.sel = null; else if (at.cell >= 0) LB.cell = at.cell; }
+  lbSendTo(f); lbAim(); lbHud(); lbGo();
+}
+function lbOpen(f, cell, i) {
+  const c = f.cells[cell];
+  LB.level = 2; LB.f = f; LB.cell = cell; LB.threads = null;
+  LB.cur = i !== undefined ? i : Math.max(0, c.files.findIndex(lbHit));
+  LB.curf = LB.cur;
+  LB.sel = c.files[LB.cur] ? c.files[LB.cur].id : null;
+  lbAim(); lbHud(); lbGo();
+}
+function lbFlip(by, to) {
+  const n = LB.f.cells[LB.cell].files.length;
+  if (!n) return;
+  LB.cur = Math.min(n - 1, Math.max(0, to !== undefined ? to : LB.cur + by));
+  LB.sel = LB.f.cells[LB.cell].files[LB.cur].id;
+  lbHud(); lbGo();
+}
+function lbUp() {                                        // one step back out
+  if (LB.dos) return lbShut();
+  if (!$("#lbpanel").hidden) { $("#lbpanel").hidden = true; return; }
+  if (LB.edit) return lbEdit(false);
+  if (LB.threads) { LB.threads = null; lbGo(); return; }
+  if (LB.level === 2) { LB.level = 1; lbAim(); lbHud(); lbGo(); return; }
+  if (LB.level === 1) return lbHome();
+  lbLeave("");
+}
+function lbAct(act) {
+  if (act[0] === "@") { location.href = act.slice(1); return; }
+  const b = document.createElement("button");
+  b.dataset.act = act; b.hidden = true; document.body.appendChild(b); b.click(); b.remove();   // the menu's own actions
+}
+/* to a file, wherever it is: out to the room with a thread from the last one, then to its place, and it opens */
+async function lbTravel(id, calm) {
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  S.dirty = false;
+  const trip = ++LB.trip, from = LB.dos || LB.sel, at = LB.at && LB.at.get(id), rec = api("api/record?id=" + encodeURIComponent(id)).catch(e => e);
+  if (!at) { lbLeave("r/" + id); return; }
+  if (LB.dos) lbShut(true);
+  if (LB.edit) lbEdit(false);
+  $("#lbpanel").hidden = true;
+  if (!calm && from && from !== id && LB.level && LB.at.get(from) && LB.at.get(from).f !== at.f) {
+    LB.level = 0; LB.f = null; LB.to = null; LB.threads = {from, to: [id], fly: true};
+    LB.to = lbRoomCam(Math.cos(at.f.a) > 0.5 ? (LB.cam.yaw > 0 ? 0.35 : -0.35) : at.f.r === 1 ? 0.75 : -0.75, LBP);
+    lbSendTo(at.f); lbGo();
+    await lbWait(430);
+    if (trip !== LB.trip || !LB.on) return;
+  }
+  LB.sel = id;
+  if (LB.f !== at.f || !LB.level) { lbFocus(at.f); LB.sel = id; if (at.cell >= 0) LB.cell = at.cell; if (!calm) await lbWait(at.cell < 0 ? 380 : 260); if (trip !== LB.trip || !LB.on) return; }
+  if (at.cell >= 0 && (LB.level !== 2 || LB.cell !== at.cell)) { lbOpen(at.f, at.cell, at.i); if (!calm) await lbWait(330); if (trip !== LB.trip || !LB.on) return; }
+  else if (at.cell >= 0) { lbFlip(0, at.i); if (!calm) await lbWait(160); if (trip !== LB.trip || !LB.on) return; }
+  lbPull(id, await rec, trip);
+}
+/* a file pulled out: the folder opens over the room, the record's own card in it */
+function lbPull(id, rec, trip) {
+  if (trip !== LB.trip || !LB.on) return;
+  if (rec instanceof Error) { toast(rec.message, 4000); return; }
+  const e = LB.by.get(id), box = $("#lbdos"), sp = lbSpotOf(id), [W, H] = lbSize();
+  LB.dos = id; LB.sel = id;
+  S.rec = rec; S.sel = id; S.edit = null; S.dirty = false;
+  history.replaceState(null, "", "#lib/" + id); here = location.hash;
+  const [x, y] = LB.level === 2 ? [W / 2, H * 0.55] : lbAt(...sp);
+  box.style.setProperty("--ox", (x / W * 100).toFixed(1) + "%"); box.style.setProperty("--oy", (y / H * 100).toFixed(1) + "%");
+  box.innerHTML = `<div class="folder"><div class="fold-l"><div class="lbside" id="lbside"></div></div>` +
+    `<div class="fold-r"><div class="ftab">${esc((e.n ? "nº " + e.n + " · " : "") + (e.name.length > 34 ? e.name.slice(0, 33) + "…" : e.name))}</div><div class="lbcard" id="lbcard"></div></div>` +
+    `<div class="cover" aria-hidden="true"><span>KUSTOS</span><b>${esc(e.name)}</b><i>${e.n ? "nº " + e.n : ""}</i></div></div>`;
+  box.hidden = false;
+  renderRecord(); lbSide(rec, e);
+  visitSoon(id);
+  setTimeout(() => { if (LB.dos === id) { e.days = 0; lbDid(id); } }, 4200);          // looked at for a while: the dust goes
+  $("#lbtip").hidden = true;
+  lbHud(); lbGo();
+}
+function lbShut(quick) {
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  const box = $("#lbdos");
+  LB.dos = null; S.rec = null; S.edit = null; S.dirty = false;
+  history.replaceState(null, "", "#lib"); here = location.hash;
+  if (quick || lbCalm.matches) { box.hidden = true; box.innerHTML = ""; }
+  else { box.classList.add("shut"); setTimeout(() => { box.classList.remove("shut"); if (!LB.dos) { box.hidden = true; box.innerHTML = ""; } }, 170); }
+  LB.cv.focus({preventScroll: true});
+  lbHud(); lbGo();
+}
+function lbSide(r, e) {                                  // the folder's inside cover: where it is kept, what it is tied to
+  const at = LB.at.get(e.id), C = LB.C, ends = [], seen = new Set();
+  for (const a of r.out.concat(r.in)) if (!a.missing && !seen.has(a.id)) { seen.add(a.id); ends.push(a); }
+  const n = Math.min(12, ends.length), R = 92;
+  const svg = `<svg viewBox="-170 -118 340 236" role="img" aria-label="${esc(T("Links"))}">` + ends.slice(0, n).map((a, i) => {
+    const t = i / n * 2 * Math.PI - Math.PI / 2, x = Math.cos(t) * R * 1.08, y = Math.sin(t) * R * 0.86, s = a.title.length > 15 ? a.title.slice(0, 14) + "…" : a.title;
+    return `<g class="lbend" data-act="open" data-id="${esc(a.id)}"><title>${esc(a.rel + " " + a.title)}</title><line x1="0" y1="0" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}"/>` +
+      `<rect x="${(x - 7).toFixed(1)}" y="${(y - 9).toFixed(1)}" width="14" height="18"/><path d="M${(x - 7).toFixed(1)} ${(y - 5).toFixed(1)}h14"/>` +
+      `<text x="${x.toFixed(1)}" y="${(y + 21).toFixed(1)}" text-anchor="middle">${esc(s)}</text></g>`;
+  }).join("") + `<rect class="me" x="-10" y="-13" width="20" height="26"/></svg>`;
+  const where = [lbName(e.coll), at.cell >= 0 ? T("drawer {n}", {n: at.cell + 1}) : T("shelf {n}", {n: at.f.sp[at.i][4] + 1}),
+                 at.cell >= 0 ? at.f.cells[at.cell].label : at.f.label].filter(Boolean).join(" › ");
+  const err = lbErrand(e.id);
+  $("#lbside").innerHTML = `<div class="lbl">${esc(T("Kept in"))}</div><div class="val">${esc(where)}</div>` +
+    `<div class="lbl">${esc(T("Dust"))}</div><div class="val">${esc(lbDust(e))}</div>` +
+    (err ? `<div class="lbl">${esc(T("Today's round"))}</div><div class="val warn">${esc(err.say)}</div>` : "") +
+    `<div class="lbl">${esc(T("Tied to"))} ${ends.length || ""}</div>` + (n ? svg : `<div class="val">${esc(T("no links"))}</div>`) +
+    `<div class="lbacts">` + (n ? `<button class="btn" data-act="lb-threads">${esc(T("threads in the room"))}</button>` : "") +
+    `<button class="btn" data-act="lb-step" data-by="-1">&#8249; ${esc(T("previous"))}</button><button class="btn" data-act="lb-step" data-by="1">${esc(T("next"))} &#8250;</button>` +
+    `<button class="btn quiet" data-act="lb-full">${esc(T("Open the card"))}</button></div>`;
+}
+function lbStep(by) {
+  const at = LB.at.get(LB.dos || LB.sel);
+  if (!at) return;
+  const list = at.cell >= 0 ? at.f.cells[at.cell].files : at.f.files, n = list[at.i + by];
+  if (n) lbTravel(n.id, true);
+}
+
+/* ---- the day's round: a few files that ask for a visit; kept for the day in this browser */
+function lbRound(r) {
+  const key = "kustos.round." + today();
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(key)); } catch (e) { /* a private window */ }
+  if (!saved || !saved.length || !saved.some(x => LB.by.has(x.id))) {
+    saved = r.task.map(([id, t]) => ({id, why: "task", say: T("a late task: {t}", {t})}))
+      .concat(r.fix.map(([id, t]) => ({id, why: "fix", say: T("the doctor: {t}", {t})})), r.dust.map(id => ({id, why: "dust", say: T("dust off")})));
+    saved = saved.filter((x, i) => saved.findIndex(y => y.id === x.id) === i);
+    try {
+      for (const k of Object.keys(localStorage)) if (k.startsWith("kustos.round.") && k !== key) localStorage.removeItem(k);
+      localStorage.setItem(key, JSON.stringify(saved));
+    } catch (e) { /* not kept: the round is made again */ }
+  }
+  LB.round = saved.filter(x => LB.by.has(x.id));
+  // done is what is so: a dusty file visited today, a finding the doctor no longer has, a task no longer late
+  for (const x of LB.round) { const e = LB.by.get(x.id); if (!x.done && (x.why === "dust" ? e.days === 0 : x.why === "fix" ? e.mark !== 1 && e.mark !== 2 : e.mark !== 3)) { x.done = true; } }
+}
+const lbLeft = () => (LB.round || []).filter(x => !x.done);
+const lbErrand = id => (LB.round || []).find(x => x.id === id && !x.done);
+const lbHas = f => lbLeft().some(x => { const at = LB.at.get(x.id); return at && at.f === f; });
+function lbDid(id) {
+  const x = lbErrand(id);
+  if (!x || x.why !== "dust") return;
+  x.done = true;
+  toast(lbLeft().length ? T("dusted off · {n} left in today's round", {n: lbLeft().length}) : T("today's round is done: the lamp is lit"), 3500);
+  lbHud(); lbGo();
+}
+function lbRoundPanel() {
+  const p = $("#lbpanel");
+  p.hidden = !p.hidden;
+  p.innerHTML = `<div class="lbl">${esc(T("Today's round"))}</div>` + (LB.round || []).map(x =>
+    `<button class="go${x.done ? " done" : ""}" data-act="open" data-id="${esc(x.id)}">${x.done ? "☑" : "☐"} ${esc(LB.by.get(x.id).name)}<span class="why">${esc(x.say)}</span></button>`).join("");
+}
+
+/* ---- arrange: the furniture where it could be */
+function lbEdit(on) {
+  if (on && LB.level) lbHome();
+  LB.edit = on; LB.pick = null;
+  $("[data-act=lb-edit]").setAttribute("aria-pressed", String(on));
+  const box = $("#lbedit");
+  box.hidden = !on;
+  if (on) {
+    LB.to = lbRoomCam(LB.to.yaw, 0.95);
+    box.innerHTML = `<span class="small">${esc(T("drag a piece · R turns it · Delete takes a piece you added"))}</span><span class="grow"></span>` +
+      [["plant", T("plant")], ["armchair", T("armchair")], ["table", T("table")], ["rug", T("rug")], ["lamp", T("floor lamp")], ["shelf", T("empty shelf")]].map(([k, l]) => `<button class="btn" data-act="lb-add" data-k="${k}">+ ${esc(l)}</button>`).join("") +
+      [["width", 0], ["depth", 1]].map(([l, k]) => `<span class="small">${esc(T(l))}</span>` + [[-0.5, "−"], [0.5, "+"]].map(([by, t]) =>
+        `<button class="btn" data-act="lb-size" data-k="${k}" data-by="${by}" aria-label="${esc(T(l))} ${t}">${t}</button>`).join("")).join("") + `<span class="small" id="lbroom"></span>` +
+      `<button class="btn quiet" data-act="lb-reset">${esc(T("as it was"))}</button>`;
+  } else LB.to = lbRoomCam(LB.to.yaw, LBP);
+  lbHud(); lbGo();
+}
+let lbSaveJob = null;
+function lbKeep() {                                      // the layout is saved in the base, so every machine has the same office
+  clearTimeout(lbSaveJob);
+  lbSaveJob = setTimeout(async () => { try { const j = await api("api/office/layout", {layout: LB.lay}); LB.v = j.v; } catch (e) { toast(e.message, 4000); } }, 500);
+}
+function lbMoved(f) { LB.lay.at[f.id] = [+f.x.toFixed(2), +f.z.toFixed(2), f.r]; lbKeep(); }
+function lbTurnPiece() {
+  const f = LB.pick;
+  if (!f) return;
+  const was = [f.x, f.z, f.r];
+  f.r = (f.r + 1) % 4; f.a = f.r * Math.PI / 2; lbInside(f);
+  if (lbClash(f)) { [f.x, f.z, f.r] = was; f.a = f.r * Math.PI / 2; toast(T("there is no room to turn it there")); return; }
+  lbMoved(f); lbGo();
+}
+
+/* ---- the hand: pointer, wheel, keys */
+function lbFind(x, y) {
+  const inside = p => { let s = 0; for (let i = 0; i < 4; i++) { const a = p[i], b = p[(i + 1) % 4], c = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]); if (Math.abs(c) < 1e-9) continue; if (!s) s = Math.sign(c); else if (Math.sign(c) !== s) return false; } return s !== 0; };
+  let ghost = null;
+  for (let i = LB.spots.length - 1; i >= 0; i--) { const s = LB.spots[i]; if (inside(s.p)) { if (!s.ghost) return s; ghost = ghost || s; } }
+  return ghost;
+}
+function lbFloor(x, y) {                                 // the point of the floor under the pointer
+  const c = LB.cam, a = (x - LB.W / 2) / c.k, b = ((y - LB.H / 2) / c.k - c.y * Math.cos(c.pitch)) / Math.max(0.05, Math.sin(c.pitch)), cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+  return [c.x + a * cy + b * sy, c.z - a * sy + b * cy];
+}
+function lbWire(cv) {
+  const at = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  cv.addEventListener("contextmenu", e => e.preventDefault());
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    const [x, y] = at(e), px = (Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX) * (e.deltaMode === 1 ? 33 : 1);
+    if (LB.level === 2 && !e.ctrlKey) {                  // through the drawer: a file for every 40 px, whatever the device sends
+      LB.roll = (LB.roll || 0) + px / 40;
+      const n = Math.trunc(LB.roll);
+      if (n) { LB.roll -= n; lbFlip(n); }
+      return;
+    }
+    lbZoom(x, y, gWheelZoom(e));
+  }, {passive: false});
+  cv.addEventListener("pointerdown", e => {
+    cv.setPointerCapture(e.pointerId); cv.focus({preventScroll: true});
+    const [x, y] = at(e);
+    LB.ptr.set(e.pointerId, [x, y]);
+    if (LB.ptr.size === 2) { const [a, b] = [...LB.ptr.values()]; LB.drag = {two: Math.hypot(a[0] - b[0], a[1] - b[1]), mx: (a[0] + b[0]) / 2, my: (a[1] + b[1]) / 2, moved: true}; return; }
+    const s = lbFind(x, y);
+    LB.drag = {x, y, lx: x, ly: y, moved: false, pan: e.button === 2 || e.button === 1 || e.shiftKey, s, roll: 0};
+    if (LB.edit) { const f = s && s.k === "f" && !s.label ? s.f : s && s.k === "i" && !s.o ? LB.deskf : null; LB.pick = f; if (f) { const [fx, fz] = lbFloor(x, y); Object.assign(LB.drag, {f, dx: f.x - fx, dz: f.z - fz, was: [f.x, f.z]}); } lbHud(); lbGo(); }
+  });
+  cv.addEventListener("pointermove", e => {
+    const [x, y] = at(e), d = LB.drag;
+    if (LB.ptr.has(e.pointerId)) LB.ptr.set(e.pointerId, [x, y]);
+    if (!d) { lbHover(x, y); return; }
+    if (d.two) {
+      if (LB.ptr.size < 2) return;
+      const [a, b] = [...LB.ptr.values()], far = Math.hypot(a[0] - b[0], a[1] - b[1]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      lbPan(mx - d.mx, my - d.my); lbZoom(mx, my, far / d.two); LB.cam = {...LB.to};
+      Object.assign(d, {two: far, mx, my});
+      return;
+    }
+    if (!d.moved && Math.abs(x - d.x) + Math.abs(y - d.y) < 5) return;
+    d.moved = true; $("#lbtip").hidden = true;
+    const dx = x - d.lx, dy = y - d.ly;
+    d.lx = x; d.ly = y;
+    if (d.f) {
+      const [fx, fz] = lbFloor(x, y), q = v => Math.round(v * 20) / 20;
+      d.f.x = q(fx + d.dx); d.f.z = q(fz + d.dz); lbInside(d.f); d.bad = lbClash(d.f); lbGo();
+    } else if (LB.level === 2 && !d.pan) { d.roll -= dy / 26; const n = Math.trunc(d.roll); if (n) { d.roll -= n; lbFlip(n); } }
+    else if (d.pan || LB.level === 1) { lbPan(dx, dy); LB.cam = {...LB.to}; lbGo(); }
+    else {                                               // turning the room, about its middle
+      LB.to.yaw -= dx * 0.0062; LB.to.pitch = Math.min(Math.PI / 2, Math.max(0.05, LB.to.pitch + dy * 0.005));
+      LB.cam.yaw = LB.to.yaw; LB.cam.pitch = LB.to.pitch; lbGo();
+    }
+  });
+  const up = e => {
+    const d = LB.drag, [x, y] = at(e);
+    LB.ptr.delete(e.pointerId);
+    if (LB.ptr.size) return;
+    LB.drag = null;
+    if (!d || d.two) return;
+    if (d.f) { if (d.bad) { [d.f.x, d.f.z] = d.was; toast(T("something already stands there")); } else if (d.moved) lbMoved(d.f); lbGo(); return; }
+    if (!d.moved && e.type === "pointerup" && !d.pan) lbClick(lbFind(x, y), x, y);
+  };
+  cv.addEventListener("pointerup", up);
+  cv.addEventListener("pointercancel", up);
+  cv.addEventListener("pointerleave", () => { if (!LB.drag) { LB.hot = null; $("#lbtip").hidden = true; lbGo(); } });
+  cv.addEventListener("keyup", () => { LB.held = null; });
+  cv.addEventListener("blur", () => { LB.held = null; });
+}
+function lbPan(dx, dy) {
+  const t = LB.to, a = -dx / t.k, b = -dy / t.k, cy = Math.cos(t.yaw), sy = Math.sin(t.yaw), sp = Math.sin(t.pitch), cp = Math.cos(t.pitch);
+  if (sp > 0.35) { t.x += a * cy + b / sp * sy; t.z += -a * sy + b / sp * cy; } else { t.x += a * cy; t.z -= a * sy; t.y -= b / cp; }
+}
+function lbZoom(x, y, f) {
+  const t = LB.to, k = Math.min(4200, Math.max(16, t.k * f)), g = k / t.k;
+  lbPan(-(x - LB.W / 2) * (1 - 1 / g), -(y - LB.H / 2) * (1 - 1 / g));
+  t.k = k; lbGo();
+}
+function lbHover(x, y) {
+  const s = lbFind(x, y), h = LB.hot, tip = $("#lbtip");
+  const same = s === h || (s && h && s.k === h.k && s.f === h.f && s.cell === h.cell && s.e === h.e && s.o === h.o && s.act === h.act && s.id === h.id);
+  let say = "";
+  if (s) {
+    if (s.k === "e") say = s.e.name + (s.e.sub ? " — " + s.e.sub : "");
+    else if (s.k === "c") { const c = s.f.cells[s.cell]; say = c.files.length ? c.label + " · " + T("{n} files", {n: c.files.length}) : T("empty"); }
+    else if (s.k === "i") say = s.name;
+    else if (s.k === "t") say = LB.by.get(s.id).name;
+    else if (s.f.act) say = s.f.name;
+    else if (s.f.coll) say = lbName(s.f.coll) + (s.f.label ? " · " + s.f.label : "") + " · " + T("{n} files", {n: s.f.cells ? s.f.cells.reduce((a, c) => a + c.files.length, 0) : s.f.files.length});
+  }
+  tip.hidden = !say;
+  if (say) { tip.textContent = say; tip.style.left = Math.min(LB.W - Math.min(320, tip.offsetWidth) - 8, x + 14) + "px"; tip.style.top = Math.max(4, y - 30) + "px"; }
+  LB.cv.style.cursor = LB.edit && s && s.k === "f" ? "move" : say ? "pointer" : "grab";
+  if (!same) { LB.hot = s; lbGo(); }
+}
+function lbClick(s, x, y) {
+  $("#lbpanel").hidden = true;
+  if (LB.edit) return;
+  if (!s) {
+    if (LB.threads) { LB.threads = null; lbGo(); }
+    else if (LB.level) lbUp();
+    else { const [fx, fz] = lbFloor(x, y); if (Math.abs(fx) < LB.room[0] / 2 && Math.abs(fz) < LB.room[1] / 2) { lbSend(fx, fz); lbGo(); } }
+    return;
+  }
+  if (s.k === "i") return lbAct(s.act);
+  if (s.k === "t") return lbTravel(s.id);
+  if (s.k === "c") return lbOpen(s.f, s.cell);
+  if (s.k === "e") { if (LB.level === 2 && s.i !== LB.cur) return lbFlip(0, s.i); return lbTravel(s.e.id, true); }
+  if (s.f === LB.f) return;
+  lbFocus(s.f);
+}
+function lbKey(e) {
+  if (S.edit) return false;
+  const k = e.key, way = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[k];
+  if (k === "Escape") { lbUp(); return true; }
+  if (LB.dos) { if (k === "ArrowLeft" || k === "ArrowRight") { lbStep(k === "ArrowLeft" ? -1 : 1); return true; } return false; }
+  if (LB.edit) {
+    if (k === "r" || k === "R") { lbTurnPiece(); return true; }
+    if ((k === "Delete" || k === "Backspace") && LB.pick && LB.pick.decor) {
+      const id = LB.pick.id; LB.lay.decor = LB.lay.decor.filter(x => x[0] !== id); delete LB.lay.at[id]; LB.pick = null; lbBuild(); lbKeep(); lbGo(); return true;
+    }
+  }
+  if (k === "q" || k === "e") { if (LB.level) return true; LB.to.yaw += (k === "e" ? -1 : 1) * Math.PI / 4; lbGo(); return true; }
+  if (LB.level === 0) {
+    if (way) { LB.held = way; lbGo(); return true; }
+    if (k === "Enter" && LB.by1) { lbFocus(LB.by1); return true; }
+    return false;
+  }
+  if (LB.level === 2) {
+    if (way) { lbFlip(way[0] + (way[1] ? -way[1] : 0)); return true; }
+    if (k === "PageDown" || k === "PageUp") { lbFlip(k === "PageDown" ? 8 : -8); return true; }
+    if (k === "Home" || k === "End") { lbFlip(0, k === "Home" ? 0 : 1e9); return true; }
+    if (k === "Enter" && LB.sel) { lbTravel(LB.sel, true); return true; }
+    return false;
+  }
+  const f = LB.f;
+  if (f.cells) {
+    if (way) {                                           // the nearest drawer that way
+      const m = c => [(c.r[0] + c.r[2]) / 2, -(c.r[1] + c.r[3]) / 2], a = m(f.cells[LB.cell]);
+      let best = -1, far = 1e9;
+      f.cells.forEach((c, i) => { const b = m(c), dx = b[0] - a[0], dy = b[1] - a[1], on = dx * way[0] + dy * way[1], off = Math.abs(dx * way[1]) + Math.abs(dy * way[0]); if (on > 0.02 && on + off * 3 < far) { far = on + off * 3; best = i; } });
+      if (best >= 0) { LB.cell = best; lbHud(); lbGo(); }
+      return true;
+    }
+    if (k === "Enter") { lbOpen(f, LB.cell); return true; }
+    return false;
+  }
+  if (way && f.files.length) {
+    let i = f.files.findIndex(x => x.id === LB.sel);
+    if (i < 0) i = way[0] < 0 ? f.files.length : -1;
+    if (way[0]) i += way[0];
+    else {
+      const s = f.sp[Math.max(0, i)], row = s[4] + way[1];
+      let best = -1, far = 1e9;
+      f.sp.forEach((q, j) => { const d = Math.abs(q[0] - s[0]); if (q[4] === row && d < far) { far = d; best = j; } });
+      if (best >= 0) i = best;
+    }
+    i = Math.min(f.files.length - 1, Math.max(0, i));
+    LB.sel = f.files[i].id; lbHud(); lbGo();
+    return true;
+  }
+  if (k === "Enter" && LB.sel) { lbTravel(LB.sel, true); return true; }
+  return false;
+}
+function lbNextHit() {                                   // Enter in the search: the next file it found
+  if (!LB.hits || !LB.hits.size) return;
+  const list = LB.F.flatMap(f => f.cells ? f.cells.flatMap(c => c.files) : f.files || []).filter(lbHit), i = list.findIndex(e => e.id === (LB.dos || LB.sel));
+  if (list.length) lbTravel(list[(i + 1) % list.length].id);
+}
+function lbHud() {
+  if (!$("#lbcrumb")) return;
+  const f = LB.f, c = f && f.cells && LB.cell >= 0 ? f.cells[LB.cell] : null, bits = [T("Office")], e = LB.sel && LB.by.get(LB.sel);
+  if (LB.level && f) bits.push(lbName(f.coll) + (f.label ? " " + f.label : ""));
+  if (LB.level === 2 && c) bits.push(c.label || T("empty"));
+  $("#lbcrumb").textContent = bits.join(" › ");
+  const left = lbLeft().length, all = (LB.round || []).length;
+  $("#lbround").hidden = !all; $("#lbround").textContent = T("round") + " " + (all - left) + "/" + all;
+  $("#lbwho").textContent = LB.edit && LB.pick ? LB.pick.name || lbName(LB.pick.coll) || T({lamp: "floor lamp", shelf: "empty shelf"}[LB.pick.type] || LB.pick.type) : LB.level && e ? e.name : "";
+  $("#lbinfo").textContent = LB.level === 2 && c ? (c.files.length ? LB.cur + 1 : 0) + " / " + c.files.length
+    : LB.hits ? T("{n} of {total} files", {n: LB.hits.size, total: LB.files.length}) : T("{n} files", {n: LB.files.length});
+  $("#lbhint").textContent = LB.edit ? "" : LB.level === 2 ? T("wheel or arrows: thumb through · Enter: pull the file · Esc: close the drawer")
+    : LB.level === 1 ? T("click: open · drag: move · wheel: closer · Esc: back to the room") : T("click a piece: go to it · drag: turn the room · arrows: walk");
+  const rm = $("#lbroom");
+  if (rm) rm.textContent = LB.room.map(v => v.toFixed(1)).join(" × ") + " m";
+}
+/* the office's buttons (the page's click handler sends them here) */
+function lbDo(act, b) {
+  if (act === "lb-up") return lbUp();
+  if (act === "lb-order") {
+    LB.order = b.dataset.k; $$('[data-act="lb-order"]').forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    if (LB.dos) lbShut(true);
+    LB.level = 0; LB.f = null; LB.threads = null; lbBuild(); lbHud(); lbGo();
+  } else if (act === "lb-view") {
+    if (LB.dos) lbShut(true);
+    const keep = LB.level ? LB.f.a : 0;
+    if (LB.level) lbHome();
+    LB.to = b.dataset.k === "plan" ? lbRoomCam(0, Math.PI / 2) : b.dataset.k === "front" ? lbRoomCam(keep, 0.06) : lbRoomCam(LBY, LBP);
+    lbGo();
+  } else if (act === "lb-round") lbRoundPanel();
+  else if (act === "lb-edit") lbEdit(!LB.edit);
+  else if (act === "lb-step") lbStep(+b.dataset.by);
+  else if (act === "lb-full") lbLeave("r/" + LB.dos);
+  else if (act === "lb-threads") {
+    const id = LB.dos, r = S.rec, to = [...new Set(r.out.concat(r.in).filter(a => !a.missing && a.id !== id).map(a => a.id))].slice(0, 16);
+    lbShut(true); lbHome(); LB.sel = id; LB.threads = {from: id, to}; lbGo();
+  } else if (act === "lb-add") {
+    let n = 1; while (LB.lay.decor.some(x => x[0] === "x" + n)) n++;
+    LB.lay.decor.push(["x" + n, b.dataset.k]); lbBuild();
+    const f = LB.F.find(x => x.id === "x" + n);          // to the first free place, from the middle out
+    for (let r = 0; r < 60 && lbClash(f); r++) { f.x = Math.cos(r * 2.4) * r * 0.12; f.z = Math.sin(r * 2.4) * r * 0.1; lbInside(f); }
+    LB.pick = f; lbMoved(f); lbHud(); lbGo();
+  } else if (act === "lb-size") {
+    const r = LB.room.slice(), i = +b.dataset.k; r[i] = Math.min(60, Math.max(i ? 5 : 6, r[i] + +b.dataset.by));
+    LB.lay.room = r; lbBuild(); LB.to = lbRoomCam(LB.to.yaw, 0.95); lbKeep(); lbHud(); lbGo();
+  } else if (act === "lb-reset") {
+    if (!confirm(T("Put every piece back in its usual place and take away the ones you added?"))) return;
+    LB.lay = {room: null, at: {}, decor: []}; lbBuild(); LB.to = lbRoomCam(LB.to.yaw, 0.95); lbKeep(); lbHud(); lbGo();
+  }
+}
+
 /* ---------------------------------------------------------------- the monads
    What the records share without being linked, as the window's monads: the
    record in the middle, the others at the distance of how clearly it
@@ -16869,6 +18300,7 @@ function goItem(a, relFirst) {
   return `<li><button class="go" data-act="open" data-id="${esc(a.id)}"${a.missing ? " disabled" : ""}>` +
     (relFirst ? rel + label : label + " " + rel) + (why ? `<span class="why">${esc(why)}</span>` : "") + `</button></li>`;
 }
+const recBox = () => LB.on && LB.dos ? $("#lbcard") : $("#rec");
 function renderRecord(changed) {
   const r = S.rec;
   if (!r) return showEmpty();
@@ -16943,7 +18375,7 @@ function renderRecord(changed) {
   out.push(`<div class="foot">${foot.filter(Boolean).map(esc).join("<br>")}</div>`);
   const geo = r.form && String(r.form.geo || "").trim();
   const long = Object.keys(r.html || {}).length || (r.log && r.log.length > 3);
-  $("#rec").innerHTML = head(`<button class="btn quiet" data-act="recmore" aria-label="${esc(T("History"))}">⋯</button>` +
+  recBox().innerHTML = head(`<button class="btn quiet" data-act="recmore" aria-label="${esc(T("History"))}">⋯</button>` +
                             (long ? `<button class="btn quiet" data-act="read">${esc(T("Read"))}</button>` : "") +
                             `<button class="btn quiet" data-act="monads">${esc(T("Monads"))}</button>` +
                             `<button class="btn quiet" data-act="graph">${esc(T("Graph"))}</button>` +
@@ -17088,7 +18520,7 @@ function renderEdit() {
   }
   h += `</form>`;
   if (r.id) h += `<div class="sec"><button class="btn danger" data-act="delete">${esc(T("Delete"))}</button></div>`;
-  $("#rec").innerHTML = h + `</div>`;
+  recBox().innerHTML = h + `</div>`;
   $$("#editor textarea").forEach(autosize);
   if (!r.id) { const n = $("#f-name"); if (n) n.focus(); }
 }
@@ -17099,7 +18531,7 @@ function revisible() {
     if (box) box.hidden = !visible(fd, r.coll, r.kind, S.edit);
   }
 }
-function toTop() { window.scrollTo(0, 0); $("#recpane").scrollTop = 0; }
+function toTop() { window.scrollTo(0, 0); $("#recpane").scrollTop = 0; if ($("#lbcard")) $("#lbcard").scrollTop = 0; }
 function startEdit() {
   if (!S.rec) return;
   S.edit = JSON.parse(JSON.stringify(S.rec.form));
@@ -17140,7 +18572,7 @@ async function save(force) {
                                       opened: r.opened || "", form: S.edit, force: !!force});
     const before = r.id ? r.form : null;
     S.dirty = false; S.edit = null; S.rec = j.record; S.sel = j.record.id;
-    history.replaceState(null, "", "#r/" + encodeURIComponent(j.record.id));
+    history.replaceState(null, "", (LB.on ? "#lib/" : "#r/") + encodeURIComponent(j.record.id));
     here = location.hash;
     const changed = before ? Object.keys(j.record.form).filter(k =>
       JSON.stringify(j.record.form[k]) !== JSON.stringify(before[k])) : [];
@@ -19107,8 +20539,10 @@ document.addEventListener("click", e => {
   else if (act === "import") { menuShut(); $("#importFile").value = ""; $("#importFile").click(); }
   else if (act === "bulk") { menuShut(); bulkSheet(); }
   else if (act === "bulk-go") bulkGo();
+  else if (act.startsWith("lb-")) lbDo(act, b);
+  else if (act === "office") { menuShut(); closeSheet(); if (LB.on) lbHome(); else go("lib"); }
   else if (act === "rc-graph") { menuShut(); S.fromList = true; go("rc"); }
-  else if (act === "rc-list") { if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
+  else if (act === "rc-list") { if (LB.on) lbLeave(LB.dos || LB.sel ? "r/" + (LB.dos || LB.sel) : ""); else if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
   else if (act === "rc-step") { RC.step = !RC.step; b.setAttribute("aria-pressed", String(RC.step)); rcFetch(); }
   else if (act === "railcoll") { S.coll = S.coll === b.dataset.coll ? "" : b.dataset.coll; loadList(false); }
   else if (act === "mb") menuDrop(b);
@@ -19250,19 +20684,23 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
     if (!$("#reader").hidden) readClose();
     else if (!$("#sheet").hidden) closeSheet();
+    else if (LB.on && !S.edit) { if (typing) document.activeElement.blur(); else lbUp(); }
     else if (S.edit && S.rec && S.rec.id && (!S.dirty || confirm(T("Discard the changes made here?")))) {
       S.edit = null; S.dirty = false; renderRecord();
     }
     else if (!S.edit && document.body.classList.contains("open")) back();
     return;
   }
+  if (LB.on && e.key === "Enter" && e.target.id === "q") { lbNextHit(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (LB.on && lbKey(e)) { e.preventDefault(); return; }
   if (G.on && gKey(e)) return;
   if (M.on && mKey(e)) return;
   if (TL.on && tlKey(e)) { e.preventDefault(); return; }
   if ($(".book") && bookKey(e)) { e.preventDefault(); return; }
   if (e.key === "d") { dustOff(); return; }
   if (e.key === "m") { maintain(); return; }
+  if (e.key === "o" && !LB.on) { go("lib"); return; }
   if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
   if (e.key === "g") { gotoNumber(); return; }
   if (e.key === "r" && S.rec && S.rec.id && !S.edit) { readOpen(); return; }
@@ -19312,7 +20750,7 @@ const MENUS = () => [
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
                ["health", T("Health report")], ["corpus", T("Body map")], ["@skills", T("Skills")]]],
-  [T("View"), [["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
+  [T("View"), [["office", T("Office")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
                ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
                ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
   [T("Help"), [["keys", T("Shortcuts")]]],
@@ -19343,7 +20781,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menud
 function keysSheet() {
   const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
              ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
-             ["m", T("Maintenance")],
+             ["m", T("Maintenance")], ["o", T("the office (arrows walk, Enter opens, q e turn, Esc steps back)")],
              ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
              ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
              ["t r Home", T("the timeline: today, when registered, everything")]];
@@ -19368,6 +20806,7 @@ $("#ixlabel").textContent = T("INDEX");
 if (BOOT.notices && BOOT.notices.length) setTimeout(() => toast(BOOT.notices.join(" · "), 9000), 900);
 $("#rcList").textContent = T("list");
 $("#rcGraph").textContent = T("graph");
+$("#rcOffice").textContent = T("office");
 $("#rcList").setAttribute("aria-pressed", "true");
 $("#dustBtn").textContent = T("dust off");
 $("#maintBtn").textContent = T("maintenance");
@@ -35389,6 +36828,8 @@ def main():
         return cmd_corpus(rest)
     if cmd == "health":
         return cmd_health(rest)
+    if cmd == "office":
+        return cmd_web(list(rest) + ["--page", "office"])
     if cmd == "search" and rest:
         return cmd_search(" ".join(rest))
     if cmd == "history" and rest:
@@ -35441,6 +36882,50 @@ def main():
 # must match on both sides.
 
 PT = {
+    "Office": "Gabinete",
+    "office": "gabinete",
+    "plan": "planta",
+    "room": "sala",
+    "front": "frente",
+    "arrange": "arrumar",
+    "round": "ronda",
+    "Today's round": "Ronda de hoje",
+    "a late task: {t}": "tarefa atrasada: {t}",
+    "the doctor: {t}": "o doctor: {t}",
+    "dusted off · {n} left in today's round": "sem pó · faltam {n} na ronda de hoje",
+    "today's round is done: the lamp is lit": "ronda de hoje feita, a lâmpada está acesa",
+    "drag a piece · R turns it · Delete takes a piece you added": "arraste um móvel · R gira · Delete tira uma peça sua",
+    "plant": "planta (vaso)",
+    "armchair": "poltrona",
+    "table": "mesa",
+    "rug": "tapete",
+    "floor lamp": "luminária",
+    "empty shelf": "estante vazia",
+    "width": "largura",
+    "depth": "fundo",
+    "as it was": "como era",
+    "there is no room to turn it there": "não há espaço para girar ali",
+    "something already stands there": "já há algo ali",
+    "Put every piece back in its usual place and take away the ones you added?": "Devolver cada móvel ao lugar de costume e tirar as peças que você pôs?",
+    "{n} files": "{n} fichas",
+    "{n} of {total} files": "{n} de {total} fichas",
+    "no domain": "sem domínio",
+    "no links": "sem ligações",
+    "never visited": "nunca visitada",
+    "visited today": "visitada hoje",
+    "{n} days without a visit": "{n} dias sem visita",
+    "Kept in": "Guardada em",
+    "drawer {n}": "gaveta {n}",
+    "shelf {n}": "prateleira {n}",
+    "Dust": "Pó",
+    "Tied to": "Ligada a",
+    "threads in the room": "fios na sala",
+    "previous": "anterior",
+    "Open the card": "abrir a ficha",
+    "wheel or arrows: thumb through · Enter: pull the file · Esc: close the drawer": "roda ou setas: folhear · Enter: puxar a ficha · Esc: fechar a gaveta",
+    "click: open · drag: move · wheel: closer · Esc: back to the room": "clique: abrir · arrastar: mover · roda: aproximar · Esc: voltar à sala",
+    "click a piece: go to it · drag: turn the room · arrows: walk": "clique num móvel: ir até ele · arrastar: girar a sala · setas: andar",
+    "the office (arrows walk, Enter opens, q e turn, Esc steps back)": "o gabinete (setas andam, Enter abre, q e giram, Esc recua)",
     "Print": "Imprimir",
     "New tab": "Nova aba",
     "Open in a tab": "Abrir numa aba",

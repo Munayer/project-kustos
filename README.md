@@ -463,6 +463,30 @@ It refuses any folder it did not make, so it never touches a real base.
   it. Under the buttons a row of letters counts each type, and a tap hides
   it or brings it back (on a phone, only the letter and the count). (The
   replay of the logs is still only in the window.)
+- **The office** (`o`, the *office* box beside *list* and *graph*, View ›
+  Office, `python _kustos.py office`): the base as a room, every record a file
+  in it, in whichever palette is on. Sources stand on bookcases, verba is a
+  card catalogue, people are in filing cabinets, health has its own cabinet,
+  drafts are in the desk's drawers, things on a shelf; there are as many
+  pieces as the base needs. One camera shows it as a floor plan, as a room or
+  face on (*plan*, *room*, *front*): drag turns it, the wheel comes closer.
+  Click a piece, then a drawer: the wheel or the arrows thumb through its
+  files, Enter pulls one out, and the folder opens on the record's own card,
+  to read, to tick, to edit and save there. Its inside cover says where it is
+  kept and draws what it is tied to: a click there goes to that file, *threads
+  in the room* shows all of them from where they stand. The search and the
+  rail thin the room out to what they find (Enter in the search walks from one
+  to the next). The clock opens the timeline, the terminal the link graph, the
+  map the map, the blackboard the practice, the figure the body map, the book
+  the logbook, the glass dish the cell.
+  What it shows is what is so: a file is as thick as its links are many, and
+  dusty after a month without a visit. *Round* is the day's errands (a late
+  task, one thing the doctor found, the three files longest unvisited), each
+  marked by a diamond in the room and done when it is really done; then the
+  desk lamp is lit. The keeper walks to where you go, or with the arrows.
+  *Arrange* moves and turns the furniture (`R`), sizes the room and adds
+  pieces of your own; the layout is saved in the base, so every machine has
+  the same office.
 - **Geographic location (GEO)**: every card but the draft's has a GEO field.
   Write a point as a GPS or a map shows it, latitude then longitude in decimal
   degrees (WGS 84), with a label after it if you like, one point per line:
@@ -769,6 +793,7 @@ python _kustos.py export --observator [<p_id>] <file.json>   the observator's mo
 python _kustos.py compare <file.json> [<file2.json>]   this base (or a file) against a monad (read-only)
 python _kustos.py mirror | merge | history <id> | replay
 python _kustos.py corpus | health          the body map, the health report, inside Kustos
+python _kustos.py office                   the base as a room of files, inside Kustos
 python _kustos.py upgrade | migrate        an older base brought up to date; the old personne + verba files
 python _kustos.py reobserve <id>           a record's observations: who, when, what changed
 python _kustos.py observe                  how much is observed again; criteria without a concept
@@ -956,6 +981,26 @@ Ideas that span several sections:
   With more than one observator in view, `mark_signers` shows a dashed ring
   (one oval per disc, `colour_signers`' colours) on records signed by another
   than the base's observator, and `lay_legend` the legend; the page has no monads.
+- **The office** (`# ---- the office`, before `web_api`, and in the page
+  `LB` and the `lb*` functions; route `#lib`, `#lib/<id>`): `office_files` is
+  one row per record (kind, name, links, days unvisited, the doctor's mark,
+  domain) and what the round is made of; `web_office` sends it only when
+  `office_stamp` (the file on disk and the day) differs from the page's
+  `have`, so a search costs only its `hits`. The layout is `ui.office`, read
+  as untrusted by `office_layout`. On the page: `lbBuild` makes the furniture
+  from the files (`lbCabinets`, `lbCases`) and `LB.at` says where each file
+  is; `lbAim` gives the camera for a level (0 room, 1 piece, 2 drawer) and
+  `lbEase` goes there. The camera is orthographic: `lbAxes` turns a piece's
+  own axes into screen vectors, `lbQuad` and `lbText` draw on its planes, so a
+  new piece is a function of `LBD` in its own metres; `lbOrder` works out
+  what hides what from the floor plan. `lbPaint` runs only while something
+  moves; spines are drawn a tone at a time, with letters only on the piece in
+  front. A record opens in the folder through the page's own `renderRecord`
+  and `renderEdit` (`recBox` says where), and `go("r/…")` while the office is
+  open walks to the file instead (`lbTravel`), so dust off, maintenance and
+  every link work in it unchanged. Colours come from `gColors`, shades are
+  dithers of the ink (`lbTone`; fewer dots, not more, on a phosphor). Time a
+  change on 5 000 invented records.
 - **Practice** (`# ==== practice`, the web app's `#practice`): `drill_items`
   makes an item of a concept in one language (its forms that `express` it) or
   of a gloss (forms linked to no concept, same language and gloss);
