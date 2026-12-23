@@ -12139,6 +12139,10 @@ WEB_STRINGS = (
     "Cellula", "Give birth", "Checkpoint…", "Name of the checkpoint (what the change is):",
     "Print", "New tab", "Open in a tab",
     "Maintenance", "maintenance", "next", "stop", "error", "warning",
+    "Loose ends", "loose ends", "{n} with something to go by, of {total} loose", "{n} tied now", "Nothing else to go by here.",
+    "{n} words share a gloss no concept holds: make it and tie them", "{n} works by an author with no record: make it and tie them",
+    "make and tie", "Name", "Gloss", "what it means, in a sentence", "A concept needs a gloss: what it means, in a sentence.", "tie", "undo", "later", "how?", "not these two", "Choose how they belong together.",
+    "loose ends: tie that row, undo the last", "a number, or a click on its thread: tie · u: undo · l: the next",
     "{pos} of {total} · {e} with errors, {w} with warnings",
     "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
     "New id (it keeps its prefix):", "Bulk entries…", "Bulk entries", "Add", "KIND", "LANGUAGE", "SOURCE",
@@ -15516,6 +15520,17 @@ button { cursor: pointer; }
 @media (min-width: 900px) { .framed iframe { height: calc(100dvh - 130px); } }
 .maint { border: 1px solid var(--warn); padding: 8px 12px 10px; margin: 8px 0 12px; }
 .maint ul { margin: 4px 0 8px; padding-left: 1.1em; font: 13px/1.5 var(--mono); }
+.maint.loose { border-color: var(--accent); padding-bottom: 8px; container-type: inline-size; }
+.lo { display: grid; grid-template-columns: 1.6em minmax(0, 1fr) auto; gap: 3px 6px; align-items: center; padding: 5px 0; border-top: 1px dotted var(--rule); font: 13px/1.4 var(--mono); }
+.lo kbd { justify-self: start; min-width: 1.4em; text-align: center; border: 1px solid var(--ink); font: 12px/1.3 var(--mono); }
+.lo.done kbd { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+.lo .go { padding: 0; min-height: 0; border: 0; text-align: left; font: 15px/1.3 var(--serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .lo .go i { font: 12px var(--mono); color: var(--soft); }
+.lo .how { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 4px; }
+.lo select, .lo input[type="text"] { min-height: 28px; padding: 2px 6px; font: 13px var(--mono); min-width: 0; width: auto; color: inherit; background: var(--paper); border: 1px solid var(--rule); border-radius: 0; } .lo select { flex: 0 1 8.5em; } .lo input[type="text"] { flex: 1 1 6em; }
+.lo select.ask { border-color: var(--warn); }
+.lo .btn { min-height: 26px; padding: 1px 9px; font: 13px var(--mono); }
+.lo .those { grid-column: 2 / 4; max-height: 10.5em; overflow-y: auto; } .lo .those label { display: block; padding: 1px 0; font: 13px/1.4 var(--mono); } .lo .those input { width: auto; min-height: 0; margin: 0 6px 0 0; accent-color: var(--accent); }
+@container (max-width: 470px) { .lo .how select { flex: 1; } .lo .how [data-lo="why"] { order: 3; flex: 1 1 100%; min-height: 22px; padding: 0 2px; border-width: 0 0 1px; background: none; } }
 .maint li.error b { color: var(--warn); }
 .maint li.warning b { color: var(--soft); }
 pre.out { white-space: pre-wrap; font: 13px/1.5 var(--mono); max-height: 64vh; overflow: auto; margin: 6px 0 0; }
@@ -15933,7 +15948,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   body.lib.noindex #app { grid-template-columns: 200px 1fr; } body.lib.noindex #listpane { display: none; }
   body.lib .row { grid-template: "t n" / minmax(0, 1fr) auto; } body.lib .row .s { display: none; }
 }
-@media (max-width: 1199.98px) { .office [data-act="lb-index"] { display: none; } }
+@media (max-width: 1199.98px) { .office [data-act="lb-index"], #desk #topcount { display: none; } #desk .bx { padding-left: 8px; padding-right: 8px; } }
 </style>
 </head>
 <body>
@@ -15942,7 +15957,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
     <span class="cnt" id="topcount"></span>
     <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button></span>
-    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
+    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="loose" id="looseBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
 </header>
 <div id="app">
   <nav id="rail" class="rail" aria-label="filters"></nav>
@@ -16598,6 +16613,100 @@ function maintBanner(r) {
     `<button class="btn" data-act="maint">${esc(T("next"))} (m)</button> ` +
     `<button class="btn quiet" data-act="maint-x">${esc(T("stop"))}</button></div>`;
 }
+/* loose ends: a record with no link, and what it may be tied to (Kin, on the
+   server). A digit ties a row, l puts the record off and goes to the next, u
+   undoes the last; in the office the same rows are threads across the room. */
+const looseOn = () => S.loose && S.rec && S.loose.id === S.rec.id && !S.edit ? S.loose : null;
+async function looseNext() {
+  if (S.looseBusy || (S.dirty && !confirm(T("Discard the changes made here?")))) return;
+  closeSheet();
+  S.looseBusy = true;
+  try {
+    const now = looseOn();
+    if (now && !now.rows.some(r => r.done)) await api("api/loose", {id: now.id});
+    const j = await api("api/loose?" + new URLSearchParams({q: S.q, coll: S.coll}));
+    S.dirty = false;
+    if (!j.id) { S.loose = null; if (S.rec && !S.edit) renderRecord(); toast(j.message, 5000); return; }
+    S.loose = j; S.fromList = true;
+    if (LB.on) await lbSeat(j.id);
+    else if (S.rec && S.rec.id === j.id && !S.edit) renderRecord();
+    else go("r/" + j.id, location.hash.startsWith("#r/"));
+  } catch (e) { toast(e.message, 5000); }
+  finally { S.looseBusy = false; }
+}
+function looseStop() { S.loose = null; if (S.rec) renderRecord(); if (LB.on) { LB.threads = LB.level ? null : lbTies(); lbHud(); lbGo(); } }
+function looseBanner(r) {
+  const d = S.loose;
+  if (!d || d.id !== r.id) return "";
+  const row = (x, i) => {
+    const key = `<kbd>${i + 1}</kbd>`, no = `<button class="btn quiet" data-act="lo-no" data-i="${i}" title="${esc(T("not these two"))}" aria-label="${esc(T("not these two"))}">×</button>`;
+    if (x.done) return `<div class="lo done" data-id="${esc(x.id || "")}">${key}<span><b>${esc(x.done)}</b></span><button class="btn quiet" data-act="lo-undo" data-i="${i}"${x.back ? "" : " hidden"}>${esc(T("undo"))}</button></div>`;
+    if (x.make) return `<div class="lo">${key}<span>${esc(x.make === "concept" ? T("{n} words share a gloss no concept holds: make it and tie them", {n: x.ids.length})
+        : T("{n} works by an author with no record: make it and tie them", {n: x.ids.length}))}</span>${no}` +
+      `<div class="how"><input type="text" data-lo="name" data-i="${i}" value="${esc(x.name)}" aria-label="${esc(T("Name"))}"><button class="btn" data-act="lo-tie" data-i="${i}">${esc(T("make and tie"))}</button></div>` +
+      (x.make === "concept" ? `<div class="how"><input type="text" data-lo="gloss" data-i="${i}" value="${esc(x.gloss || "")}" placeholder="${esc(T("what it means, in a sentence"))}" aria-label="${esc(T("Gloss"))}"></div>` : "") +
+      `<div class="those">${x.ids.map(([id, t, on], k) => `<label><input type="checkbox" data-lo="on" data-i="${i}" data-k="${k}"${on ? " checked" : ""}>${esc(t)}</label>`).join("")}</div></div>`;
+    return `<div class="lo" data-id="${esc(x.id)}">${key}<button class="go" data-act="open" data-id="${esc(x.id)}">${esc(x.title)} <i>${esc(x.sub && x.sub !== x.title ? x.sub : BOOT.kinds[x.kind] || x.kind)}</i></button>${no}<div class="how">` +
+      `<select data-lo="rel" data-i="${i}" class="${x.rel ? "" : "ask"}" aria-label="${esc(T("Type"))}"><option value="">${esc(T("how?"))}</option>` +
+      x.rels.map(([k, l, out]) => `<option value="${esc(k + " " + (out ? 1 : 0))}"${x.rel === k && x.out === out ? " selected" : ""}>${esc(out ? l + " →" : "← " + l)}</option>`).join("") + `</select>` +
+      `<input type="text" data-lo="why" data-i="${i}" value="${esc(x.why)}" aria-label="${esc(T("Reason"))}"><button class="btn" data-act="lo-tie" data-i="${i}">${esc(T("tie"))}</button></div></div>`;
+  };
+  return `<div class="maint loose"><div class="lbl">${esc(T("Loose ends"))} · ${esc(T("{n} with something to go by, of {total} loose", {n: d.left, total: d.loose}))}` +
+    (S.tied ? " · " + esc(T("{n} tied now", {n: S.tied})) : "") + `</div>` +
+    (d.rows.length ? d.rows.map(row).join("") : `<div class="lo"><span></span><span>${esc(T("Nothing else to go by here."))}</span></div>`) +
+    `<button class="btn" data-act="loose">${esc(d.rows.some(x => x.done) ? T("next") : T("later"))} (l)</button> <button class="btn quiet" data-act="lo-x">${esc(T("stop"))}</button></div>`;
+}
+function looseShow() { if (LB.on) lbFetch(); showRecord(S.rec.id); }
+async function looseTie(i) {
+  const d = looseOn(), x = d && d.rows[i];
+  if (!x || x.done || S.looseBusy) return;
+  if (x.make === "concept" && !(x.gloss || "").trim()) { const el = $(`.lo [data-lo="gloss"][data-i="${i}"]`); if (el) el.focus(); toast(T("A concept needs a gloss: what it means, in a sentence.")); return; }
+  if (!x.make && !x.rel) { const el = $(`.lo select[data-i="${i}"]`); if (el) el.focus(); toast(T("Choose how they belong together.")); return; }
+  S.looseBusy = true;
+  try {
+    if (x.make) {
+      const ids = x.ids.filter(a => a[2]).map(a => a[0]), j = await api("api/loose", {make: {kind: x.make, name: x.name, gloss: x.gloss, ids}});
+      x.done = j.message; S.tied = (S.tied || 0) + ids.length; loadList(false);
+    } else {
+      const from = x.out ? d.id : x.id, to = x.out ? x.id : d.id;
+      await api("api/link", {from, to, rel: x.rel, why: x.why.replace(/#/g, "")});
+      const l = (x.rels.find(a => a[0] === x.rel && a[2] === x.out) || [])[1] || x.rel;
+      x.done = (x.out ? l + " → " : "← " + l + " · ") + x.title; x.back = {from, to, rel: x.rel}; S.tied = (S.tied || 0) + 1;
+      d.last = i;
+    }
+    looseShow();
+  } catch (e) { toast(e.message, 5000); }
+  finally { S.looseBusy = false; }
+}
+async function looseUndo(i) {
+  const d = looseOn(), x = d && d.rows[i];
+  if (!x || !x.back || S.looseBusy) return;
+  S.looseBusy = true;
+  try { await api("api/link", {from: x.back.from, to: x.back.to, delete: true, old: {rel: x.back.rel, to: x.back.to}}); x.done = x.back = null; S.tied--; looseShow(); }
+  catch (e) { toast(e.message, 5000); }
+  finally { S.looseBusy = false; }
+}
+async function looseNo(i) {
+  const d = looseOn(), x = d && d.rows[i];
+  if (!x) return;
+  try { await api("api/loose", {id: d.id, no: x.make ? "make" : x.id}); d.rows.splice(i, 1); renderRecord(); if (LB.on && !LB.level) { LB.threads = lbTies(); lbGo(); } }
+  catch (e) { toast(e.message, 5000); }
+}
+function looseKey(e) {
+  const d = looseOn();
+  if (!d) return false;
+  if (/^[1-9]$/.test(e.key) && d.rows[+e.key - 1]) { looseTie(+e.key - 1); return true; }
+  if (e.key === "u" && d.last !== undefined) { looseUndo(d.last); return true; }
+  return false;
+}
+for (const ev of ["input", "change"]) document.addEventListener(ev, e => {          // what is typed in a row stays with it when the card is drawn again
+  const el = e.target, x = el.dataset && el.dataset.lo && S.loose && S.loose.rows[+el.dataset.i];
+  if (!x) return;
+  const k = el.dataset.lo;
+  if (k === "on") x.ids[+el.dataset.k][2] = el.checked;
+  else if (k === "rel") { const [rel, out] = el.value.split(" "); x.rel = rel || ""; if (rel) x.out = out === "1"; el.classList.toggle("ask", !rel); if (ev === "change") el.blur(); }
+  else x[k] = el.value;
+});
 function stepRecord(d) {                         // j / k: the next or the previous row of the list
   if (LB.on && LB.level) { lbStep(d); return; }
   const i = S.rows.findIndex(r => r.id === S.sel), n = S.rows[i < 0 ? 0 : i + d];
@@ -17658,14 +17767,16 @@ function lbThreads() {
   if (!A) return;
   const [ax, ay] = lbAt(...A), taken = [];
   const ends = th.to.map(id => [id, lbSpotOf(id)]).filter(x => x[1]).map(([id, p]) => [id, ...lbAt(...p)]);
-  for (const [, x, y] of ends) {
+  const at = id => th.rows ? th.rows.findIndex(x => x.id === id) : -1, open = id => th.rows && !th.rows[at(id)].done;     // not tied yet: a dashed thread
+  for (const [id, x, y] of ends) {
+    if (open(id)) g.setLineDash([5, 5]);
     g.beginPath(); g.moveTo(ax, ay); g.quadraticCurveTo((ax + x) / 2, Math.max(ay, y) + 24 + Math.abs(ax - x) * 0.12, x, y);
-    g.strokeStyle = C.accent; g.lineWidth = 1.6; g.stroke();
-    g.beginPath(); g.arc(x, y, 3.5, 0, 7); lbFill(C.accent, C.paper);
+    g.strokeStyle = C.accent; g.lineWidth = th.rows && !open(id) ? 2.6 : 1.6; g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.arc(x, y, 3.5, 0, 7); lbFill(open(id) ? C.paper : C.accent, open(id) ? C.accent : C.paper);
   }
   const e = LB.by.get(th.from);
   lbSay(e.name.slice(0, 40), ax, ay - 18, {taken, colour: C.accent, ink: C.accent, spot: {k: "t", id: th.from}});
-  if (!th.fly) for (const [id, x, y] of ends) { const n = LB.by.get(id); lbSay(n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name, x, y - 16, {taken, spot: {k: "t", id}}); }
+  if (!th.fly) for (const [id, x, y] of ends) { const n = LB.by.get(id); lbSay((th.rows ? at(id) + 1 + " · " : "") + (n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name), x, y - 16, {taken, spot: {k: "t", id}}); }
 }
 
 /* the arrows: from one place to the nearest that way, drawers in a cabinet or furniture in the room (points in screen order) */
@@ -17688,8 +17799,8 @@ function lbChoose(way) {                                 // in the room: the pie
 
 /* ---- going about: the room, a piece, a drawer, a file */
 const lbTies = () => {                                   // the open file's links, as threads
-  const r = S.rec, id = LB.dos;
-  return !r || r.id !== id ? null : {from: id, to: [...new Set((r.out || []).concat(r.in || []).filter(a => !a.missing && a.id !== id).map(a => a.id))].slice(0, 16)};
+  const r = S.rec, id = LB.dos, lo = looseOn();
+  return !r || r.id !== id ? null : lo ? {from: id, to: lo.rows.filter(x => x.id).map(x => x.id), rows: lo.rows} : {from: id, to: [...new Set((r.out || []).concat(r.in || []).filter(a => !a.missing && a.id !== id).map(a => a.id))].slice(0, 16)};
 };
 function lbHome() {                                      // the room; with a file open, its threads across it
   if (LB.level) LB.to = null;
@@ -17821,6 +17932,15 @@ function lbPull(id, rec, trip) {
   $("#lbtip").hidden = true;
   if (LB.want) { const k = LB.want; LB.want = null; startEdit(k); }
   lbHud(); lbGo();
+}
+async function lbSeat(id) {                               // a loose end: its card opens without a walk, its threads across the room
+  const trip = ++LB.trip, rec = await api("api/record?id=" + encodeURIComponent(id)).catch(e => e);
+  if (trip !== LB.trip || !LB.on) return;
+  if (!LB.at || !LB.at.has(id)) await lbFetch();
+  if (LB.edit) lbEdit(false);
+  LB.dos = LB.tie = null; if (LB.level) lbHome();
+  LB.sel = id; lbPull(id, rec, trip);
+  LB.threads = lbTies(); lbHud(); lbGo();
 }
 function lbNew(coll, kind) {                             // a blank file, written at the desk of the office; saved, it goes to its place
   if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
@@ -18052,7 +18172,7 @@ function lbHover(x, y) {
 // and the other way: a row of the index lights its file, in the drawer, on the shelf or across the room
 document.addEventListener("pointerover", e => {
   if (!LB.on || !e.target.closest) return;
-  const row = e.target.closest("#rows .row"), id = row ? row.dataset.id : null;
+  const row = e.target.closest("#rows .row, .lo[data-id]"), id = row ? row.dataset.id : null;
   if (id === LB.point) return;
   LB.point = id;
   if (row || !e.target.closest("#lbcv")) LB.hot = id && LB.by.has(id) ? {k: "e", e: LB.by.get(id)} : null;
@@ -18069,7 +18189,10 @@ function lbClick(s, x, y) {
   }
   if (s.k === "i") return lbAct(s.act);
   if (s.k === "home") return lbHome();
-  if (s.k === "t") return lbTravel(s.id);
+  if (s.k === "t") {                                      // a thread's end: to that file, or, among the loose ends, tie it
+    const i = LB.threads && LB.threads.rows && looseOn() ? LB.threads.rows.findIndex(x => x.id === s.id && !x.done) : -1;
+    return i < 0 ? lbTravel(s.id) : looseTie(i);
+  }
   if (s.k === "c") return lbOpen(s.f, s.cell);
   if (s.k === "e") { if (LB.level === 2 && s.i !== LB.cur && !LB.tie) return lbFlip(0, s.i); return lbTravel(s.e.id, true); }
   if (s.f === LB.f) return;
@@ -18156,7 +18279,7 @@ function lbHud() {
   $("#lbinfo").textContent = LB.level === 2 && c ? (c.files.length ? LB.cur + 1 : 0) + " / " + c.files.length
     : LB.hits ? T("{n} of {total} files", {n: LB.hits.size, total: LB.files.length}) : T("{n} files", {n: LB.files.length});
   $("#lbhint").textContent = LB.edit ? "" : LB.tie ? T("choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it") : LB.level === 2 ? T("wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back")
-    : LB.level === 1 ? T("click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room") : T("click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one");
+    : LB.level === 1 ? T("click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room") : looseOn() ? T("a number, or a click on its thread: tie · u: undo · l: the next") : T("click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one");
   $("#lbdos").classList.toggle("away", !!LB.tie); $("#lbhint").classList.toggle("now", !!LB.tie); $("#lbcrumb").hidden = !LB.level;
   const rm = $("#lbroom");
   if (rm) rm.textContent = LB.room.map(v => v.toFixed(1)).join(" × ") + " m";
@@ -18455,7 +18578,7 @@ function renderRecord(changed) {
              : r.observator ? T("observed by {name}", {name: r.observator_name}) : T("unsigned");
   const obs = `<span class="obsline" title="${esc(r.observator || T("unsigned"))}">${eye} ${esc(said)}</span>`;
   out.push(maintBanner(r));
-  out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}" data-f="name">${esc(r.title)}</h1>`);
+  out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}" data-f="name">${esc(r.title)}</h1>`, looseBanner(r));
   if (r.facts && r.facts.length) out.push(`<div class="sub">${esc(r.facts.join(" · "))}</div>`);
   const quick = {person: ["interactions", "Add to the log"], org: ["interactions", "Add to the log"],
                  item: ["log", "Add to the log"], account: ["entries", "Add an entry"],
@@ -18996,6 +19119,7 @@ function menuSheet() {
     `<button class="btn" data-act="timeline">${esc(T("Timeline"))}</button>` +
     `<button class="btn" data-act="book0">${esc(T("Logbook"))}</button>` +
     `<button class="btn" data-act="dust">${esc(T("Dust off"))}</button>` +
+    `<button class="btn" data-act="loose">${esc(T("Loose ends"))}</button>` +
     `<button class="btn" data-act="rels">${esc(T("Link types"))}</button>` +
     `<button class="btn" data-act="map0">${esc(T("Map"))}</button>` +
     `<button class="btn" data-act="links">${esc(T("Links"))}</button>` +
@@ -20665,6 +20789,11 @@ document.addEventListener("click", e => {
   else if (act === "rail") railPick(b.dataset.tok, b.dataset.coll);
   else if (act === "recmore") recMore();
   else if (act === "maint") { menuShut(); maintain(); }
+  else if (act === "loose") { menuShut(); looseNext(); }
+  else if (act === "lo-x") looseStop();
+  else if (act === "lo-tie") looseTie(+b.dataset.i);
+  else if (act === "lo-undo") looseUndo(+b.dataset.i);
+  else if (act === "lo-no") looseNo(+b.dataset.i);
   else if (act === "maint-x") { S.maint = null; renderRecord(); }
   else if (act === "health" || act === "corpus") { menuShut(); closeSheet(); S.fromList = true; go(act); }
   else if (act === "fr-print") { try { $("#frame").contentWindow.print(); } catch (e) { toast(e.message, 5000); } }
@@ -20842,6 +20971,7 @@ document.addEventListener("keydown", e => {
   }
   if (LB.on && e.key === "Enter" && e.target.id === "q") { lbNextHit(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (looseKey(e)) { e.preventDefault(); return; }
   if (LB.on && lbKey(e)) { e.preventDefault(); return; }
   if (G.on && gKey(e)) return;
   if (M.on && mKey(e)) return;
@@ -20849,6 +20979,7 @@ document.addEventListener("keydown", e => {
   if ($(".book") && bookKey(e)) { e.preventDefault(); return; }
   if (e.key === "d") { dustOff(); return; }
   if (e.key === "m") { maintain(); return; }
+  if (e.key === "l") { looseNext(); return; }
   if (e.key === "o") { if (LB.on) lbLeave(); else lbEnter(); return; }
   if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
   if (e.key === "g") { gotoNumber(); return; }
@@ -20893,7 +21024,7 @@ function deskPlace() {
 const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
-  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
+  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["loose", T("Loose ends")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
                ...(BOOT.local ? [["checkpoint", T("Checkpoint…")]] : []), ["-"],
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
@@ -20930,7 +21061,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menud
 function keysSheet() {
   const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
              ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
-             ["m", T("Maintenance")], ["o", T("the office, or back to the list")],
+             ["m", T("Maintenance")], ["l", T("Loose ends")], ["1–9 u", T("loose ends: tie that row, undo the last")], ["o", T("the office, or back to the list")],
              ["← → ↑ ↓ q w", T("in the office: choose, turn the room")], ["[ ]", T("in the office: the drawer or the piece beside")],
              ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
              ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
@@ -20960,6 +21091,7 @@ $("#rcOffice").textContent = T("office");
 $("#rcList").setAttribute("aria-pressed", "true");
 $("#dustBtn").textContent = T("dust off");
 $("#maintBtn").textContent = T("maintenance");
+$("#looseBtn").textContent = T("loose ends");
 $("#newBox").textContent = T("+ new");
 menuBar();
 deskPlace();
@@ -35824,10 +35956,11 @@ def loose_rows(data, rid):
     return rows
 
 
-def loose_make(kind, name, ids):
+def loose_make(kind, name, ids, gloss=""):
     """The missing record, made and tied at once: a person or an organization
     as the author of `ids`, or a concept those forms express. One of the same
-    name that exists already is used. Returns (vault, id)."""
+    name that exists already is used; a new concept says what it means, for a
+    gloss three words share may be three senses. Returns (vault, id)."""
     stamp, name = _disk_stamp(), " ".join(str(name or "").split())
     data = load_json()
     idx, want = by_id(data), "form" if kind == "concept" else "source"
@@ -35838,8 +35971,11 @@ def loose_make(kind, name, ids):
         raise ValueError(tr("Choose at least one record to tie to it."))
     coll = "entries" if kind == "concept" else "people"
     rec = next((r for r in data[coll] if plain_words(r.get("name")) == plain_words(name) and kind_of(r) in ("concept", "person")), None)
+    gloss = " ".join(str(gloss or "").split())
+    if rec is None and kind == "concept" and not gloss:
+        raise ValueError(tr("A concept needs a gloss: what it means, in a sentence."))
     if rec is None:
-        rec = fix_entry({"kind": "concept", "name": name}) if kind == "concept" else fix_person(blank_person(name, kind == "org"))
+        rec = fix_entry({"kind": "concept", "name": name, "gloss": gloss}) if kind == "concept" else fix_person(blank_person(name, kind == "org"))
         rec["id"] = new_id("concept", name, idx) if kind == "concept" else make_id(name, set(idx))
     rec, rid, at = dict(rec), rec["id"], put_index(data)
     touch(rec)
@@ -35883,7 +36019,7 @@ def web_loose_write(body):
     missing record to make. (A link is written as any other: /api/link.)"""
     make = body.get("make")
     if isinstance(make, dict):
-        data, rid = loose_make(str(make.get("kind") or ""), make.get("name"), make.get("ids") or [])
+        data, rid = loose_make(str(make.get("kind") or ""), make.get("name"), make.get("ids") or [], make.get("gloss"))
         return {"id": rid, "message": tr("Made and tied: {name}.", name=label_any(by_id(data)[rid], data)), "data": data}
     ref = lambda k: str(body.get(k) or "")
     known = by_id(load_json())
@@ -37498,6 +37634,42 @@ PT = {
     "--at takes a day: YYYY-MM-DD.": "--at leva um dia: AAAA-MM-DD.",
     "Maintenance": "Manutenção",
     "maintenance": "manutenção",
+    "Loose ends": "Pontas soltas",
+    "loose ends": "pontas soltas",
+    "{n} with something to go by, of {total} loose": "{n} com algum indício, de {total} soltos",
+    "{n} tied now": "{n} ligados agora",
+    "Nothing else to go by here.": "Nenhum outro indício aqui.",
+    "{n} words share a gloss no concept holds: make it and tie them": "{n} palavras têm uma glosa que nenhum conceito guarda: criar e ligar",
+    "{n} works by an author with no record: make it and tie them": "{n} obras de um autor sem registro: criar e ligar",
+    "make and tie": "criar e ligar",
+    "what it means, in a sentence": "o que significa, numa frase",
+    "A concept needs a gloss: what it means, in a sentence.": "Um conceito precisa de glosa: o que significa, numa frase.",
+    "tie": "ligar",
+    "undo": "desfazer",
+    "later": "depois",
+    "how?": "como?",
+    "not these two": "estes dois não",
+    "Choose how they belong together.": "Escolha como se ligam.",
+    "loose ends: tie that row, undo the last": "pontas soltas: ligar aquela linha, desfazer a última",
+    "a number, or a click on its thread: tie · u: undo · l: the next": "um número, ou um clique no fio: ligar · u: desfazer · l: o próximo",
+    "{n} loose here, and none has anything to go by.": "{n} soltos aqui, e nenhum tem indício.",
+    "Nothing loose here.": "Nada solto aqui.",
+    "named as its author": "indicado como autor",
+    "its gloss is the concept's name": "sua glosa é o nome do conceito",
+    "the same word": "a mesma palavra",
+    "“{name}” in its {field}": "“{name}” em: {field}",
+    "container": "publicação",
+    "title": "título",
+    "definition": "definição",
+    "published in it": "publicado nela",
+    "the same title, author and year: perhaps one record twice": "mesmo título, autor e ano: talvez um registro repetido",
+    "the same title and author": "mesmo título e autor",
+    "the same title": "mesmo título",
+    "the same name": "mesmo nome",
+    "as “{name}”, which shares its words: {words}": "como “{name}”, que tem as mesmas palavras: {words}",
+    "words in common: {words}": "palavras em comum: {words}",
+    "Choose at least one record to tie to it.": "Escolha ao menos um registro para ligar.",
+    "Made and tied: {name}.": "Criado e ligado: {name}.",
     "next": "próximo",
     "stop": "parar",
     "error": "erro",
