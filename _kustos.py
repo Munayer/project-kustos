@@ -157,6 +157,7 @@ USAGE
 """
 
 import base64
+import collections
 import hashlib
 import hmac
 import json
@@ -5530,15 +5531,15 @@ def canon(data, rid):
 # the latest visit winning. A visit is a card left open DUST_DWELL_MS, or one
 # opened by dust off; a save counts too (`updated_at`). Nothing in the JSON.
 
-SEEN_FILE = BASE / f"{STEM}.seen.{HOST}.json"
 DUST_DWELL_MS = 4000            # a card open this long was visited, not passed by
 DUST_OLD_DAYS = 30              # "unvisited for over a month", in the status line
 
 
-def seen_read():
-    """{id: when it was last visited, ISO} from every machine's file."""
+def seen_read(what="seen"):
+    """{id: when it was last visited, ISO} from every machine's file. `what`
+    "loose": what was put off or refused among the loose ends, kept the same way."""
     out = {}
-    for path in BASE.glob(f"{STEM}.seen.*.json"):
+    for path in BASE.glob(f"{STEM}.{what}.*.json"):
         if ".sync-conflict-" in path.name:
             continue
         try:
@@ -5552,12 +5553,13 @@ def seen_read():
     return out
 
 
-def seen_write(marks, keep=None):
+def seen_write(marks, keep=None, what="seen"):
     """Adds `marks` ({id: ISO}) to this machine's file, read again first so
     that nothing another Kustos on this machine wrote is lost; `keep` (ids)
     drops the visits of records that no longer exist."""
+    file = BASE / f"{STEM}.{what}.{HOST}.json"
     try:
-        cur = json.loads(SEEN_FILE.read_text(encoding="utf-8")).get("seen")
+        cur = json.loads(file.read_text(encoding="utf-8")).get("seen")
     except (OSError, ValueError, AttributeError):
         cur = None
     cur = cur if isinstance(cur, dict) else {}
@@ -5567,10 +5569,10 @@ def seen_write(marks, keep=None):
     if keep is not None:
         cur = {k: v for k, v in cur.items() if k in keep}
     try:
-        tmp = SEEN_FILE.with_suffix(".tmp")
+        tmp = file.with_suffix(".tmp")
         tmp.write_text(json.dumps({"host": HOST, "seen": cur}, ensure_ascii=False,
                                   separators=(",", ":")), encoding="utf-8")
-        tmp.replace(SEEN_FILE)
+        tmp.replace(file)
         return True
     except OSError:
         return False
@@ -12137,6 +12139,10 @@ WEB_STRINGS = (
     "Cellula", "Give birth", "Checkpoint…", "Name of the checkpoint (what the change is):",
     "Print", "New tab", "Open in a tab",
     "Maintenance", "maintenance", "next", "stop", "error", "warning",
+    "Loose ends", "loose ends", "{n} with something to go by, of {total} loose", "{n} tied now", "Nothing else to go by here.",
+    "{n} words share a gloss no concept holds: make it and tie them", "{n} works by an author with no record: make it and tie them",
+    "make and tie", "Name", "Gloss", "what it means, in a sentence", "A concept needs a gloss: what it means, in a sentence.", "tie", "undo", "later", "how?", "not these two", "Choose how they belong together.",
+    "loose ends: tie that row, undo the last", "a number, or a click on its thread: tie · u: undo · l: the next",
     "{pos} of {total} · {e} with errors, {w} with warnings",
     "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
     "New id (it keeps its prefix):", "Bulk entries…", "Bulk entries", "Add", "KIND", "LANGUAGE", "SOURCE",
@@ -14059,6 +14065,8 @@ def web_api(method, path, query, body):
             return 200, web_rels(load_json())
         if method == "GET" and path == "/api/maintenance":
             return 200, web_maintenance(load_json(), arg("q"), arg("coll"), arg("after"))
+        if method == "GET" and path == "/api/loose":
+            return 200, web_loose(load_json(), arg("q"), arg("coll"))
         if method == "GET" and path == "/api/dust":
             return 200, web_dust(load_json(), arg("q"), arg("coll"), arg("skip"))
         if method == "GET" and path == "/api/basemap":      # the outline of the Earth, from beside the program
@@ -14089,6 +14097,8 @@ def web_api(method, path, query, body):
             if rid and not rid.startswith("__") and by_id(load_json()).get(rid) is not None:
                 seen_write({rid: NOW()})
             return 200, {"ok": True}
+        if path == "/api/loose":               # a loose end put off, refused, or its missing record made
+            return 200, web_loose_write(body)
         if path == "/api/rels/save":           # settings: a base's own link type
             linktype_save({k: body.get(k) for k in ("rel", "from", "to", "label", "symmetric", "note")})
             return 200, {"rels": web_rels(load_json()), "message": tr("Saved.")}
@@ -15510,6 +15520,17 @@ button { cursor: pointer; }
 @media (min-width: 900px) { .framed iframe { height: calc(100dvh - 130px); } }
 .maint { border: 1px solid var(--warn); padding: 8px 12px 10px; margin: 8px 0 12px; }
 .maint ul { margin: 4px 0 8px; padding-left: 1.1em; font: 13px/1.5 var(--mono); }
+.maint.loose { border-color: var(--accent); padding-bottom: 8px; container-type: inline-size; }
+.lo { display: grid; grid-template-columns: 1.6em minmax(0, 1fr) auto; gap: 3px 6px; align-items: center; padding: 5px 0; border-top: 1px dotted var(--rule); font: 13px/1.4 var(--mono); }
+.lo kbd { justify-self: start; min-width: 1.4em; text-align: center; border: 1px solid var(--ink); font: 12px/1.3 var(--mono); }
+.lo.done kbd { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+.lo .go { padding: 0; min-height: 0; border: 0; text-align: left; font: 15px/1.3 var(--serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .lo .go i { font: 12px var(--mono); color: var(--soft); }
+.lo .how { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 4px; }
+.lo select, .lo input[type="text"] { min-height: 28px; padding: 2px 6px; font: 13px var(--mono); min-width: 0; width: auto; color: inherit; background: var(--paper); border: 1px solid var(--rule); border-radius: 0; } .lo select { flex: 0 1 8.5em; } .lo input[type="text"] { flex: 1 1 6em; }
+.lo select.ask { border-color: var(--warn); }
+.lo .btn { min-height: 26px; padding: 1px 9px; font: 13px var(--mono); }
+.lo .those { grid-column: 2 / 4; max-height: 10.5em; overflow-y: auto; } .lo .those label { display: block; padding: 1px 0; font: 13px/1.4 var(--mono); } .lo .those input { width: auto; min-height: 0; margin: 0 6px 0 0; accent-color: var(--accent); }
+@container (max-width: 470px) { .lo .how select { flex: 1; } .lo .how [data-lo="why"] { order: 3; flex: 1 1 100%; min-height: 22px; padding: 0 2px; border-width: 0 0 1px; background: none; } }
 .maint li.error b { color: var(--warn); }
 .maint li.warning b { color: var(--soft); }
 pre.out { white-space: pre-wrap; font: 13px/1.5 var(--mono); max-height: 64vh; overflow: auto; margin: 6px 0 0; }
@@ -15927,7 +15948,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   body.lib.noindex #app { grid-template-columns: 200px 1fr; } body.lib.noindex #listpane { display: none; }
   body.lib .row { grid-template: "t n" / minmax(0, 1fr) auto; } body.lib .row .s { display: none; }
 }
-@media (max-width: 1199.98px) { .office [data-act="lb-index"] { display: none; } }
+@media (max-width: 1199.98px) { .office [data-act="lb-index"], #desk #topcount { display: none; } #desk .bx { padding-left: 8px; padding-right: 8px; } }
 </style>
 </head>
 <body>
@@ -15936,7 +15957,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
     <span class="cnt" id="topcount"></span>
     <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button></span>
-    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
+    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="loose" id="looseBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
 </header>
 <div id="app">
   <nav id="rail" class="rail" aria-label="filters"></nav>
@@ -16592,6 +16613,100 @@ function maintBanner(r) {
     `<button class="btn" data-act="maint">${esc(T("next"))} (m)</button> ` +
     `<button class="btn quiet" data-act="maint-x">${esc(T("stop"))}</button></div>`;
 }
+/* loose ends: a record with no link, and what it may be tied to (Kin, on the
+   server). A digit ties a row, l puts the record off and goes to the next, u
+   undoes the last; in the office the same rows are threads across the room. */
+const looseOn = () => S.loose && S.rec && S.loose.id === S.rec.id && !S.edit ? S.loose : null;
+async function looseNext() {
+  if (S.looseBusy || (S.dirty && !confirm(T("Discard the changes made here?")))) return;
+  closeSheet();
+  S.looseBusy = true;
+  try {
+    const now = looseOn();
+    if (now && !now.rows.some(r => r.done)) await api("api/loose", {id: now.id});
+    const j = await api("api/loose?" + new URLSearchParams({q: S.q, coll: S.coll}));
+    S.dirty = false;
+    if (!j.id) { S.loose = null; if (S.rec && !S.edit) renderRecord(); toast(j.message, 5000); return; }
+    S.loose = j; S.fromList = true;
+    if (LB.on) await lbSeat(j.id);
+    else if (S.rec && S.rec.id === j.id && !S.edit) renderRecord();
+    else go("r/" + j.id, location.hash.startsWith("#r/"));
+  } catch (e) { toast(e.message, 5000); }
+  finally { S.looseBusy = false; }
+}
+function looseStop() { S.loose = null; if (S.rec) renderRecord(); if (LB.on) { LB.threads = LB.level ? null : lbTies(); lbHud(); lbGo(); } }
+function looseBanner(r) {
+  const d = S.loose;
+  if (!d || d.id !== r.id) return "";
+  const row = (x, i) => {
+    const key = `<kbd>${i + 1}</kbd>`, no = `<button class="btn quiet" data-act="lo-no" data-i="${i}" title="${esc(T("not these two"))}" aria-label="${esc(T("not these two"))}">×</button>`;
+    if (x.done) return `<div class="lo done" data-id="${esc(x.id || "")}">${key}<span><b>${esc(x.done)}</b></span><button class="btn quiet" data-act="lo-undo" data-i="${i}"${x.back ? "" : " hidden"}>${esc(T("undo"))}</button></div>`;
+    if (x.make) return `<div class="lo">${key}<span>${esc(x.make === "concept" ? T("{n} words share a gloss no concept holds: make it and tie them", {n: x.ids.length})
+        : T("{n} works by an author with no record: make it and tie them", {n: x.ids.length}))}</span>${no}` +
+      `<div class="how"><input type="text" data-lo="name" data-i="${i}" value="${esc(x.name)}" aria-label="${esc(T("Name"))}"><button class="btn" data-act="lo-tie" data-i="${i}">${esc(T("make and tie"))}</button></div>` +
+      (x.make === "concept" ? `<div class="how"><input type="text" data-lo="gloss" data-i="${i}" value="${esc(x.gloss || "")}" placeholder="${esc(T("what it means, in a sentence"))}" aria-label="${esc(T("Gloss"))}"></div>` : "") +
+      `<div class="those">${x.ids.map(([id, t, on], k) => `<label><input type="checkbox" data-lo="on" data-i="${i}" data-k="${k}"${on ? " checked" : ""}>${esc(t)}</label>`).join("")}</div></div>`;
+    return `<div class="lo" data-id="${esc(x.id)}">${key}<button class="go" data-act="open" data-id="${esc(x.id)}">${esc(x.title)} <i>${esc(x.sub && x.sub !== x.title ? x.sub : BOOT.kinds[x.kind] || x.kind)}</i></button>${no}<div class="how">` +
+      `<select data-lo="rel" data-i="${i}" class="${x.rel ? "" : "ask"}" aria-label="${esc(T("Type"))}"><option value="">${esc(T("how?"))}</option>` +
+      x.rels.map(([k, l, out]) => `<option value="${esc(k + " " + (out ? 1 : 0))}"${x.rel === k && x.out === out ? " selected" : ""}>${esc(out ? l + " →" : "← " + l)}</option>`).join("") + `</select>` +
+      `<input type="text" data-lo="why" data-i="${i}" value="${esc(x.why)}" aria-label="${esc(T("Reason"))}"><button class="btn" data-act="lo-tie" data-i="${i}">${esc(T("tie"))}</button></div></div>`;
+  };
+  return `<div class="maint loose"><div class="lbl">${esc(T("Loose ends"))} · ${esc(T("{n} with something to go by, of {total} loose", {n: d.left, total: d.loose}))}` +
+    (S.tied ? " · " + esc(T("{n} tied now", {n: S.tied})) : "") + `</div>` +
+    (d.rows.length ? d.rows.map(row).join("") : `<div class="lo"><span></span><span>${esc(T("Nothing else to go by here."))}</span></div>`) +
+    `<button class="btn" data-act="loose">${esc(d.rows.some(x => x.done) ? T("next") : T("later"))} (l)</button> <button class="btn quiet" data-act="lo-x">${esc(T("stop"))}</button></div>`;
+}
+function looseShow() { if (LB.on) lbFetch(); showRecord(S.rec.id); }
+async function looseTie(i) {
+  const d = looseOn(), x = d && d.rows[i];
+  if (!x || x.done || S.looseBusy) return;
+  if (x.make === "concept" && !(x.gloss || "").trim()) { const el = $(`.lo [data-lo="gloss"][data-i="${i}"]`); if (el) el.focus(); toast(T("A concept needs a gloss: what it means, in a sentence.")); return; }
+  if (!x.make && !x.rel) { const el = $(`.lo select[data-i="${i}"]`); if (el) el.focus(); toast(T("Choose how they belong together.")); return; }
+  S.looseBusy = true;
+  try {
+    if (x.make) {
+      const ids = x.ids.filter(a => a[2]).map(a => a[0]), j = await api("api/loose", {make: {kind: x.make, name: x.name, gloss: x.gloss, ids}});
+      x.done = j.message; S.tied = (S.tied || 0) + ids.length; loadList(false);
+    } else {
+      const from = x.out ? d.id : x.id, to = x.out ? x.id : d.id;
+      await api("api/link", {from, to, rel: x.rel, why: x.why.replace(/#/g, "")});
+      const l = (x.rels.find(a => a[0] === x.rel && a[2] === x.out) || [])[1] || x.rel;
+      x.done = (x.out ? l + " → " : "← " + l + " · ") + x.title; x.back = {from, to, rel: x.rel}; S.tied = (S.tied || 0) + 1;
+      d.last = i;
+    }
+    looseShow();
+  } catch (e) { toast(e.message, 5000); }
+  finally { S.looseBusy = false; }
+}
+async function looseUndo(i) {
+  const d = looseOn(), x = d && d.rows[i];
+  if (!x || !x.back || S.looseBusy) return;
+  S.looseBusy = true;
+  try { await api("api/link", {from: x.back.from, to: x.back.to, delete: true, old: {rel: x.back.rel, to: x.back.to}}); x.done = x.back = null; S.tied--; looseShow(); }
+  catch (e) { toast(e.message, 5000); }
+  finally { S.looseBusy = false; }
+}
+async function looseNo(i) {
+  const d = looseOn(), x = d && d.rows[i];
+  if (!x) return;
+  try { await api("api/loose", {id: d.id, no: x.make ? "make" : x.id}); d.rows.splice(i, 1); renderRecord(); if (LB.on && !LB.level) { LB.threads = lbTies(); lbGo(); } }
+  catch (e) { toast(e.message, 5000); }
+}
+function looseKey(e) {
+  const d = looseOn();
+  if (!d) return false;
+  if (/^[1-9]$/.test(e.key) && d.rows[+e.key - 1]) { looseTie(+e.key - 1); return true; }
+  if (e.key === "u" && d.last !== undefined) { looseUndo(d.last); return true; }
+  return false;
+}
+for (const ev of ["input", "change"]) document.addEventListener(ev, e => {          // what is typed in a row stays with it when the card is drawn again
+  const el = e.target, x = el.dataset && el.dataset.lo && S.loose && S.loose.rows[+el.dataset.i];
+  if (!x) return;
+  const k = el.dataset.lo;
+  if (k === "on") x.ids[+el.dataset.k][2] = el.checked;
+  else if (k === "rel") { const [rel, out] = el.value.split(" "); x.rel = rel || ""; if (rel) x.out = out === "1"; el.classList.toggle("ask", !rel); if (ev === "change") el.blur(); }
+  else x[k] = el.value;
+});
 function stepRecord(d) {                         // j / k: the next or the previous row of the list
   if (LB.on && LB.level) { lbStep(d); return; }
   const i = S.rows.findIndex(r => r.id === S.sel), n = S.rows[i < 0 ? 0 : i + d];
@@ -17652,14 +17767,16 @@ function lbThreads() {
   if (!A) return;
   const [ax, ay] = lbAt(...A), taken = [];
   const ends = th.to.map(id => [id, lbSpotOf(id)]).filter(x => x[1]).map(([id, p]) => [id, ...lbAt(...p)]);
-  for (const [, x, y] of ends) {
+  const at = id => th.rows ? th.rows.findIndex(x => x.id === id) : -1, open = id => th.rows && !th.rows[at(id)].done;     // not tied yet: a dashed thread
+  for (const [id, x, y] of ends) {
+    if (open(id)) g.setLineDash([5, 5]);
     g.beginPath(); g.moveTo(ax, ay); g.quadraticCurveTo((ax + x) / 2, Math.max(ay, y) + 24 + Math.abs(ax - x) * 0.12, x, y);
-    g.strokeStyle = C.accent; g.lineWidth = 1.6; g.stroke();
-    g.beginPath(); g.arc(x, y, 3.5, 0, 7); lbFill(C.accent, C.paper);
+    g.strokeStyle = C.accent; g.lineWidth = th.rows && !open(id) ? 2.6 : 1.6; g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.arc(x, y, 3.5, 0, 7); lbFill(open(id) ? C.paper : C.accent, open(id) ? C.accent : C.paper);
   }
   const e = LB.by.get(th.from);
   lbSay(e.name.slice(0, 40), ax, ay - 18, {taken, colour: C.accent, ink: C.accent, spot: {k: "t", id: th.from}});
-  if (!th.fly) for (const [id, x, y] of ends) { const n = LB.by.get(id); lbSay(n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name, x, y - 16, {taken, spot: {k: "t", id}}); }
+  if (!th.fly) for (const [id, x, y] of ends) { const n = LB.by.get(id); lbSay((th.rows ? at(id) + 1 + " · " : "") + (n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name), x, y - 16, {taken, spot: {k: "t", id}}); }
 }
 
 /* the arrows: from one place to the nearest that way, drawers in a cabinet or furniture in the room (points in screen order) */
@@ -17682,8 +17799,8 @@ function lbChoose(way) {                                 // in the room: the pie
 
 /* ---- going about: the room, a piece, a drawer, a file */
 const lbTies = () => {                                   // the open file's links, as threads
-  const r = S.rec, id = LB.dos;
-  return !r || r.id !== id ? null : {from: id, to: [...new Set((r.out || []).concat(r.in || []).filter(a => !a.missing && a.id !== id).map(a => a.id))].slice(0, 16)};
+  const r = S.rec, id = LB.dos, lo = looseOn();
+  return !r || r.id !== id ? null : lo ? {from: id, to: lo.rows.filter(x => x.id).map(x => x.id), rows: lo.rows} : {from: id, to: [...new Set((r.out || []).concat(r.in || []).filter(a => !a.missing && a.id !== id).map(a => a.id))].slice(0, 16)};
 };
 function lbHome() {                                      // the room; with a file open, its threads across it
   if (LB.level) LB.to = null;
@@ -17815,6 +17932,15 @@ function lbPull(id, rec, trip) {
   $("#lbtip").hidden = true;
   if (LB.want) { const k = LB.want; LB.want = null; startEdit(k); }
   lbHud(); lbGo();
+}
+async function lbSeat(id) {                               // a loose end: its card opens without a walk, its threads across the room
+  const trip = ++LB.trip, rec = await api("api/record?id=" + encodeURIComponent(id)).catch(e => e);
+  if (trip !== LB.trip || !LB.on) return;
+  if (!LB.at || !LB.at.has(id)) await lbFetch();
+  if (LB.edit) lbEdit(false);
+  LB.dos = LB.tie = null; if (LB.level) lbHome();
+  LB.sel = id; lbPull(id, rec, trip);
+  LB.threads = lbTies(); lbHud(); lbGo();
 }
 function lbNew(coll, kind) {                             // a blank file, written at the desk of the office; saved, it goes to its place
   if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
@@ -18046,7 +18172,7 @@ function lbHover(x, y) {
 // and the other way: a row of the index lights its file, in the drawer, on the shelf or across the room
 document.addEventListener("pointerover", e => {
   if (!LB.on || !e.target.closest) return;
-  const row = e.target.closest("#rows .row"), id = row ? row.dataset.id : null;
+  const row = e.target.closest("#rows .row, .lo[data-id]"), id = row ? row.dataset.id : null;
   if (id === LB.point) return;
   LB.point = id;
   if (row || !e.target.closest("#lbcv")) LB.hot = id && LB.by.has(id) ? {k: "e", e: LB.by.get(id)} : null;
@@ -18063,7 +18189,10 @@ function lbClick(s, x, y) {
   }
   if (s.k === "i") return lbAct(s.act);
   if (s.k === "home") return lbHome();
-  if (s.k === "t") return lbTravel(s.id);
+  if (s.k === "t") {                                      // a thread's end: to that file, or, among the loose ends, tie it
+    const i = LB.threads && LB.threads.rows && looseOn() ? LB.threads.rows.findIndex(x => x.id === s.id && !x.done) : -1;
+    return i < 0 ? lbTravel(s.id) : looseTie(i);
+  }
   if (s.k === "c") return lbOpen(s.f, s.cell);
   if (s.k === "e") { if (LB.level === 2 && s.i !== LB.cur && !LB.tie) return lbFlip(0, s.i); return lbTravel(s.e.id, true); }
   if (s.f === LB.f) return;
@@ -18150,7 +18279,7 @@ function lbHud() {
   $("#lbinfo").textContent = LB.level === 2 && c ? (c.files.length ? LB.cur + 1 : 0) + " / " + c.files.length
     : LB.hits ? T("{n} of {total} files", {n: LB.hits.size, total: LB.files.length}) : T("{n} files", {n: LB.files.length});
   $("#lbhint").textContent = LB.edit ? "" : LB.tie ? T("choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it") : LB.level === 2 ? T("wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back")
-    : LB.level === 1 ? T("click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room") : T("click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one");
+    : LB.level === 1 ? T("click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room") : looseOn() ? T("a number, or a click on its thread: tie · u: undo · l: the next") : T("click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one");
   $("#lbdos").classList.toggle("away", !!LB.tie); $("#lbhint").classList.toggle("now", !!LB.tie); $("#lbcrumb").hidden = !LB.level;
   const rm = $("#lbroom");
   if (rm) rm.textContent = LB.room.map(v => v.toFixed(1)).join(" × ") + " m";
@@ -18449,7 +18578,7 @@ function renderRecord(changed) {
              : r.observator ? T("observed by {name}", {name: r.observator_name}) : T("unsigned");
   const obs = `<span class="obsline" title="${esc(r.observator || T("unsigned"))}">${eye} ${esc(said)}</span>`;
   out.push(maintBanner(r));
-  out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}" data-f="name">${esc(r.title)}</h1>`);
+  out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}" data-f="name">${esc(r.title)}</h1>`, looseBanner(r));
   if (r.facts && r.facts.length) out.push(`<div class="sub">${esc(r.facts.join(" · "))}</div>`);
   const quick = {person: ["interactions", "Add to the log"], org: ["interactions", "Add to the log"],
                  item: ["log", "Add to the log"], account: ["entries", "Add an entry"],
@@ -18990,6 +19119,7 @@ function menuSheet() {
     `<button class="btn" data-act="timeline">${esc(T("Timeline"))}</button>` +
     `<button class="btn" data-act="book0">${esc(T("Logbook"))}</button>` +
     `<button class="btn" data-act="dust">${esc(T("Dust off"))}</button>` +
+    `<button class="btn" data-act="loose">${esc(T("Loose ends"))}</button>` +
     `<button class="btn" data-act="rels">${esc(T("Link types"))}</button>` +
     `<button class="btn" data-act="map0">${esc(T("Map"))}</button>` +
     `<button class="btn" data-act="links">${esc(T("Links"))}</button>` +
@@ -20659,6 +20789,11 @@ document.addEventListener("click", e => {
   else if (act === "rail") railPick(b.dataset.tok, b.dataset.coll);
   else if (act === "recmore") recMore();
   else if (act === "maint") { menuShut(); maintain(); }
+  else if (act === "loose") { menuShut(); looseNext(); }
+  else if (act === "lo-x") looseStop();
+  else if (act === "lo-tie") looseTie(+b.dataset.i);
+  else if (act === "lo-undo") looseUndo(+b.dataset.i);
+  else if (act === "lo-no") looseNo(+b.dataset.i);
   else if (act === "maint-x") { S.maint = null; renderRecord(); }
   else if (act === "health" || act === "corpus") { menuShut(); closeSheet(); S.fromList = true; go(act); }
   else if (act === "fr-print") { try { $("#frame").contentWindow.print(); } catch (e) { toast(e.message, 5000); } }
@@ -20836,6 +20971,7 @@ document.addEventListener("keydown", e => {
   }
   if (LB.on && e.key === "Enter" && e.target.id === "q") { lbNextHit(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (looseKey(e)) { e.preventDefault(); return; }
   if (LB.on && lbKey(e)) { e.preventDefault(); return; }
   if (G.on && gKey(e)) return;
   if (M.on && mKey(e)) return;
@@ -20843,6 +20979,7 @@ document.addEventListener("keydown", e => {
   if ($(".book") && bookKey(e)) { e.preventDefault(); return; }
   if (e.key === "d") { dustOff(); return; }
   if (e.key === "m") { maintain(); return; }
+  if (e.key === "l") { looseNext(); return; }
   if (e.key === "o") { if (LB.on) lbLeave(); else lbEnter(); return; }
   if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
   if (e.key === "g") { gotoNumber(); return; }
@@ -20887,7 +21024,7 @@ function deskPlace() {
 const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
-  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
+  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["loose", T("Loose ends")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
                ...(BOOT.local ? [["checkpoint", T("Checkpoint…")]] : []), ["-"],
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
@@ -20924,7 +21061,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menud
 function keysSheet() {
   const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
              ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
-             ["m", T("Maintenance")], ["o", T("the office, or back to the list")],
+             ["m", T("Maintenance")], ["l", T("Loose ends")], ["1–9 u", T("loose ends: tie that row, undo the last")], ["o", T("the office, or back to the list")],
              ["← → ↑ ↓ q w", T("in the office: choose, turn the room")], ["[ ]", T("in the office: the drawer or the piece beside")],
              ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
              ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
@@ -20954,6 +21091,7 @@ $("#rcOffice").textContent = T("office");
 $("#rcList").setAttribute("aria-pressed", "true");
 $("#dustBtn").textContent = T("dust off");
 $("#maintBtn").textContent = T("maintenance");
+$("#looseBtn").textContent = T("loose ends");
 $("#newBox").textContent = T("+ new");
 menuBar();
 deskPlace();
@@ -35514,6 +35652,384 @@ def cmd_monads(open_id=None):
     return 0
 
 
+# ================================================================ loose ends
+#
+# Most records of a base have no link at all, and the graph, the monads and the
+# office show links. Here each loose record is put beside the few it most
+# likely belongs with, and the observator says yes, or not. What is proposed
+# rests on something that can be shown: a name written in the other record, an
+# author, a gloss, a title, words few records have. Nothing is linked by
+# itself, nothing leaves this computer, and no word is guessed at.
+#
+# Kin reads every text once, looking for the names of the others, and is kept
+# until a text changes: a link made does not make it read again. What was
+# refused, or put aside, is kept as the visits are: a file per machine, merged
+# when read (seen_read).
+
+KIN_COLLS = ("people", "entries", "sources", "notes")   # health and the things of the house stay out
+KIN_SHOWN = 5                # suggestions shown for a record
+KIN_WORDS = 12               # the longest name looked for, in words
+KIN_LIKE = 2                 # of them, at most, the ones that only share words
+KIN_CLEAR = 0.2              # how clear a monad must be for shared words to say something
+KIN_COMMON = 30              # a name more records than this mention says less and less
+KIN_ASIDE_DAYS = 30          # a record put off comes back after this long
+KIN_SMALL = {"de", "da", "do", "das", "dos", "del", "della", "di", "e", "la", "van", "von", "der", "y"}
+
+
+def plain_words(text):
+    """The words of a text for comparing names: no case, accents or signs."""
+    text = unicodedata.normalize("NFKD", str(text or "").casefold())
+    return re.findall(r"[^\W_]+", "".join(c for c in text if not unicodedata.combining(c)))
+
+
+def author_as_name(a):
+    """'WIENER, Norbert' as the name of a person record: 'Norbert Wiener'.
+    What is not written that way ('BRASIL', 'ABNT') is an organization's."""
+    sur, comma, given = (x.strip() for x in str(a or "").partition(","))
+    small = lambda w: w.lower() if w.lower() in KIN_SMALL else "-".join(x.capitalize() for x in w.split("-"))
+    if sur.isupper() and (comma or len(sur) > 5):
+        sur = " ".join(small(w) for w in sur.split())
+    return (given + " " + sur) if comma and given else sur
+
+
+def author_surnames(s):
+    return {w[-1] for a in s.get("authors") or [] if (w := plain_words(a.partition(",")[0]))}
+
+
+def gloss_parts(e):
+    """A gloss in its senses: 'order, command (military)' -> three."""
+    return [p for p in re.split(r"[,;/()\[\]]|\d\.", e.get("gloss") or "") if p.strip()]
+
+
+class Kin:
+    """Pairs of records that name one another: `of[id]` lists (weight, from,
+    rel, to, reason). rel is "" when the words tell that two records belong
+    together but not how: then it is the observator who chooses the type.
+    `makes[id]` is a record that is missing: the author of two works or more
+    who has none, the gloss three words share and no concept holds, as
+    (weight, kind, name, [(id, whether it is only that)])."""
+
+    def __init__(self, data):
+        self.recs = {r["id"]: r for c in KIN_COLLS for r in data[c] if not r["id"].startswith("__")}
+        self.kind = {rid: kind_of(r) for rid, r in self.recs.items()}
+        self.names, self.first = {}, {}
+        for rid, r in self.recs.items():
+            for name in [r.get("name")] + [a.get("name") for a in r.get("aliases") or [] if isinstance(a, dict)]:
+                self.name(rid, r, plain_words(name))
+        found = [(rid, field, other, words) for rid, r in self.recs.items()
+                 for field, text in self.texts(r) for other, words in self.named_in(text, rid)]
+        often = collections.Counter(other for _r, _f, other, _w in found)
+        self.of, best = {}, {}
+        for rid, field, other, words in found:
+            got = self.pair(rid, field, other, words)
+            if got:
+                w, a, rel, b, why = got
+                n = often[other]
+                w *= 1.0 if field in ("authors", "gloss") or n <= KIN_COMMON else (KIN_COMMON / n) ** 0.5
+                if w > best.get((a, b), (0,))[0]:
+                    best[a, b] = (w, a, rel, b, why)
+        for one in best.values():
+            for end in (one[1], one[3]):
+                self.of.setdefault(end, []).append(one)
+        for l in self.of.values():
+            l.sort(key=lambda x: (-x[0], x[1], x[3]))
+        self.data, self.u, self.makes = data, None, self.missing()
+
+    def name(self, rid, r, words):
+        """A name worth looking for: a person's whole name, a concept's or an
+        organization's of four letters or more, a title of two words or more."""
+        k, n = self.kind[rid], len(words)
+        if k in ("form", "note") or not n or n > KIN_WORDS:
+            return
+        if (k == "source" or (k == "person" and not r.get("org"))) and (n < 2 or len(" ".join(words)) < 9):
+            return
+        if n == 1 and (len(words[0]) < 4 or words[0] in MONAD_STOP):
+            return
+        key = " ".join(words)
+        self.names.setdefault(key, [])
+        if rid not in self.names[key]:
+            self.names[key].append(rid)
+        self.first[words[0]] = max(n, self.first.get(words[0], 0))
+
+    def texts(self, r):
+        """(field, text) of what a record says; a form's notes are a dictionary's."""
+        k = self.kind[r["id"]]
+        if k == "source":
+            for a in r.get("authors") or []:
+                yield "authors", author_as_name(a)
+            yield "title", r.get("name")
+            yield "container", r.get("container")
+            yield "notes", r.get("notes")
+        elif k == "form":
+            yield "word", r.get("name")
+            for part in gloss_parts(r):
+                yield "gloss", part
+        elif k == "person":
+            yield "notes", r.get("notes_raw")
+            for i in r.get("interactions") or []:
+                yield "notes", i.get("text")
+        elif k == "note":
+            yield "title", r.get("name")
+            yield "notes", r.get("_body")
+        else:
+            yield "title", r.get("name")
+            yield "definition", r.get("gloss")
+            yield "notes", r.get("notes")
+
+    def named_in(self, text, own=""):
+        """[(id, words)]: the names a text of `own` holds, the longest at each
+        place; its own title does not hide the names inside it."""
+        w = plain_words(text)
+        out, i = [], 0
+        while i < len(w):
+            step = 1
+            for n in range(min(self.first.get(w[i], 0), len(w) - i), 0, -1):
+                ids = [x for x in self.names.get(" ".join(w[i:i + n]), ()) if x != own]
+                if ids:
+                    out += [(rid, (i, n, len(w))) for rid in ids]
+                    step = n
+                    break
+            i += step
+        return out
+
+    def pair(self, rid, field, other, words):
+        """(weight, from, rel, to, reason) of `other` being named in a field
+        of `rid`, or None when it says nothing."""
+        k, o, at = self.kind[rid], self.kind[other], self.recs[other]
+        i, n, size = words
+        name = at.get("name") or other
+        if field == "authors":
+            return None if o != "person" or n != size else (1.0, other, "author_of", rid, tr("named as its author"))
+        if k == "form":                              # its word or its gloss is the concept, whole
+            return (0.95 if field == "gloss" else 0.9, rid, "expresses", other,
+                    tr("its gloss is the concept's name") if field == "gloss" else tr("the same word")) \
+                if o == "concept" and n == size else None
+        if at.get("domain") and k in ("concept", "source", "note"):
+            return 0.85 if field == "title" else 0.6, rid, "in_domain", other, tr("“{name}” in its {field}", name=name, field=tr(field))
+        why = tr("“{name}” in its {field}", name=name, field=tr(field))
+        if field == "container":
+            return (0.9, rid, "part_of", other, tr("published in it")) if o == "source" and n == size else None
+        if field == "title" and k == o == "source":  # 'Curso de direito constitucional' is the title of many
+            mine, its = author_surnames(self.recs[rid]), author_surnames(at)
+            if mine and its and not mine & its:
+                return None if n == size else (0.5, rid, "", other, why)
+            if n < size:
+                return 0.75 if mine & its else 0.5, rid, "edition_of" if mine & its else "", other, why
+            if mine & its and year_of_source(self.recs[rid]) == year_of_source(at):
+                return 0.75, rid, "", other, tr("the same title, author and year: perhaps one record twice")
+            return 0.8 if mine & its else 0.6, rid, "edition_of", other, tr("the same title and author") if mine & its else tr("the same title")
+        if field == "title":
+            if n == size:
+                return 0.7, rid, "", other, tr("the same name")
+            if k == o == "concept":                  # 'legal system', 'sistema jurídico': a kind of system
+                return 0.8 if i == 0 or i + n == size else 0.5, rid, "specializes" if i == 0 or i + n == size else "", other, why
+            return 0.85, rid, "about", other, why
+        if o in ("person", "source") and k != "person":
+            return 0.65, rid, "cites", other, why
+        if k == "note" or (k == "source" and o == "concept"):
+            return 0.55, rid, "about", other, why
+        return 0.6 if field == "definition" else 0.5, rid, "", other, why
+
+    def missing(self):
+        """{id: the record it asks for}, see the class."""
+        authors, senses, out = {}, {}, {}
+        for rid, r in self.recs.items():
+            if self.kind[rid] == "source":
+                for a in r.get("authors") or []:
+                    name = author_as_name(a)
+                    key = " ".join(plain_words(name))
+                    if len(key) > 3 and not a.strip().startswith("p_") and key not in self.names:
+                        authors.setdefault(key, ("person" if "," in a else "org", name, []))[2].append((rid, True))
+            elif self.kind[rid] == "form":
+                parts = {" ".join(plain_words(p)): p.strip() for p in gloss_parts(r)}
+                for key, p in parts.items():
+                    if len(key) > 3 and key not in MONAD_STOP and key not in self.names:
+                        senses.setdefault(key, ("concept", p, []))[2].append((rid, len(parts) == 1))
+        for table, least, w in ((authors, 2, 0.85), (senses, 3, 0.6)):
+            for kind, name, ids in table.values():
+                if len(ids) >= least:
+                    one = (w + min(len(ids), 10) / 100, kind, name, ids)
+                    for rid, _only in ids:
+                        if one > out.get(rid, (0,)):
+                            out[rid] = one
+        return out
+
+    def like(self, rid):
+        """[(other, words)]: who shares rare words with it, as the monads see
+        it without the links, the names of authors aside; two forms, or two
+        people, are not told to belong together by a word."""
+        if self.u is None:
+            self.u = MonadIndex(dict(self.data, edges=[]))
+        k, by = self.kind[rid], lambda i: {w for a in self.recs[i].get("authors") or [] for w in plain_words(a)}
+        near = [(o, [w for w in self.u.shared(rid, o) if w not in by(rid) | by(o)][:3]) for o, x in self.u.perceive(rid)[:12]
+                if x >= KIN_CLEAR and not (k == self.kind[o] and k in ("form", "person"))]
+        return [x for x in near if x[1]]
+
+
+_KIN = {"key": None, "kin": None}
+
+
+def kin_of(data):
+    """The Kin of a vault (web_prepare first, for the drafts' texts), made
+    again only when a text did change: what a link save touches does not count."""
+    key = hash(tuple((r["id"], r.get("name"), r.get("gloss"), r.get("notes") or r.get("notes_raw"), r.get("_body"),
+                      str(r.get("authors")), r.get("container"), r.get("date"), str(r.get("aliases")), str(r.get("tags")),
+                      len(r.get("interactions") or ()), bool(r.get("domain")), bool(r.get("org")))
+                     for c in KIN_COLLS for r in data[c]))
+    if _KIN["key"] != key:
+        _KIN.update(key=key, kin=Kin(data))
+    return _KIN["kin"]
+
+
+def loose_queue(data, q="", coll=""):
+    """The records with no link among what the search and the tab leave, those
+    with something to go by, best first and one of each kind in turn; and how
+    many are loose, with or without."""
+    web_prepare(data)
+    kin, adj, marks = kin_of(data), graph_adjacency(data), seen_read("loose")
+    keep = None
+    if (q or "").strip() or coll in COLLS:
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        keep = {r["id"] for c in COLLS if scope in (None, c) for r in base[c]}
+    since = (datetime.now() - timedelta(days=KIN_ASIDE_DAYS)).isoformat(timespec="seconds")
+    per, loose = {}, 0
+    for rid, k in kin.kind.items():
+        if adj.get(rid) or (keep is not None and rid not in keep):
+            continue
+        loose += 1
+        if marks.get(rid, "") > since:
+            continue
+        w = max([x[0] for x in kin.of.get(rid, ()) if pair_key(x[1], x[3]) not in marks][:1]
+                + [kin.makes[rid][0] if rid in kin.makes and rid + "|make" not in marks else 0])
+        if w:
+            per.setdefault(k, []).append((-round(w, 2), kin.recs[rid].get("reg_n") or 0, rid))
+    turn = sorted((i, x[0], x[2]) for l in per.values() for i, x in enumerate(sorted(l)))
+    return [rid for _i, _w, rid in turn], loose
+
+
+def pair_key(a, b):
+    return "|".join(sorted((a, b)))
+
+
+def loose_rows(data, rid):
+    """What a record may be tied to: [{id, title, kind, sub, out, rel, why,
+    rels}], and the record that is missing, if one is ({make, name, ids}).
+    `out`: the link goes from the record to the other; `rels` are the types
+    that fit the two, each with its way."""
+    kin, adj, marks = kin_of(data), graph_adjacency(data), seen_read("loose")
+    if rid not in kin.recs:
+        return []
+    got, had = [], set(adj.get(rid, ())) | {rid}
+
+    def take(a, rel, b, why):
+        o = b if a == rid else a
+        if len(got) < KIN_SHOWN and o not in had and pair_key(a, b) not in marks:
+            had.add(o)
+            got.append((o, a == rid, rel, why))
+
+    for _w, a, rel, b, why in kin.of.get(rid, ()):
+        take(a, rel, b, why)
+    like = kin.like(rid)
+    doms = domain_index(data)
+    for o, words in like:                            # its domain, from those it resembles that have one
+        for d in doms["of"].get(o, ()):
+            if d in kin.recs and kin.kind[rid] != "person":
+                take(rid, "in_domain", d, tr("as “{name}”, which shares its words: {words}",
+                                             name=one_liner(label_any(kin.recs[o], data), 40), words=", ".join(words)))
+    for o, words in like[:KIN_LIKE]:
+        take(rid, "", o, tr("words in common: {words}", words=", ".join(words)))
+    idx, rows = by_id(data), []
+    for o, out, rel, why in got:
+        here, there = idx[rid], idx[o]
+        rels = [[r, rel_label(r), True] for r in typical_rels(here, there)]
+        rels += [[r, rel_label(r), False] for r in typical_rels(there, here) if r not in SYMMETRIC_RELS]
+        if [rel, out] not in [[r[0], r[2]] for r in rels]:
+            rel = ""
+        rows.append({"id": o, "title": one_liner(label_any(there, data), 90), "kind": web_kind(there),
+                     "sub": one_liner(list_row_text(there, data)[1], 70), "out": out, "rel": rel, "why": why, "rels": rels})
+    make = kin.makes.get(rid)
+    if make and rid + "|make" not in marks:
+        _w, kind, name, ids = make
+        rows.append({"make": kind, "name": name,
+                     "ids": [[i, one_liner(label_any(idx[i], data), 80), only or i == rid] for i, only in ids if i in idx]})
+    return rows
+
+
+def loose_make(kind, name, ids, gloss=""):
+    """The missing record, made and tied at once: a person or an organization
+    as the author of `ids`, or a concept those forms express. One of the same
+    name that exists already is used; a new concept says what it means, for a
+    gloss three words share may be three senses. Returns (vault, id)."""
+    stamp, name = _disk_stamp(), " ".join(str(name or "").split())
+    data = load_json()
+    idx, want = by_id(data), "form" if kind == "concept" else "source"
+    ids = [i for i in dict.fromkeys(str(x) for x in ids if isinstance(x, str)) if i in idx and kind_of(idx[i]) == want]
+    if kind not in ("person", "org", "concept") or not name:
+        raise ValueError(tr("It needs a name."))
+    if not ids:
+        raise ValueError(tr("Choose at least one record to tie to it."))
+    coll = "entries" if kind == "concept" else "people"
+    rec = next((r for r in data[coll] if plain_words(r.get("name")) == plain_words(name) and kind_of(r) in ("concept", "person")), None)
+    gloss = " ".join(str(gloss or "").split())
+    if rec is None and kind == "concept" and not gloss:
+        raise ValueError(tr("A concept needs a gloss: what it means, in a sentence."))
+    if rec is None:
+        rec = fix_entry({"kind": "concept", "name": name, "gloss": gloss}) if kind == "concept" else fix_person(blank_person(name, kind == "org"))
+        rec["id"] = new_id("concept", name, idx) if kind == "concept" else make_id(name, set(idx))
+    rec, rid, at = dict(rec), rec["id"], put_index(data)
+    touch(rec)
+
+    def tie(a, rel, b, why):
+        mine = edges_from(data, a)
+        if any(e.get("rel") == rel and e.get("to") == b for e in mine):
+            return mine
+        return mine + [{"from": a, "rel": rel, "to": b, "when": "", "why": why, "source": "", "certainty": "established"}]
+
+    if kind == "concept":
+        lines = put_record(data, coll, rec, at=at)
+        for i in ids:
+            form = dict(idx[i])
+            touch(form)
+            lines += put_record(data, "entries", form, tie(i, "expresses", rid, tr("its gloss is the concept's name")), at=at)
+    else:
+        links = edges_from(data, rid)
+        have = {e["to"] for e in links if e.get("rel") == "author_of"}
+        links = links + [e for i in ids if i not in have for e in tie(rid, "author_of", i, tr("named as its author"))[-1:]]
+        lines = put_record(data, coll, rec, links, at=at)
+    try:
+        guarded_write(data, stamp)
+    except EditRefused as exc:
+        raise WebConflict(str(exc))
+    log_many(lines)
+    return data, rid
+
+
+def web_loose(data, q, coll):
+    """The next loose record for the page, with what it may be tied to."""
+    ids, loose = loose_queue(data, q, coll)
+    if not ids:
+        return {"id": None, "message": tr("{n} loose here, and none has anything to go by.", n=loose) if loose
+                else tr("Nothing loose here.")}
+    return {"id": ids[0], "rows": loose_rows(data, ids[0]), "left": len(ids), "loose": loose}
+
+
+def web_loose_write(body):
+    """What the page says of a loose record: put off, a pair refused, or the
+    missing record to make. (A link is written as any other: /api/link.)"""
+    make = body.get("make")
+    if isinstance(make, dict):
+        data, rid = loose_make(str(make.get("kind") or ""), make.get("name"), make.get("ids") or [], make.get("gloss"))
+        return {"id": rid, "message": tr("Made and tied: {name}.", name=label_any(by_id(data)[rid], data)), "data": data}
+    ref = lambda k: str(body.get(k) or "")
+    known = by_id(load_json())
+    if ref("id") not in known or (ref("no") and ref("no") != "make" and ref("no") not in known):
+        raise ValueError(tr("Not found."))
+    key = ref("id") if not ref("no") else ref("id") + "|make" if ref("no") == "make" else pair_key(ref("id"), ref("no"))
+    seen_write({key: NOW()}, what="loose")
+    return {"ok": True}
+
+
 # ================================================================ timeline
 #
 # Everything with a date on one line of time (Ctrl+Shift+T, View › Timeline,
@@ -37118,6 +37634,42 @@ PT = {
     "--at takes a day: YYYY-MM-DD.": "--at leva um dia: AAAA-MM-DD.",
     "Maintenance": "Manutenção",
     "maintenance": "manutenção",
+    "Loose ends": "Pontas soltas",
+    "loose ends": "pontas soltas",
+    "{n} with something to go by, of {total} loose": "{n} com algum indício, de {total} soltos",
+    "{n} tied now": "{n} ligados agora",
+    "Nothing else to go by here.": "Nenhum outro indício aqui.",
+    "{n} words share a gloss no concept holds: make it and tie them": "{n} palavras têm uma glosa que nenhum conceito guarda: criar e ligar",
+    "{n} works by an author with no record: make it and tie them": "{n} obras de um autor sem registro: criar e ligar",
+    "make and tie": "criar e ligar",
+    "what it means, in a sentence": "o que significa, numa frase",
+    "A concept needs a gloss: what it means, in a sentence.": "Um conceito precisa de glosa: o que significa, numa frase.",
+    "tie": "ligar",
+    "undo": "desfazer",
+    "later": "depois",
+    "how?": "como?",
+    "not these two": "estes dois não",
+    "Choose how they belong together.": "Escolha como se ligam.",
+    "loose ends: tie that row, undo the last": "pontas soltas: ligar aquela linha, desfazer a última",
+    "a number, or a click on its thread: tie · u: undo · l: the next": "um número, ou um clique no fio: ligar · u: desfazer · l: o próximo",
+    "{n} loose here, and none has anything to go by.": "{n} soltos aqui, e nenhum tem indício.",
+    "Nothing loose here.": "Nada solto aqui.",
+    "named as its author": "indicado como autor",
+    "its gloss is the concept's name": "sua glosa é o nome do conceito",
+    "the same word": "a mesma palavra",
+    "“{name}” in its {field}": "“{name}” em: {field}",
+    "container": "publicação",
+    "title": "título",
+    "definition": "definição",
+    "published in it": "publicado nela",
+    "the same title, author and year: perhaps one record twice": "mesmo título, autor e ano: talvez um registro repetido",
+    "the same title and author": "mesmo título e autor",
+    "the same title": "mesmo título",
+    "the same name": "mesmo nome",
+    "as “{name}”, which shares its words: {words}": "como “{name}”, que tem as mesmas palavras: {words}",
+    "words in common: {words}": "palavras em comum: {words}",
+    "Choose at least one record to tie to it.": "Escolha ao menos um registro para ligar.",
+    "Made and tied: {name}.": "Criado e ligado: {name}.",
     "next": "próximo",
     "stop": "parar",
     "error": "erro",
