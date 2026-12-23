@@ -5531,15 +5531,15 @@ def canon(data, rid):
 # the latest visit winning. A visit is a card left open DUST_DWELL_MS, or one
 # opened by dust off; a save counts too (`updated_at`). Nothing in the JSON.
 
-SEEN_FILE = BASE / f"{STEM}.seen.{HOST}.json"
 DUST_DWELL_MS = 4000            # a card open this long was visited, not passed by
 DUST_OLD_DAYS = 30              # "unvisited for over a month", in the status line
 
 
-def seen_read():
-    """{id: when it was last visited, ISO} from every machine's file."""
+def seen_read(what="seen"):
+    """{id: when it was last visited, ISO} from every machine's file. `what`
+    "loose": what was put off or refused among the loose ends, kept the same way."""
     out = {}
-    for path in BASE.glob(f"{STEM}.seen.*.json"):
+    for path in BASE.glob(f"{STEM}.{what}.*.json"):
         if ".sync-conflict-" in path.name:
             continue
         try:
@@ -5553,12 +5553,13 @@ def seen_read():
     return out
 
 
-def seen_write(marks, keep=None):
+def seen_write(marks, keep=None, what="seen"):
     """Adds `marks` ({id: ISO}) to this machine's file, read again first so
     that nothing another Kustos on this machine wrote is lost; `keep` (ids)
     drops the visits of records that no longer exist."""
+    file = BASE / f"{STEM}.{what}.{HOST}.json"
     try:
-        cur = json.loads(SEEN_FILE.read_text(encoding="utf-8")).get("seen")
+        cur = json.loads(file.read_text(encoding="utf-8")).get("seen")
     except (OSError, ValueError, AttributeError):
         cur = None
     cur = cur if isinstance(cur, dict) else {}
@@ -5568,10 +5569,10 @@ def seen_write(marks, keep=None):
     if keep is not None:
         cur = {k: v for k, v in cur.items() if k in keep}
     try:
-        tmp = SEEN_FILE.with_suffix(".tmp")
+        tmp = file.with_suffix(".tmp")
         tmp.write_text(json.dumps({"host": HOST, "seen": cur}, ensure_ascii=False,
                                   separators=(",", ":")), encoding="utf-8")
-        tmp.replace(SEEN_FILE)
+        tmp.replace(file)
         return True
     except OSError:
         return False
@@ -14060,6 +14061,8 @@ def web_api(method, path, query, body):
             return 200, web_rels(load_json())
         if method == "GET" and path == "/api/maintenance":
             return 200, web_maintenance(load_json(), arg("q"), arg("coll"), arg("after"))
+        if method == "GET" and path == "/api/loose":
+            return 200, web_loose(load_json(), arg("q"), arg("coll"))
         if method == "GET" and path == "/api/dust":
             return 200, web_dust(load_json(), arg("q"), arg("coll"), arg("skip"))
         if method == "GET" and path == "/api/basemap":      # the outline of the Earth, from beside the program
@@ -14090,6 +14093,8 @@ def web_api(method, path, query, body):
             if rid and not rid.startswith("__") and by_id(load_json()).get(rid) is not None:
                 seen_write({rid: NOW()})
             return 200, {"ok": True}
+        if path == "/api/loose":               # a loose end put off, refused, or its missing record made
+            return 200, web_loose_write(body)
         if path == "/api/rels/save":           # settings: a base's own link type
             linktype_save({k: body.get(k) for k in ("rel", "from", "to", "label", "symmetric", "note")})
             return 200, {"rels": web_rels(load_json()), "message": tr("Saved.")}
@@ -35532,8 +35537,11 @@ def cmd_monads(open_id=None):
 KIN_COLLS = ("people", "entries", "sources", "notes")   # health and the things of the house stay out
 KIN_SHOWN = 5                # suggestions shown for a record
 KIN_WORDS = 12               # the longest name looked for, in words
+KIN_LIKE = 2                 # of them, at most, the ones that only share words
 KIN_CLEAR = 0.2              # how clear a monad must be for shared words to say something
 KIN_COMMON = 30              # a name more records than this mention says less and less
+KIN_ASIDE_DAYS = 30          # a record put off comes back after this long
+KIN_SMALL = {"de", "da", "do", "das", "dos", "del", "della", "di", "e", "la", "van", "von", "der", "y"}
 
 
 def plain_words(text):
@@ -35542,26 +35550,42 @@ def plain_words(text):
     return re.findall(r"[^\W_]+", "".join(c for c in text if not unicodedata.combining(c)))
 
 
-def author_given_first(a):
-    """'WIENER, Norbert' as a name is written in a text: 'Norbert WIENER'."""
-    sur, comma, given = a.partition(",")
-    return (given.strip() + " " + sur.strip()) if comma and given.strip() else a
+def author_as_name(a):
+    """'WIENER, Norbert' as the name of a person record: 'Norbert Wiener'.
+    What is not written that way ('BRASIL', 'ABNT') is an organization's."""
+    sur, comma, given = (x.strip() for x in str(a or "").partition(","))
+    small = lambda w: w.lower() if w.lower() in KIN_SMALL else "-".join(x.capitalize() for x in w.split("-"))
+    if sur.isupper() and (comma or len(sur) > 5):
+        sur = " ".join(small(w) for w in sur.split())
+    return (given + " " + sur) if comma and given else sur
+
+
+def author_surnames(s):
+    return {w[-1] for a in s.get("authors") or [] if (w := plain_words(a.partition(",")[0]))}
+
+
+def gloss_parts(e):
+    """A gloss in its senses: 'order, command (military)' -> three."""
+    return [p for p in re.split(r"[,;/()\[\]]|\d\.", e.get("gloss") or "") if p.strip()]
 
 
 class Kin:
     """Pairs of records that name one another: `of[id]` lists (weight, from,
     rel, to, reason). rel is "" when the words tell that two records belong
-    together but not how: then it is the observator who chooses the type."""
+    together but not how: then it is the observator who chooses the type.
+    `makes[id]` is a record that is missing: the author of two works or more
+    who has none, the gloss three words share and no concept holds, as
+    (weight, kind, name, [(id, whether it is only that)])."""
 
     def __init__(self, data):
         self.recs = {r["id"]: r for c in KIN_COLLS for r in data[c] if not r["id"].startswith("__")}
         self.kind = {rid: kind_of(r) for rid, r in self.recs.items()}
-        self.names, self.first, self.short = {}, {}, {}
+        self.names, self.first = {}, {}
         for rid, r in self.recs.items():
             for name in [r.get("name")] + [a.get("name") for a in r.get("aliases") or [] if isinstance(a, dict)]:
                 self.name(rid, r, plain_words(name))
         found = [(rid, field, other, words) for rid, r in self.recs.items()
-                 for field, text in self.texts(r) for other, words in self.named_in(text) if other != rid]
+                 for field, text in self.texts(r) for other, words in self.named_in(text, rid)]
         often = collections.Counter(other for _r, _f, other, _w in found)
         self.of, best = {}, {}
         for rid, field, other, words in found:
@@ -35577,7 +35601,7 @@ class Kin:
                 self.of.setdefault(end, []).append(one)
         for l in self.of.values():
             l.sort(key=lambda x: (-x[0], x[1], x[3]))
-        self.u = None
+        self.data, self.u, self.makes = data, None, self.missing()
 
     def name(self, rid, r, words):
         """A name worth looking for: a person's whole name, a concept's or an
@@ -35594,21 +35618,19 @@ class Kin:
         if rid not in self.names[key]:
             self.names[key].append(rid)
         self.first[words[0]] = max(n, self.first.get(words[0], 0))
-        if k == "person" and n > 1:                  # 'Beer, S.' names Stafford Beer, if no one else
-            self.short.setdefault((words[-1], words[0][0]), set()).add(rid)
 
     def texts(self, r):
         """(field, text) of what a record says; a form's notes are a dictionary's."""
         k = self.kind[r["id"]]
         if k == "source":
             for a in r.get("authors") or []:
-                yield "authors", a
+                yield "authors", author_as_name(a)
             yield "title", r.get("name")
             yield "container", r.get("container")
             yield "notes", r.get("notes")
         elif k == "form":
             yield "word", r.get("name")
-            for part in re.split(r"[,;/()\[\]]|\d\.", r.get("gloss") or ""):
+            for part in gloss_parts(r):
                 yield "gloss", part
         elif k == "person":
             yield "notes", r.get("notes_raw")
@@ -35622,14 +35644,15 @@ class Kin:
             yield "definition", r.get("gloss")
             yield "notes", r.get("notes")
 
-    def named_in(self, text):
-        """[(id, words)]: the names a text holds, the longest at each place."""
+    def named_in(self, text, own=""):
+        """[(id, words)]: the names a text of `own` holds, the longest at each
+        place; its own title does not hide the names inside it."""
         w = plain_words(text)
         out, i = [], 0
         while i < len(w):
             step = 1
             for n in range(min(self.first.get(w[i], 0), len(w) - i), 0, -1):
-                ids = self.names.get(" ".join(w[i:i + n]))
+                ids = [x for x in self.names.get(" ".join(w[i:i + n]), ()) if x != own]
                 if ids:
                     out += [(rid, (i, n, len(w))) for rid in ids]
                     step = n
@@ -35644,7 +35667,7 @@ class Kin:
         i, n, size = words
         name = at.get("name") or other
         if field == "authors":
-            return None if o != "person" else (1.0, other, "author_of", rid, tr("named as its author"))
+            return None if o != "person" or n != size else (1.0, other, "author_of", rid, tr("named as its author"))
         if k == "form":                              # its word or its gloss is the concept, whole
             return (0.95 if field == "gloss" else 0.9, rid, "expresses", other,
                     tr("its gloss is the concept's name") if field == "gloss" else tr("the same word")) \
@@ -35654,9 +35677,18 @@ class Kin:
         why = tr("“{name}” in its {field}", name=name, field=tr(field))
         if field == "container":
             return (0.9, rid, "part_of", other, tr("published in it")) if o == "source" and n == size else None
+        if field == "title" and k == o == "source":  # 'Curso de direito constitucional' is the title of many
+            mine, its = author_surnames(self.recs[rid]), author_surnames(at)
+            if mine and its and not mine & its:
+                return None if n == size else (0.5, rid, "", other, why)
+            if n < size:
+                return 0.75 if mine & its else 0.5, rid, "edition_of" if mine & its else "", other, why
+            if mine & its and year_of_source(self.recs[rid]) == year_of_source(at):
+                return 0.75, rid, "", other, tr("the same title, author and year: perhaps one record twice")
+            return 0.8 if mine & its else 0.6, rid, "edition_of", other, tr("the same title and author") if mine & its else tr("the same title")
         if field == "title":
-            if n == size:                            # two records of one name
-                return (0.8, rid, "edition_of", other, tr("the same title")) if k == o == "source" else (0.7, rid, "", other, tr("the same name"))
+            if n == size:
+                return 0.7, rid, "", other, tr("the same name")
             if k == o == "concept":                  # 'legal system', 'sistema jurídico': a kind of system
                 return 0.8 if i == 0 or i + n == size else 0.5, rid, "specializes" if i == 0 or i + n == size else "", other, why
             return 0.85, rid, "about", other, why
@@ -35666,18 +35698,200 @@ class Kin:
             return 0.55, rid, "about", other, why
         return 0.6 if field == "definition" else 0.5, rid, "", other, why
 
-    def initials(self):
-        """Authors written with an initial, when one person only answers to it."""
+    def missing(self):
+        """{id: the record it asks for}, see the class."""
+        authors, senses, out = {}, {}, {}
         for rid, r in self.recs.items():
-            if self.kind[rid] != "source":
-                continue
-            for a in r.get("authors") or []:
-                sur, comma, given = a.partition(",")
-                w, g = plain_words(sur), plain_words(given)
-                if comma and w and g and len(g[0]) == 1:
-                    who = self.short.get((w[-1], g[0]), ())
-                    if len(who) == 1:
-                        yield rid, next(iter(who)), a
+            if self.kind[rid] == "source":
+                for a in r.get("authors") or []:
+                    name = author_as_name(a)
+                    key = " ".join(plain_words(name))
+                    if len(key) > 3 and not a.strip().startswith("p_") and key not in self.names:
+                        authors.setdefault(key, ("person" if "," in a else "org", name, []))[2].append((rid, True))
+            elif self.kind[rid] == "form":
+                parts = {" ".join(plain_words(p)): p.strip() for p in gloss_parts(r)}
+                for key, p in parts.items():
+                    if len(key) > 3 and key not in MONAD_STOP and key not in self.names:
+                        senses.setdefault(key, ("concept", p, []))[2].append((rid, len(parts) == 1))
+        for table, least, w in ((authors, 2, 0.85), (senses, 3, 0.6)):
+            for kind, name, ids in table.values():
+                if len(ids) >= least:
+                    one = (w + min(len(ids), 10) / 100, kind, name, ids)
+                    for rid, _only in ids:
+                        if one > out.get(rid, (0,)):
+                            out[rid] = one
+        return out
+
+    def like(self, rid):
+        """[(other, words)]: who shares rare words with it, as the monads see
+        it without the links, the names of authors aside; two forms, or two
+        people, are not told to belong together by a word."""
+        if self.u is None:
+            self.u = MonadIndex(dict(self.data, edges=[]))
+        k, by = self.kind[rid], lambda i: {w for a in self.recs[i].get("authors") or [] for w in plain_words(a)}
+        near = [(o, [w for w in self.u.shared(rid, o) if w not in by(rid) | by(o)][:3]) for o, x in self.u.perceive(rid)[:12]
+                if x >= KIN_CLEAR and not (k == self.kind[o] and k in ("form", "person"))]
+        return [x for x in near if x[1]]
+
+
+_KIN = {"key": None, "kin": None}
+
+
+def kin_of(data):
+    """The Kin of a vault (web_prepare first, for the drafts' texts), made
+    again only when a text did change: what a link save touches does not count."""
+    key = hash(tuple((r["id"], r.get("name"), r.get("gloss"), r.get("notes") or r.get("notes_raw"), r.get("_body"),
+                      str(r.get("authors")), r.get("container"), r.get("date"), str(r.get("aliases")), str(r.get("tags")),
+                      len(r.get("interactions") or ()), bool(r.get("domain")), bool(r.get("org")))
+                     for c in KIN_COLLS for r in data[c]))
+    if _KIN["key"] != key:
+        _KIN.update(key=key, kin=Kin(data))
+    return _KIN["kin"]
+
+
+def loose_queue(data, q="", coll=""):
+    """The records with no link among what the search and the tab leave, those
+    with something to go by, best first and one of each kind in turn; and how
+    many are loose, with or without."""
+    web_prepare(data)
+    kin, adj, marks = kin_of(data), graph_adjacency(data), seen_read("loose")
+    keep = None
+    if (q or "").strip() or coll in COLLS:
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        keep = {r["id"] for c in COLLS if scope in (None, c) for r in base[c]}
+    since = (datetime.now() - timedelta(days=KIN_ASIDE_DAYS)).isoformat(timespec="seconds")
+    per, loose = {}, 0
+    for rid, k in kin.kind.items():
+        if adj.get(rid) or (keep is not None and rid not in keep):
+            continue
+        loose += 1
+        if marks.get(rid, "") > since:
+            continue
+        w = max([x[0] for x in kin.of.get(rid, ()) if pair_key(x[1], x[3]) not in marks][:1]
+                + [kin.makes[rid][0] if rid in kin.makes and rid + "|make" not in marks else 0])
+        if w:
+            per.setdefault(k, []).append((-round(w, 2), kin.recs[rid].get("reg_n") or 0, rid))
+    turn = sorted((i, x[0], x[2]) for l in per.values() for i, x in enumerate(sorted(l)))
+    return [rid for _i, _w, rid in turn], loose
+
+
+def pair_key(a, b):
+    return "|".join(sorted((a, b)))
+
+
+def loose_rows(data, rid):
+    """What a record may be tied to: [{id, title, kind, sub, out, rel, why,
+    rels}], and the record that is missing, if one is ({make, name, ids}).
+    `out`: the link goes from the record to the other; `rels` are the types
+    that fit the two, each with its way."""
+    kin, adj, marks = kin_of(data), graph_adjacency(data), seen_read("loose")
+    if rid not in kin.recs:
+        return []
+    got, had = [], set(adj.get(rid, ())) | {rid}
+
+    def take(a, rel, b, why):
+        o = b if a == rid else a
+        if len(got) < KIN_SHOWN and o not in had and pair_key(a, b) not in marks:
+            had.add(o)
+            got.append((o, a == rid, rel, why))
+
+    for _w, a, rel, b, why in kin.of.get(rid, ()):
+        take(a, rel, b, why)
+    like = kin.like(rid)
+    doms = domain_index(data)
+    for o, words in like:                            # its domain, from those it resembles that have one
+        for d in doms["of"].get(o, ()):
+            if d in kin.recs and kin.kind[rid] != "person":
+                take(rid, "in_domain", d, tr("as “{name}”, which shares its words: {words}",
+                                             name=one_liner(label_any(kin.recs[o], data), 40), words=", ".join(words)))
+    for o, words in like[:KIN_LIKE]:
+        take(rid, "", o, tr("words in common: {words}", words=", ".join(words)))
+    idx, rows = by_id(data), []
+    for o, out, rel, why in got:
+        here, there = idx[rid], idx[o]
+        rels = [[r, rel_label(r), True] for r in typical_rels(here, there)]
+        rels += [[r, rel_label(r), False] for r in typical_rels(there, here) if r not in SYMMETRIC_RELS]
+        if [rel, out] not in [[r[0], r[2]] for r in rels]:
+            rel = ""
+        rows.append({"id": o, "title": one_liner(label_any(there, data), 90), "kind": web_kind(there),
+                     "sub": one_liner(list_row_text(there, data)[1], 70), "out": out, "rel": rel, "why": why, "rels": rels})
+    make = kin.makes.get(rid)
+    if make and rid + "|make" not in marks:
+        _w, kind, name, ids = make
+        rows.append({"make": kind, "name": name,
+                     "ids": [[i, one_liner(label_any(idx[i], data), 80), only or i == rid] for i, only in ids if i in idx]})
+    return rows
+
+
+def loose_make(kind, name, ids):
+    """The missing record, made and tied at once: a person or an organization
+    as the author of `ids`, or a concept those forms express. One of the same
+    name that exists already is used. Returns (vault, id)."""
+    stamp, name = _disk_stamp(), " ".join(str(name or "").split())
+    data = load_json()
+    idx, want = by_id(data), "form" if kind == "concept" else "source"
+    ids = [i for i in dict.fromkeys(str(x) for x in ids if isinstance(x, str)) if i in idx and kind_of(idx[i]) == want]
+    if kind not in ("person", "org", "concept") or not name:
+        raise ValueError(tr("It needs a name."))
+    if not ids:
+        raise ValueError(tr("Choose at least one record to tie to it."))
+    coll = "entries" if kind == "concept" else "people"
+    rec = next((r for r in data[coll] if plain_words(r.get("name")) == plain_words(name) and kind_of(r) in ("concept", "person")), None)
+    if rec is None:
+        rec = fix_entry({"kind": "concept", "name": name}) if kind == "concept" else fix_person(blank_person(name, kind == "org"))
+        rec["id"] = new_id("concept", name, idx) if kind == "concept" else make_id(name, set(idx))
+    rec, rid, at = dict(rec), rec["id"], put_index(data)
+    touch(rec)
+
+    def tie(a, rel, b, why):
+        mine = edges_from(data, a)
+        if any(e.get("rel") == rel and e.get("to") == b for e in mine):
+            return mine
+        return mine + [{"from": a, "rel": rel, "to": b, "when": "", "why": why, "source": "", "certainty": "established"}]
+
+    if kind == "concept":
+        lines = put_record(data, coll, rec, at=at)
+        for i in ids:
+            form = dict(idx[i])
+            touch(form)
+            lines += put_record(data, "entries", form, tie(i, "expresses", rid, tr("its gloss is the concept's name")), at=at)
+    else:
+        links = edges_from(data, rid)
+        have = {e["to"] for e in links if e.get("rel") == "author_of"}
+        links = links + [e for i in ids if i not in have for e in tie(rid, "author_of", i, tr("named as its author"))[-1:]]
+        lines = put_record(data, coll, rec, links, at=at)
+    try:
+        guarded_write(data, stamp)
+    except EditRefused as exc:
+        raise WebConflict(str(exc))
+    log_many(lines)
+    return data, rid
+
+
+def web_loose(data, q, coll):
+    """The next loose record for the page, with what it may be tied to."""
+    ids, loose = loose_queue(data, q, coll)
+    if not ids:
+        return {"id": None, "message": tr("{n} loose here, and none has anything to go by.", n=loose) if loose
+                else tr("Nothing loose here.")}
+    return {"id": ids[0], "rows": loose_rows(data, ids[0]), "left": len(ids), "loose": loose}
+
+
+def web_loose_write(body):
+    """What the page says of a loose record: put off, a pair refused, or the
+    missing record to make. (A link is written as any other: /api/link.)"""
+    make = body.get("make")
+    if isinstance(make, dict):
+        data, rid = loose_make(str(make.get("kind") or ""), make.get("name"), make.get("ids") or [])
+        return {"id": rid, "message": tr("Made and tied: {name}.", name=label_any(by_id(data)[rid], data)), "data": data}
+    ref = lambda k: str(body.get(k) or "")
+    known = by_id(load_json())
+    if ref("id") not in known or (ref("no") and ref("no") != "make" and ref("no") not in known):
+        raise ValueError(tr("Not found."))
+    key = ref("id") if not ref("no") else ref("id") + "|make" if ref("no") == "make" else pair_key(ref("id"), ref("no"))
+    seen_write({key: NOW()}, what="loose")
+    return {"ok": True}
 
 
 # ================================================================ timeline
