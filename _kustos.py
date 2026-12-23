@@ -157,6 +157,7 @@ USAGE
 """
 
 import base64
+import collections
 import hashlib
 import hmac
 import json
@@ -35512,6 +35513,171 @@ def cmd_monads(open_id=None):
     root.monads = MonadView(root, load_json, start_id=open_id)
     root.mainloop()
     return 0
+
+
+# ================================================================ loose ends
+#
+# Most records of a base have no link at all, and the graph, the monads and the
+# office show links. Here each loose record is put beside the few it most
+# likely belongs with, and the observator says yes, or not. What is proposed
+# rests on something that can be shown: a name written in the other record, an
+# author, a gloss, a title, words few records have. Nothing is linked by
+# itself, nothing leaves this computer, and no word is guessed at.
+#
+# Kin reads every text once, looking for the names of the others, and is kept
+# until a text changes: a link made does not make it read again. What was
+# refused, or put aside, is kept as the visits are: a file per machine, merged
+# when read (seen_read).
+
+KIN_COLLS = ("people", "entries", "sources", "notes")   # health and the things of the house stay out
+KIN_SHOWN = 5                # suggestions shown for a record
+KIN_WORDS = 12               # the longest name looked for, in words
+KIN_CLEAR = 0.2              # how clear a monad must be for shared words to say something
+KIN_COMMON = 30              # a name more records than this mention says less and less
+
+
+def plain_words(text):
+    """The words of a text for comparing names: no case, accents or signs."""
+    text = unicodedata.normalize("NFKD", str(text or "").casefold())
+    return re.findall(r"[^\W_]+", "".join(c for c in text if not unicodedata.combining(c)))
+
+
+def author_given_first(a):
+    """'WIENER, Norbert' as a name is written in a text: 'Norbert WIENER'."""
+    sur, comma, given = a.partition(",")
+    return (given.strip() + " " + sur.strip()) if comma and given.strip() else a
+
+
+class Kin:
+    """Pairs of records that name one another: `of[id]` lists (weight, from,
+    rel, to, reason). rel is "" when the words tell that two records belong
+    together but not how: then it is the observator who chooses the type."""
+
+    def __init__(self, data):
+        self.recs = {r["id"]: r for c in KIN_COLLS for r in data[c] if not r["id"].startswith("__")}
+        self.kind = {rid: kind_of(r) for rid, r in self.recs.items()}
+        self.names, self.first, self.short = {}, {}, {}
+        for rid, r in self.recs.items():
+            for name in [r.get("name")] + [a.get("name") for a in r.get("aliases") or [] if isinstance(a, dict)]:
+                self.name(rid, r, plain_words(name))
+        found = [(rid, field, other, words) for rid, r in self.recs.items()
+                 for field, text in self.texts(r) for other, words in self.named_in(text) if other != rid]
+        often = collections.Counter(other for _r, _f, other, _w in found)
+        self.of, best = {}, {}
+        for rid, field, other, words in found:
+            got = self.pair(rid, field, other, words)
+            if got:
+                w, a, rel, b, why = got
+                n = often[other]
+                w *= 1.0 if field in ("authors", "gloss") or n <= KIN_COMMON else (KIN_COMMON / n) ** 0.5
+                if w > best.get((a, b), (0,))[0]:
+                    best[a, b] = (w, a, rel, b, why)
+        for one in best.values():
+            for end in (one[1], one[3]):
+                self.of.setdefault(end, []).append(one)
+        for l in self.of.values():
+            l.sort(key=lambda x: (-x[0], x[1], x[3]))
+        self.u = None
+
+    def name(self, rid, r, words):
+        """A name worth looking for: a person's whole name, a concept's or an
+        organization's of four letters or more, a title of two words or more."""
+        k, n = self.kind[rid], len(words)
+        if k in ("form", "note") or not n or n > KIN_WORDS:
+            return
+        if (k == "source" or (k == "person" and not r.get("org"))) and (n < 2 or len(" ".join(words)) < 9):
+            return
+        if n == 1 and (len(words[0]) < 4 or words[0] in MONAD_STOP):
+            return
+        key = " ".join(words)
+        self.names.setdefault(key, [])
+        if rid not in self.names[key]:
+            self.names[key].append(rid)
+        self.first[words[0]] = max(n, self.first.get(words[0], 0))
+        if k == "person" and n > 1:                  # 'Beer, S.' names Stafford Beer, if no one else
+            self.short.setdefault((words[-1], words[0][0]), set()).add(rid)
+
+    def texts(self, r):
+        """(field, text) of what a record says; a form's notes are a dictionary's."""
+        k = self.kind[r["id"]]
+        if k == "source":
+            for a in r.get("authors") or []:
+                yield "authors", a
+            yield "title", r.get("name")
+            yield "container", r.get("container")
+            yield "notes", r.get("notes")
+        elif k == "form":
+            yield "word", r.get("name")
+            for part in re.split(r"[,;/()\[\]]|\d\.", r.get("gloss") or ""):
+                yield "gloss", part
+        elif k == "person":
+            yield "notes", r.get("notes_raw")
+            for i in r.get("interactions") or []:
+                yield "notes", i.get("text")
+        elif k == "note":
+            yield "title", r.get("name")
+            yield "notes", r.get("_body")
+        else:
+            yield "title", r.get("name")
+            yield "definition", r.get("gloss")
+            yield "notes", r.get("notes")
+
+    def named_in(self, text):
+        """[(id, words)]: the names a text holds, the longest at each place."""
+        w = plain_words(text)
+        out, i = [], 0
+        while i < len(w):
+            step = 1
+            for n in range(min(self.first.get(w[i], 0), len(w) - i), 0, -1):
+                ids = self.names.get(" ".join(w[i:i + n]))
+                if ids:
+                    out += [(rid, (i, n, len(w))) for rid in ids]
+                    step = n
+                    break
+            i += step
+        return out
+
+    def pair(self, rid, field, other, words):
+        """(weight, from, rel, to, reason) of `other` being named in a field
+        of `rid`, or None when it says nothing."""
+        k, o, at = self.kind[rid], self.kind[other], self.recs[other]
+        i, n, size = words
+        name = at.get("name") or other
+        if field == "authors":
+            return None if o != "person" else (1.0, other, "author_of", rid, tr("named as its author"))
+        if k == "form":                              # its word or its gloss is the concept, whole
+            return (0.95 if field == "gloss" else 0.9, rid, "expresses", other,
+                    tr("its gloss is the concept's name") if field == "gloss" else tr("the same word")) \
+                if o == "concept" and n == size else None
+        if at.get("domain") and k in ("concept", "source", "note"):
+            return 0.85 if field == "title" else 0.6, rid, "in_domain", other, tr("“{name}” in its {field}", name=name, field=tr(field))
+        why = tr("“{name}” in its {field}", name=name, field=tr(field))
+        if field == "container":
+            return (0.9, rid, "part_of", other, tr("published in it")) if o == "source" and n == size else None
+        if field == "title":
+            if n == size:                            # two records of one name
+                return (0.8, rid, "edition_of", other, tr("the same title")) if k == o == "source" else (0.7, rid, "", other, tr("the same name"))
+            if k == o == "concept":                  # 'legal system', 'sistema jurídico': a kind of system
+                return 0.8 if i == 0 or i + n == size else 0.5, rid, "specializes" if i == 0 or i + n == size else "", other, why
+            return 0.85, rid, "about", other, why
+        if o in ("person", "source") and k != "person":
+            return 0.65, rid, "cites", other, why
+        if k == "note" or (k == "source" and o == "concept"):
+            return 0.55, rid, "about", other, why
+        return 0.6 if field == "definition" else 0.5, rid, "", other, why
+
+    def initials(self):
+        """Authors written with an initial, when one person only answers to it."""
+        for rid, r in self.recs.items():
+            if self.kind[rid] != "source":
+                continue
+            for a in r.get("authors") or []:
+                sur, comma, given = a.partition(",")
+                w, g = plain_words(sur), plain_words(given)
+                if comma and w and g and len(g[0]) == 1:
+                    who = self.short.get((w[-1], g[0]), ())
+                    if len(who) == 1:
+                        yield rid, next(iter(who)), a
 
 
 # ================================================================ timeline
