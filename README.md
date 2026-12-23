@@ -55,9 +55,13 @@ the path finder with its steps written out.
    and opens it in Firefox (or in your browser, when Firefox is not there); a
    second double-click reuses the page already served. The page has the
    timeline, the logbook, the monads, reading mode, dust off and the link
-   types too (the menu `⋯`). `_kustos_tk.cmd` opens the Tk window, the
-   program as it was before the page (`_kustos_logbook.cmd` its logbook).
-   Both can be open on the same base. The empty
+   types too (the menu `⋯`). `_kustos.cmd` is the only launcher: with a
+   word it runs that instead -- `_kustos.cmd tk` the Tk window, the program
+   as it was before the page, `_kustos.cmd logbook` its logbook,
+   `_kustos.cmd service`, `_kustos.cmd backup`, `_kustos.cmd doctor`...
+   (`_kustos.cmd help` lists them). Windows open without a console, the other
+   commands print in the console they were typed in. Both the page and the
+   window can be open on the same base. The empty
    folder will be the locus of files.
    On Windows you can also make a shortcut to `pythonw.exe "<folder>\_kustos.py"` with
    `kustos.ico` as its icon (`python tools/make_icon.py` draws it) and pin it to the
@@ -302,7 +306,7 @@ It refuses any folder it did not make, so it never touches a real base.
   recordings live in `%LOCALAPPDATA%\Kustos`, outside the synced folder and
   the backup: they can always be downloaded and made again. Latin is read
   with an Italian voice and ancient Greek with a modern Greek one.
-- **Peritia, the skills panel** (`_kustos_peritia.cmd`, **View › Skills (Peritia)**,
+- **Peritia, the skills panel** (`_kustos.cmd peritia`, **View › Skills (Peritia)**,
   or `python _kustos.py peritia`): the *Skills* page of the web version below,
   served by the same server with the same protections — `/skills` beside the
   base at `/`, reached from the base's menu, with **← Kustos** back. A record
@@ -318,8 +322,8 @@ It refuses any folder it did not make, so it never touches a real base.
   live in `_kustos.json` beside the rest, link to any record, and go through
   the same log and conflict merge, but outside the register. A skill saved
   over a version that changed on disk is refused and the current one
-  reloaded. `_kustos_peritia.html` is a read-only snapshot, rewritten on every
-  change; a `_peritia.json` from the panel's standalone days can be imported.
+  reloaded. No snapshot of the panel is written beside the base; a
+  `_peritia.json` from the panel's standalone days can be imported.
 - **Behind a login, for your own devices** (`python _kustos.py web --serve`):
   the same web version, long-running, asking for a password and a 6-digit
   code from an authenticator app before anything else. Meant to be reached
@@ -347,17 +351,17 @@ It refuses any folder it did not make, so it never touches a real base.
 
   **Always on, from your phone** (Windows): with Tailscale installed and
   signed in on the machine (MagicDNS and HTTPS certificates on, in its admin
-  console), run **`_kustos_serve.cmd`** in the Kustos folder. It asks for the
+  console), run **`_kustos.cmd service`** in the Kustos folder. It asks for the
   password if none is set, makes `web --serve` start at every login of that
   Windows user, in the background (a scheduled task, *Kustos web*), allows
   the machine's Tailscale address, puts `tailscale serve` in front of it and
   checks that the login answers; it ends with the address to open on the
   phone, `https://<machine>.<tailnet>.ts.net` (Tailscale on there too; *https*,
-  not http). `_kustos_serve.cmd status` says whether it runs and lists the
+  not http). `_kustos.cmd service status` says whether it runs and lists the
   last logins; `stop`, `start` and `remove` do what they say. Updating the
   program (`tools\update-instance.cmd`) restarts it on the new version.
   Never `tailscale funnel`: that would open it to the internet.
-- **Encrypted backup, every day** (Windows: **`_kustos_backup.cmd`** in the
+- **Encrypted backup, every day** (Windows: **`_kustos.cmd backup`** in the
   Kustos folder). It uses [restic](https://restic.net), installed once with
   `winget install restic.restic`, which encrypts on this computer before
   anything is written and keeps dated versions. The setup asks where the
@@ -373,7 +377,7 @@ It refuses any folder it did not make, so it never touches a real base.
   is read back to check it, and once a month the latest version is restored
   into a temporary folder, checked by the doctor and deleted — a backup that
   was never restored is only a hope. If backups stop or fail, the window says
-  so when it opens. `_kustos_backup.cmd status` shows the last backups,
+  so when it opens. `_kustos.cmd backup status` shows the last backups,
   checks and restore tests; `run`, `test` and `remove` do what they say.
   To bring a backup back by hand: `restic -r <folder> restore latest --target
   <empty folder>`.
@@ -389,7 +393,35 @@ It refuses any folder it did not make, so it never touches a real base.
   records it holds; a click puts its words in the search (`kind:concept`,
   `dom:c_…`, `due:2026-12-20`, `is:todo`, `circle:none`…), a second takes
   them out.
-  Its menu (`⋯`) also opens the **timeline** (everything dated, in lanes,
+  On a desk (900 px and wider) the page wears the window's look: a menu bar
+  (File, Base, View, Help) and the INDEX bar on top, the rail with the
+  collections (and the people's dates coming up in the next 45 days, from
+  their birthday:/death: tags), the list as one line a row (its next rows
+  come by themselves as it is scrolled), the card's fields between rules,
+  the interface in the theme's monospace and the text in Times New Roman, and
+  the status line at the bottom; a phone keeps the page as it was.
+  The INDEX bar's *list | graph* turns the card's pane into the **graph of
+  the cut**: what the rail and the search leave, with the links among it (at
+  most 300, the most linked); without a search, the base cut by its eight
+  larger domains, an island each around the domain. Records that stay keep
+  their places as the cut changes; a record with no link inside the cut rests
+  on the strip below; *one step out* brings the neighbours outside, dashed. A
+  row of the list lights its disc and a disc its row; a click chooses, a
+  double click opens, a click on a domain cuts by it.
+  The window's daily tools are on the page too: a record's `⋯` (its history,
+  its id changed, its id, nº or link line copied, its files opened on this
+  computer; the files are also listed on the card), Base › Bulk entries
+  (people, concepts with or without their forms, forms, sources), Base ›
+  Import sources (CSL-JSON, BibTeX, BibLaTeX or RIS, from Zotero, Mendeley or a library; a file dropped on the page does the same) and Export sources (ABNT, BibTeX, CSL-JSON) or
+  drafts (downloaded by the browser), Base › Check structure; `j` / `k` go
+  through the list, `g` to a register number; the backup's warning shows on
+  opening.
+  **Maintenance** (`m`, the INDEX bar's box or Base › Maintenance) goes
+  through what the doctor finds wrong as dust off goes through the unvisited:
+  each press opens the next record of the list that has an error (then a
+  warning), with what is wrong shown above its card, also while it is edited;
+  a record fixed and saved drops out.
+  Its menu (`⋯`, or the menu bar) also opens the **timeline** (everything dated, in lanes,
   following the search: the wheel zooms, dragging moves, a click opens;
   Home, `t` today, `r` when registered), the **logbook** (the register page
   by page, every number in it, or a collection in the index's order, with
@@ -408,7 +440,9 @@ It refuses any folder it did not make, so it never touches a real base.
   saving goes the same way — register, log, mirror — so both can be used on
   the same base. A record changed on disk since the page opened it (in the
   window, or synced from another machine) is not overwritten without asking.
-  The menu opens the health report and the body map.
+  The menu opens the health report and the body map inside the page
+  (`#health`, `#corpus`), made by the server when asked; the report has a
+  *Print* button.
   The **link graph** is there too (*Graph* on a record, or *Link graph* in the
   menu): the same records, letters and springs as the window's, with Conway's
   life first — a lit record turns to inverse video and its links to other lit
@@ -429,6 +463,40 @@ It refuses any folder it did not make, so it never touches a real base.
   it. Under the buttons a row of letters counts each type, and a tap hides
   it or brings it back (on a phone, only the letter and the count). (The
   replay of the logs is still only in the window.)
+- **The office** (`o`, the *office* box beside *list* and *graph*, View ›
+  Office, `python _kustos.py office`): the base as a room, every record a file
+  in it, in whichever palette is on. Sources stand on bookcases, verba is a
+  card catalogue, people are in filing cabinets, health has its own cabinet,
+  drafts are in the desk's drawers, things on a shelf; there are as many
+  pieces as the base needs. One camera shows it as a floor plan, as a room or
+  face on (*plan*, *room*, *front*): drag turns it, the wheel comes closer.
+  Click a piece, then a drawer (or let the wheel take you there and back): the
+  wheel or the arrows thumb through its files, `[` `]` go to the drawer or the
+  piece beside. Enter opens a file: its folder comes to stand beside the room
+  with the record's own card, to read, to tick, and to edit and save there (`e`,
+  or a click on a field's name, or two on its text, here as in the list).
+  *New*, *Delete* and *tie to…* (choose the other file wherever it is) work
+  without leaving the room, and a new file goes to its place when saved.
+  The office is the registry itself, not a page beside it: the index on its
+  left lists the drawer or the bookcase you stand before (with a search, all it
+  finds), a row under the pointer lights its file and a file its row, the rail
+  leads to a collection's furniture, and the card follows the file you look at
+  unless you are editing. *Threads* draws the open file's links across the room,
+  the small plan in the corner says where you are and takes you elsewhere, the
+  path above it goes back up, and so does the browser's Back. *list* and
+  *office* (`o`) are two views of the same record, and the graph, the timeline
+  or the map return to the office when they were opened from it. Enter in the
+  search walks from one find to the next. The clock opens the timeline, the
+  terminal the link graph, the map the map, the blackboard the practice, the
+  figure the body map, the book the logbook, the glass dish the cell.
+  What it shows is what is so: a file is as thick as its links are many, and
+  dusty after a month without a visit. *Round* is the day's errands (a late
+  task, one thing the doctor found, the three files longest unvisited), each
+  marked by a diamond in the room and done when it is really done; then the
+  desk lamp is lit. In the room the arrows choose a piece and Enter goes to it.
+  *Arrange* moves and turns the furniture (`R`), sizes the room and adds
+  pieces of your own; the layout is saved in the base, so every machine has
+  the same office.
 - **Geographic location (GEO)**: every card but the draft's has a GEO field.
   Write a point as a GPS or a map shows it, latitude then longitude in decimal
   degrees (WGS 84), with a label after it if you like, one point per line:
@@ -487,7 +555,7 @@ It refuses any folder it did not make, so it never touches a real base.
   is re-observed, and the criteria that keep coming back without a concept of
   their own ("make it a concept").
 - **Proposals**: what comes into the base without being typed here -- an
-  import of sources from Zotero or any CSL-JSON or BibTeX file (`python
+  import of sources from Zotero or any CSL-JSON, BibTeX or RIS file (`python
   _kustos.py import [zotero] <file>`, which is also how a research agent's
   output comes in) and the bulk entry's concepts with their forms (`name |
   gloss: form (lang)`) -- is born a *proposal*: a new record is not signed,
@@ -571,11 +639,14 @@ It refuses any folder it did not make, so it never touches a real base.
   *medications* (dose, frequency, since/until, prescriber, purpose),
   *activities and habits* (aim and a diary of sessions) and *events*
   (consultations, exams, symptoms, procedures, vaccines). A minimalist
-  Vitruvian body map shows the systems involved. **Base › Health report** (or
-  `python _kustos.py health`) writes `_kustos_health.html` with two views:
+  Vitruvian body map shows the systems involved (**Base › Body map**, or
+  `python _kustos.py corpus`). **Base › Health report** (or
+  `python _kustos.py health`) opens, inside Kustos, a report with two views:
   *Consultation* (medications in use, latest values with their status, recent
   events, current activities) and *Follow-up* (trends, sessions per week, full
-  history); printing prints the view on screen.
+  history); **Print** prints the view on screen, to paper or to a PDF, when
+  you need it. Both are made on request and framed in the page: no HTML file
+  with health data is written beside the base.
 - **Res, the things of the house**: an *item* is a thing you own — its
   category (furniture, electronics, tools, books… or your own), how many,
   where it is in the home (`home › office › shelf 2`), its status (in use,
@@ -639,16 +710,16 @@ It refuses any folder it did not make, so it never touches a real base.
   a readable width. There, `Ctrl+F` shows what the search finds in a small list
   under it — the index's own results — chosen with ↑ ↓ (or the mouse) and
   opened with Enter, Esc to put it away, without leaving the wide card.
-- **Corridor and rooms**: a card is a corridor -- its name (which wraps
-  instead of being cut, with the id above it), its short fields, and a door
-  for each long field (NOTES, GLOSS, LOG, TASKS, LINKS, URLS...). A closed
-  door is one line: the field's title and what is inside (`+  NOTES  8 lines
-  · first line…`). A click on it opens the room alone, over the whole card,
-  with the text at the card's height -- the only thing that may scroll; what
-  belongs to the field comes with it (the LOG's `+ log`), and the LOG opens
-  on the newest. The title (`‹  NOTES  record's name`) or Esc goes back to
-  the corridor. Every record opens with its doors closed; a save keeps you
-  in the room.
+- **Drawers**: on a card in the window, the long fields (NOTES, a draft's
+  TEXT, LOG) are a preview: two lines, with the number of words beside the
+  title (`NOTES  240 words  ›`). A click on the preview, the title or the size
+  opens the whole text beside the card, in the pane THREADS uses
+  (Ctrl+Shift+G, the record's links), one at a time; it is edited there, and
+  the preview follows. The LOG opens on its newest lines. Esc, × or another
+  click on the title closes it, and THREADS comes back if it was on. Opening
+  another record keeps the drawer on the same field of its card. **View ›
+  Long fields in drawers** turns this off: each field then shows whole on the
+  card. A long name wraps instead of being cut.
 - **Search**, the "indexer": results come in alphabetic order, paged, each with its register number, with operators of search:
 
   ```
@@ -703,29 +774,44 @@ ABNT citations stay in Portuguese, as the standard itself is.
 ## Command lines (optional)
 
 ```
+python _kustos.py app [id]              the Tk window, on a record (also: tk)
 python _kustos.py doctor                data-health check
 python _kustos.py doctor --observe [--days N]   the audit of the observing (read-only)
+python _kustos.py checkpoint [name]     before changing the program: dated copies in _kustos_old/
+python _kustos.py cell [new [seed] | trace [days]] [--at YYYY-MM-DD]   the cell that lives on the base
 python _kustos.py rename <old_id> <new_id> [--apply] [--force]   a new id, everything repointed
 python _kustos.py set <id> FIELD=value ... [--apply] [--force]   change fields from the shell
+python _kustos.py files [id]            the files of _kustos_files/, by record
+python _kustos.py domains [--links [--apply] [--force]]   the domains and how many concepts each holds
+python _kustos.py rels [--promote … | --remove REL | --merge OLD NEW [--apply]]   the link types
+python _kustos.py real-dates [apply [order]]   log entries whose text starts with a date
+python _kustos.py normalize             inline #tags and dates -> tags (people)
 python _kustos.py search <texto>
 python _kustos.py cite <id|texto> [abnt|abnt-autor-data|bibtex|csl-json|bruto]  pulls citation from source
 python _kustos.py export [bibtex|csl|abnt] [arquivo]
 python _kustos.py geojson [--all] [file]   every GEO as one GeoJSON file
 python _kustos.py map [id]                  every GEO on one map, offline (read-only)
+python _kustos.py graph [id]                the links as a living graph (read-only)
+python _kustos.py timeline [id]             everything dated, on one line of time (read-only)
+python _kustos.py monads [id]               what records share without links (read-only)
 python _kustos.py ledger [hledger|beancount] [file]   the accounts as a double-entry journal
 python _kustos.py observator [p_id|name]   who signs this instance; with an argument, chooses
 python _kustos.py sign | verify            OpenPGP signatures over the logs (GnuPG, optional)
-python _kustos.py import [zotero] <export.json|.bib>   sources, as proposals
+python _kustos.py import [zotero] <export.json|.bib|.ris>   sources, as proposals
 python _kustos.py sign-proposals [<id> … | --all]    sign proposals; alone, list them
 python _kustos.py export --observator [<p_id>] <file.json>   the observator's monad, for comparing
 python _kustos.py compare <file.json> [<file2.json>]   this base (or a file) against a monad (read-only)
-python _kustos.py mirror | corpus | merge | history <id> | replay
+python _kustos.py mirror | merge | history <id> | replay
+python _kustos.py corpus | health          the body map, the health report, inside Kustos
+python _kustos.py office                   the base as a room of files, inside Kustos
+python _kustos.py upgrade | migrate        an older base brought up to date; the old personne + verba files
 python _kustos.py reobserve <id>           a record's observations: who, when, what changed
 python _kustos.py observe                  how much is observed again; criteria without a concept
 python _kustos.py logbook                  the base as a logbook (read-only)
 python _kustos.py peritia [--no-open] [--port N]   the web version, opened on its Skills page
 python _kustos.py web [--stay] [--no-open] [--port N] [--browser firefox|edge]   the whole base, in the browser
 python _kustos.py web --serve [--port N] [--allow-host NAME]   the same, behind a login
+python _kustos.py voices [list LANG | get LANG [VOICE] | make [LANG] | remove LANG]   Piper's voices for Practice
 python _kustos.py passwd [--no-code | --status | --logout-all | --remove]
 python _kustos.py service [install | status | stop | start | restart | remove]   Windows: web --serve at every login
 python _kustos.py backup [setup | run | status | test | remove]   Windows: an encrypted backup every day (restic)
@@ -781,10 +867,14 @@ empty repository folder gives an empty base (and `doctor` passes on it).
 language (`tr`), common, the collections (**people** `p_`, **verba**
 `c_`/`f_` concepts and forms, **sources** `s_`, **corpus** `h_` health
 records, **notes** `n_` — shown as "drafts", **res** `r_` things), geo, observator,
-observations, then file, register, conflicts, lock, doctor, monad files, mirror, search,
-history, migration, upgrade, citation, health report, peritia, web, themes, motion,
-the Tk `*Card` editors, `App` (the main window), `BookView` (the logbook), the
-`cmd_*` functions and `main()`, and finally the `PT` dict.
+observations, file, register, conflicts, lock, doctor, editing from the shell,
+checkpoint, cellula, monad files, mirror, search, history, migration, upgrade,
+citation, body map (the page's `#corpus`), health report, peritia, practice,
+web, themes, motion, cards (the Tk `*Card` editors), body map (Tk) (the same
+figure and plates on a Canvas), window (`App`, the main window), livro
+(`BookView`, the logbook), graph, monads, timeline, map, app (`cmd_app` and
+`main()`), and finally Portuguese (the `PT` dict). Most `cmd_*` functions sit
+in the section they belong to.
 
 Ideas that span several sections:
 
@@ -878,6 +968,22 @@ Ideas that span several sections:
   `cmd_ledger` writes hledger or beancount (`ledger_transactions`,
   `ledger_journal`, names made ASCII by `ledger_component`); check a change
   to it with a script that sums each transaction per commodity.
+- **Checkpoint** (`# ==== checkpoint`, `checkpoint [name]`, Base ›
+  Checkpoint… on the page, on the serving computer only): before a round of
+  changes to the program, a dated copy of `_kustos.py` and `_kustos.json` in
+  `_kustos_old/` (`before-<name>.<stamp>`) and the doctor's count to start
+  from. It copies the JSON's bytes once they parse, so it is safe while
+  Kustos is open; it never overwrites or deletes.
+- **Cellula** (`# ==== cellula`, `cell`, Base › Cellula on the page): a
+  simulated cell rebuilt on every run, day by day since its birth, from the
+  logs, the base and the visit files -- no running state, so every machine
+  sees the same cell. One arc of membrane per collection; linked, sourced and
+  visited work feeds an arc, orphans, cold records and loose links wear it
+  down; when its own reading says an arc will cross `CELL_LIMIT` within
+  `CELL_HORIZON` days it asks for next steps, naming records. It writes only
+  `CELL_FILE` (birth, once) and this machine's `CELL_VISITS`. A run replays
+  every log (about a second on a real base): keep it out of anything that
+  runs on every save or keystroke.
 - **Monads** (`# ==== monads`): read-only view; `MonadIndex` weighs shared words
   and links, `MonadView` draws them with no lines. `MONAD_COLLS` keeps health,
   drafts and res out, also as bridges between records; keep it that way. To measure its
@@ -885,6 +991,32 @@ Ideas that span several sections:
   With more than one observator in view, `mark_signers` shows a dashed ring
   (one oval per disc, `colour_signers`' colours) on records signed by another
   than the base's observator, and `lay_legend` the legend; the page has no monads.
+- **The office** (`# ---- the office`, before `web_api`, and in the page
+  `LB` and the `lb*` functions; routes `#lib`, `#lib/<id>`,
+  `#lib/@<piece>`, `#lib/@<piece>.<drawer>`): `office_files` is
+  one row per record (kind, name, links, days unvisited, the doctor's mark,
+  domain) and what the round is made of; `web_office` sends it only when
+  `office_stamp` (the file on disk and the day) differs from the page's
+  `have`, so a search costs only its `hits`. The layout is `ui.office`, read
+  as untrusted by `office_layout`. On the page: `lbBuild` makes the furniture
+  from the files (`lbCabinets`, `lbCases`) and `LB.at` says where each file
+  is; `lbAim` gives the camera for a level (0 room, 1 piece, 2 drawer) and
+  `lbEase` goes there. The camera is orthographic: `lbAxes` turns a piece's
+  own axes into screen vectors, `lbQuad` and `lbText` draw on its planes, so a
+  new piece is a function of `LBD` in its own metres; `lbOrder` works out
+  what hides what from the floor plan. `lbPaint` runs only while something
+  moves; spines are drawn a tone at a time, with letters only on the piece in
+  front. The folder (`#lbdos`) stands beside the canvas and holds the page's own
+  `renderRecord` and `renderEdit` (`recBox` says where; `LB.dos` is its record,
+  or `"new"`), at any level; `go("r/…")` and `go("new/…")` while the office is
+  open come to `lbTravel` and `lbNew` instead, so dust off, maintenance and
+  every link work in it unchanged. `lbPlace` gives `renderRows` the index of
+  the place, `lbFollow` keeps the card with the file looked at (never while
+  `S.edit`), `lbSign` writes the address once a move has settled (nothing else
+  touches the history) and `lbTo` reads it back, `lbEnter` and `lbLeave` pass
+  the open record between the list and the office. Colours come from `gColors`, shades are
+  dithers of the ink (`lbTone`; fewer dots, not more, on a phosphor). Time a
+  change on 5 000 invented records.
 - **Practice** (`# ==== practice`, the web app's `#practice`): `drill_items`
   makes an item of a concept in one language (its forms that `express` it) or
   of a gloss (forms linked to no concept, same language and gloss);
@@ -967,13 +1099,13 @@ Ideas that span several sections:
   the plain `web` (the window's, Peritia's) working without a login, and keep
   every server on 127.0.0.1. Test with `LOCALAPPDATA` pointed at a scratch
   folder, never at a real one.
-  `cmd_service` (`_kustos_serve.cmd`) makes it start at every Windows login: a
+  `cmd_service` (`_kustos.cmd service`) makes it start at every Windows login: a
   scheduled task (`SERVICE_TASK`, PowerShell scripts `PS_*` that get their
   values as `$env:KUSTOS_*`, never spliced in), `--allow-host` the machine's
   MagicDNS name (`tailscale_name`), `tailscale serve --bg 8484` in front, and
   `serve_answers` to check the login answers. Test it with `run_ps`,
   `run_tailscale` and `sys.platform` stood in for.
-- **The backup** (`cmd_backup`, `_kustos_backup.cmd`): restic, never crypto
+- **The backup** (`cmd_backup`, `_kustos.cmd backup`): restic, never crypto
   of our own. `BACKUP_FILE` (under `%LOCALAPPDATA%\Kustos`) holds the
   repository and its password sealed by `seal` (Windows DPAPI, ctypes);
   `backup_run` is what the daily task (`BACKUP_TASK`) runs: backup, then
@@ -1128,18 +1260,18 @@ Ideas that span several sections:
 - **Long texts are markdown**: `textfield(..., pages=True)` (every NOTES and the
   draft's text) gets `MarkdownKeys`, and `fit(opening=True)` paints it before
   it is measured. The text stored stays plain.
-- **Rooms** (`make_room`, beside `textfield`): every field that `autogrow`
-  grows is a room. Its door is the title packed just before it (a hint in
-  the title's font may sit between); `room_isolate` takes everything else of
-  the card out of view, level by level, and `room_restore` puts it back as it
-  was; `room_fill` gives the text the card's height (`t.room_lines`, read by
-  `autogrow`'s cap). `close_rooms` runs on every `open_record`: a new record
-  closes every door, the same record (a save, a draft getting its id) keeps
-  the open one open. Cards are no longer paged (`long_text` is always
-  continuous) and nothing caps a field's height but `ROOM_MAX_LINES`. The
-  NAME is `NameField`, a Text that answers the Entry calls the cards make;
-  it is made on first use, since Tkinter is imported only when a window
-  opens.
+- **Drawers** (`# ---- drawers`, in `App`): `make_drawer` gives a long field
+  its drawer (`textfield(..., pages=True)` does it for every NOTES and a
+  draft's TEXT, the cards for their LOG). On the card the field is a preview
+  of `DRAWER_ROWS` lines, set by `autogrow`'s cap; `drawer_open` shows the
+  whole text in the pane THREADS uses. The text there is a Tk peer of the
+  card's field (`PeerText`, made on first use by `drawer_peer`): the same
+  text, so there is nothing to copy back before a save. `drawer_follow` runs
+  when a record opens and moves the open drawer to the same field of the new
+  card, or closes it. `ui.drawers` is written only when off; the field then
+  shows whole, up to `FIELD_MAX_LINES`. The NAME is `NameField`, a Text that
+  answers the Entry calls the cards make; it is made on first use, as
+  `PeerText` is, since Tkinter is imported only when a window opens.
 - **Motion** (`# ==== motion`): the timings are constants there, and `tween`
   follows the clock. Animate a tag's colour, not a Text's options: `configure`
   on a Text costs ~20 times as much per frame.
@@ -1207,9 +1339,7 @@ The rules, in order:
 4. Commit with an English message ending in
    `Co-Authored-By: Claude <noreply@anthropic.com>`, then push.
 5. Copy to the instance (`tools\update-instance.cmd`, or copy
-   `_kustos.py`, `_kustos.cmd`, `_kustos_tk.cmd`, `_kustos_logbook.cmd`, `_kustos_peritia.cmd`,
-   `_kustos_serve.cmd`, `_kustos_backup.cmd`, `kustos.ico`,
-   `kustos_basemap.json`) **only when
+   `_kustos.py`, `_kustos.cmd`, `kustos.ico`, `kustos_basemap.json`) **only when
    Kustos is closed** — check that no `python`/`pythonw` process is running, or
    ask the owner — then verify the copies match (ignoring CRLF/LF). The
    always-on `web --serve` (task *Kustos web*) does not count: it holds nothing
@@ -1220,6 +1350,13 @@ Force pushes are run by the owner, not by Claude.
 
 ### Conventions
 
+- **Everything runs in Kustos.** One program, `_kustos.py`, and one launcher,
+  `_kustos.cmd`, which only finds Python and passes its words on. A new tool
+  is a command of `_kustos.py` (dispatched in `main()`, listed in the module
+  docstring and under *Command lines*) and, when it is for daily use, an item
+  of the page too; never a script, a `.cmd` or a second program beside them.
+  A tool that grew outside is brought in the same way (`checkpoint` and
+  `cell` were).
 - Code, comments, commit messages and docs are in **English**. Portuguese is an
   optional interface language: strings go through `tr(...)` and their
   translation into the `PT` dict at the end of the file. A `tr` placeholder must
@@ -1238,9 +1375,10 @@ Force pushes are run by the owner, not by Claude.
   there on every system); do not switch wheel handlers on Enter/Leave --
   a click could leave one off.
   Over a card the vertical wheel scrolls the card, whatever field is under
-  the pointer; an open room's text, the one field that may scroll inside,
-  scrolls with the wheel once the card is at its end (a new gesture, so one
-  that only reaches the end does not spill into it); `text_wheel`
+  the pointer; a field that holds more than it shows (a drawer's preview)
+  scrolls inside with the wheel only once the card is at its end (a new
+  gesture, so one that only reaches the end does not spill into it), and an
+  open drawer, beside the card, scrolls by itself; `text_wheel`
   replaces Tk's own Text wheel so a card's field never scrolls by itself, and
   a `TCombobox` has no wheel at all -- it changed a record's type in passing
   (`python tools/dropdown_check.py <folder>` lists, read-only from the logs,

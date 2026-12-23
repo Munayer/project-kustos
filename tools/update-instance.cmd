@@ -37,7 +37,7 @@ for %%I in ("%TARGET%\.") do if /i "%%~fI"=="%CD%" (
 )
 
 rem Here: any python running _kustos.py, or whose command line cannot be read,
-rem except the always-on web app (web --serve, see _kustos_serve.cmd): it holds
+rem except the always-on web app (web --serve, see _kustos.cmd service): it holds
 rem nothing unsaved and is restarted on the new program after the copy.
 rem On another computer: a lock file under a day old, the age _kustos.py
 rem itself trusts. If the check itself fails, nothing is copied either.
@@ -56,12 +56,16 @@ python -m py_compile _kustos.py || (
     exit /b 1
 )
 
-for %%F in (_kustos.py _kustos.cmd _kustos_tk.cmd _kustos_logbook.cmd _kustos_peritia.cmd _kustos_serve.cmd _kustos_backup.cmd kustos.ico kustos_basemap.json) do (
+for %%F in (_kustos.py _kustos.cmd kustos.ico kustos_basemap.json) do (
     copy /y "%%F" "%TARGET%\" >nul || (
         echo Could not copy %%F; the folder may be half updated. Run this again.
         pause
         exit /b 1
     )
+)
+rem the launchers that _kustos.cmd took in (tk, logbook, peritia, service, backup)
+for %%F in (_kustos_tk.cmd _kustos_logbook.cmd _kustos_peritia.cmd _kustos_serve.cmd _kustos_backup.cmd) do (
+    if exist "%TARGET%\%%F" del "%TARGET%\%%F" && echo Removed %%F: now _kustos.cmd does it
 )
 >"%SAVED%" echo %TARGET%
 echo Program copied to %TARGET%

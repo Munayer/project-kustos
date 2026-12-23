@@ -19,7 +19,6 @@ FILES (all side by side, same prefix)
                                   made by `sign` (optional).
     _kustos.lock.<machine>.json   "Open over there" notice. Removed on close.
     _kustos_mirror.md             Readable mirror (Obsidian, phone).
-    _kustos_peritia.html          Skills panel, read-only snapshot (Peritia).
     _kustos.geojson               Every GEO, made by `geojson` on request only.
     _kustos_conflicts/            *.sync-conflict-* already merged. Nothing is deleted.
     _kustos_files/                A record's files, named by its id: s_3f9a2c1e.pdf,
@@ -44,7 +43,7 @@ View › Language (stored as ui.lang in the JSON).
 
 USAGE
     python _kustos.py                 open the window
-    python _kustos.py app [id]        open the window on a record
+    python _kustos.py app [id]        open the window on a record (also: tk)
     python _kustos.py logbook         the base as a logbook (read-only)
     python _kustos.py graph [id]      the links as a living graph (read-only)
     python _kustos.py timeline [id]   everything dated, on one line of time (read-only)
@@ -61,13 +60,20 @@ USAGE
                                       the web app's password and authenticator code
     python _kustos.py service [install | status | stop | start | restart | remove]
                                       Windows: web --serve at every login, with
-                                      `tailscale serve` in front (_kustos_serve.cmd)
+                                      `tailscale serve` in front (_kustos.cmd service)
     python _kustos.py backup [setup | run | status | test | remove]
                                       Windows: an encrypted backup every day, with
-                                      restic (_kustos_backup.cmd)
+                                      restic (_kustos.cmd backup)
     python _kustos.py voices [list LANG | get LANG [VOICE] | make [LANG] | remove LANG]
                                       Piper's voices for Practice (pip install piper-tts)
     python _kustos.py doctor          check the structure, change nothing
+    python _kustos.py checkpoint [name]
+                                      before a round of changes to the program: a dated
+                                      copy of _kustos.py and _kustos.json in _kustos_old/
+                                      and the doctor's count to start from
+    python _kustos.py cell [new [seed] | trace [days]] [--at YYYY-MM-DD]
+                                      the cell (cellula) that lives on the base, and
+                                      what it asks for; `new` gives birth, once per base
     python _kustos.py doctor --observe [--days N]
                                       the audit of the observing, read-only: what was
                                       re-observed, forms in conflict, criteria without a
@@ -84,8 +90,9 @@ USAGE
                                       log entries whose text starts with a date:
                                       list them, or move that date into the entry
     python _kustos.py mirror          rebuild the markdown mirror
-    python _kustos.py corpus          rebuild the body map (HTML) and open it
-    python _kustos.py health          make the health report (HTML) and open it
+    python _kustos.py corpus          open the body map, in the web app
+    python _kustos.py health          open the health report, in the web app
+    python _kustos.py office          open the office: the base as a room of files
     python _kustos.py search <text>   literal search across the collections
     python _kustos.py cite <id|text> [abnt|abnt-autor-data|bibtex|csl-json|bruto]
     python _kustos.py export [bibtex|csl|abnt] [file]
@@ -105,9 +112,9 @@ USAGE
     python _kustos.py ledger [hledger|beancount] [file]
                                       the accounts (res) as a plain-text journal, in
                                       double entry (_kustos.ledger / _kustos.beancount)
-    python _kustos.py import [zotero] <export.json|.bib>
-                                      sources from Zotero or any CSL-JSON / BibTeX file
-                                      (a research agent's output too): as proposals
+    python _kustos.py import [zotero] <export.json|.bib|.ris>
+                                      sources from Zotero or any CSL-JSON / BibTeX / RIS
+                                      file (a research agent's output too): as proposals
     python _kustos.py import <notes.md>   "- Name. Notes" -> people
     python _kustos.py merge           merge *.sync-conflict-* now
     python _kustos.py history <id>    versions of a record, from the logs
@@ -2295,6 +2302,54 @@ def source_from_csl(item):
     return s
 
 
+RIS_TYPE = {"JOUR": "article-journal", "JFULL": "article-journal", "MGZN": "article-magazine",
+            "NEWS": "article-newspaper", "BOOK": "book", "EBOOK": "book", "EDBOOK": "book",
+            "CHAP": "chapter", "ECHAP": "chapter", "THES": "thesis", "CONF": "paper-conference",
+            "CPAPER": "paper-conference", "RPRT": "report", "ELEC": "webpage", "WEB": "webpage",
+            "BLOG": "post-weblog", "STAT": "legislation", "BILL": "bill", "CASE": "legal_case"}
+RIS_LINE_RE = re.compile(r"^([A-Z][A-Z0-9])  -( (.*))?$")
+
+
+def sources_from_ris(text):
+    """RIS (Zotero, Mendeley, EndNote and the libraries' exports) -> source
+    records, through the CSL-JSON reader: each record from TY to ER."""
+    out, cur = [], None
+    for line in text.splitlines():
+        m = RIS_LINE_RE.match(line.rstrip())
+        if not m:
+            continue
+        tag, val = m.group(1), (m.group(3) or "").strip()
+        if tag == "TY":
+            cur = {"type": RIS_TYPE.get(val, "document"), "author": [], "editor": []}
+            continue
+        if cur is None:
+            continue
+        if tag == "ER":
+            out.append(source_from_csl(cur))
+            cur = None
+        elif tag in ("AU", "A1", "A2", "ED") and val:
+            family, _c, given = val.partition(",")
+            who = {"family": family.strip(), "given": given.strip()} if given.strip() else {"literal": val}
+            cur["author" if tag in ("AU", "A1") else "editor"].append(who)
+        elif tag in ("TI", "T1") and val:
+            cur.setdefault("title", val)
+        elif tag in ("T2", "JO", "JF", "BT") and val:
+            cur.setdefault("container-title", val)
+        elif tag in ("PY", "Y1", "DA") and val and "issued" not in cur:
+            parts = [int(x) for x in re.findall(r"\d+", val)[:3] if x]
+            if parts:
+                cur["issued"] = {"date-parts": [parts]}
+        elif tag in ("SP", "EP") and val:
+            cur["page"] = (cur.get("page", "") + ("-" if tag == "EP" and cur.get("page") else "") + val)
+        else:
+            key = {"PB": "publisher", "CY": "publisher-place", "VL": "volume", "IS": "issue",
+                   "ET": "edition", "DO": "DOI", "UR": "URL", "SN": "ISBN", "LA": "language",
+                   "AB": "abstract", "N2": "abstract", "N1": "note"}.get(tag)
+            if key and val:
+                cur[key] = (cur[key] + "\n" + val) if key == "note" and cur.get(key) else cur.get(key) or val
+    return out
+
+
 BIB_ENTRY_RE = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,(.*?)\n\}", re.S)
 BIB_FIELD_RE = re.compile(r"(\w+)\s*=\s*(\{(?:[^{}]|\{[^{}]*\})*\}|\"[^\"]*\"|[^,\n]+)\s*,?")
 
@@ -2313,9 +2368,11 @@ def sources_from_bibtex(text):
                         "name": f.get("title", "")})
         s["authors"] = [a.strip() for a in re.split(r"\s+and\s+", f.get("author", ""))
                         if a.strip()]
-        s["date"] = f.get("year", "")
-        s["container"] = f.get("journal") or f.get("booktitle") or ""
+        s["date"] = f.get("year", "") or f.get("date", "")          # BibLaTeX: date
+        s["container"] = f.get("journal") or f.get("journaltitle") or f.get("booktitle") or ""
         s["publisher"] = f.get("publisher") or f.get("school") or f.get("institution") or ""
+        if f.get("location") and not f.get("address"):              # BibLaTeX: location
+            f["address"] = f["location"]
         for k in ("address", "edition", "volume", "number", "pages", "doi", "url",
                   "urldate", "isbn", "issn", "language", "note"):
             v = f.get(k, "")
@@ -7187,6 +7244,500 @@ def cmd_set(rest):
     return 1 if edit_report(before, load_json()) else 0
 
 
+# ================================================================ checkpoint
+#
+# Before a round of changes to the program (a change block): a dated copy of
+# _kustos.py and _kustos.json in _kustos_old/, and the doctor's count to
+# start from. Safe while Kustos is open: write_json only ever replaces the
+# JSON whole, so the copy is one saved state. Nothing is overwritten or
+# deleted; undoing is copying the program back by hand.
+
+def checkpoint(name=""):
+    """Takes the copies; returns the lines to show."""
+    name = re.sub(r"[^\w-]", "", name or "")[:40] or "checkpoint"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    OLD_DIR.mkdir(exist_ok=True)
+    py = OLD_DIR / f"{STEM}.before-{name}.{stamp}.py"
+    js = OLD_DIR / f"{STEM}.before-{name}.{stamp}.json"
+    if py.exists() or js.exists():
+        raise ValueError(tr("A checkpoint of that name was taken this very second; try again."))
+    raw = None
+    for _ in range(3):              # a save between the read and the check: read again
+        raw = JSON_FILE.read_bytes() if JSON_FILE.exists() else b""
+        try:
+            json.loads(raw or b"{}")
+            break
+        except ValueError:
+            raw = None
+            time.sleep(0.2)
+    if raw is None:
+        raise ValueError(tr("The base could not be read whole; nothing was copied."))
+    shutil.copy2(Path(__file__).resolve(), py)
+    js.write_bytes(raw)
+    errors, warnings = check(load_json())
+    lines = [tr("Copies in {folder}:", folder=OLD_DIR.name), "  " + py.name, "  " + js.name, "",
+             tr("The doctor to start from: {e} errors, {w} warnings.", e=len(errors), w=len(warnings)), "",
+             tr("To undo the program: copy {copy} back over {stem}.py (Kustos closed).", copy=py.name, stem=STEM)]
+    others = other_locks()
+    if others:
+        lines += ["", tr("Also open on: ") + ", ".join(o.get("host") or "?" for o in others)]
+    return lines
+
+
+def cmd_checkpoint(rest):
+    try:
+        print("\n" + "\n".join(checkpoint(rest[0] if rest else "")) + "\n")
+    except (OSError, ValueError) as e:
+        print(e)
+        return 1
+    return 0
+
+
+# ================================================================ cellula
+#
+# A simulated cell that lives on the base: a coarse-grained autopoietic model
+# (after Varela, Maturana & Uribe 1974, and McMullin 2004) with adaptivity
+# (Di Paolo 2005). The membrane is a ring of segments, one arc per
+# collection. Inside it a catalyst turns substrate into links, and the links
+# repair the membrane; holes let the catalyst leak, so a torn membrane
+# repairs itself more slowly. That closed loop is the cell.
+#
+# The base is its environment. Linked, sourced and visited work feeds the arc
+# of its collection; disorder in that collection (orphans, cold records,
+# links without a reason) wears the arc down, and fresh records left unlinked
+# are undigested intake that slows the catalyst. When its own reading of the
+# trend says an arc will cross its limit soon, the cell asks for next steps,
+# naming the records.
+#
+# One shared organism: the cell keeps no running state. Every run rebuilds
+# it, day by day since its birth, from what every machine already shares --
+# the logs, the base and the visit files -- so the same files give the same
+# cell anywhere. It does not die: neglect makes it wither towards a dormant
+# core, food brings it back, slowly. An empty collection has no arc.
+#
+# Files: CELL_FILE (birth: seed and day, written once by `cell new`) and
+# CELL_VISITS (the days of the visits this machine saw; the seen files keep
+# only each record's last visit). Nothing else is written; the JSON and the
+# logs are only read. From the corpus it reads reading dates, never values.
+
+CELL_FILE = BASE / f"{STEM}.cell.json"
+CELL_VISITS = BASE / f"{STEM}.cell.visits.{HOST}.json"
+
+CELL_SEGS = 6           # membrane segments per arc
+CELL_STEPS = 24         # integration steps per day
+CELL_LIMIT = 0.50       # the viability limit the cell watches
+CELL_FLOOR = 0.08       # the dormant core: an arc withers to here, never below
+CELL_BIRTH = 0.80       # integrity of a new arc
+CELL_HORIZON = 7        # how far ahead the cell projects its own trend
+CELL_MAX_ASKS = 3
+CELL_COLD_DAYS = 30     # unvisited this long is cold (as dust off)
+CELL_FRESH_DAYS = 30    # a record this young and still unlinked is undigested
+
+CELL_D0, CELL_D1 = 0.012, 0.034            # decay: base rate + rate per unit of disorder
+CELL_KCAT, CELL_REPAIR = 1.2, 0.15         # catalysis; integrity one link restores
+CELL_KREG, CELL_KLEAK, CELL_KMIN = 0.6, 0.8, 0.05
+CELL_KGERM = 0.5                           # substrate wakes a dormant catalyst
+CELL_SEEP = 0.05                           # substrate lost per day
+CELL_PERCEIVE = 0.03                       # noise in the cell's reading of itself
+
+# food: what one act in the base is worth to its arc
+CELL_FOOD_NEW, CELL_FOOD_NEW_SOURCED, CELL_FOOD_EDIT = 0.5, 1.0, 0.3
+CELL_FOOD_LINK, CELL_FOOD_LINK_ATYPICAL, CELL_FOOD_LINK_FAR_END = 1.0, 0.5, 0.5
+CELL_FOOD_VISIT = 0.1
+
+CELL_STATES = {"thriving": "thriving", "steady": "steady", "dormant": "dormant",
+               "recovering": "recovering", "withering": "withering"}
+
+
+def _cell_day(iso):
+    return (iso or "")[:10]
+
+
+def _cell_write(path, obj):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def cell_genesis():
+    """(born, seed), or None; with Syncthing's copies of two births at once,
+    the earliest birth wins, then the lowest seed, on every machine alike."""
+    found = []
+    for path in [CELL_FILE, *BASE.glob(f"{STEM}.cell.sync-conflict-*.json")]:
+        try:
+            g = json.loads(path.read_text(encoding="utf-8"))
+            found.append((g["born"], int(g["seed"])))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return min(found) if found else None
+
+
+def cell_birth(seed=None):
+    """Gives birth (once per base); returns the line to show."""
+    if cell_genesis():
+        raise ValueError(tr("A cell already lives on this base. There is one per base."))
+    seed = int(seed) if str(seed or "").isdigit() else random.SystemRandom().randrange(2 ** 32)
+    _cell_write(CELL_FILE, {"schema": "cell/1", "born": date.today().isoformat(), "seed": seed, "host": HOST})
+    return tr("Born today, seed {seed}. It lives on what the base already holds.", seed=seed)
+
+
+def cell_visits():
+    """{day: set(ids)} from every machine's file."""
+    out = {}
+    for path in BASE.glob(f"{STEM}.cell.visits.*.json"):
+        if ".sync-conflict-" in path.name:
+            continue
+        try:
+            got = json.loads(path.read_text(encoding="utf-8")).get("days", {})
+        except (OSError, ValueError, AttributeError):
+            continue
+        for d, ids in got.items():
+            out.setdefault(d, set()).update(ids)
+    return out
+
+
+def cell_note_visits():
+    """Adds the last visits the seen files hold now to this machine's file,
+    by day. Only this machine writes its own file: Syncthing has nothing to
+    merge."""
+    known = cell_visits()
+    try:
+        mine = json.loads(CELL_VISITS.read_text(encoding="utf-8")).get("days", {})
+    except (OSError, ValueError, AttributeError):
+        mine = {}
+    added = 0
+    for rid, t in seen_read().items():
+        d = _cell_day(t)
+        if d and rid not in known.get(d, ()):
+            mine.setdefault(d, []).append(rid)
+            added += 1
+    if added:
+        _cell_write(CELL_VISITS, {"host": HOST, "days": {d: sorted(v) for d, v in sorted(mine.items())}})
+
+
+def cell_typed(edge):
+    return edge.get("rel") in RELS and edge.get("certainty") != "atypical"
+
+
+class CellBase:
+    """The base as it stood on a day, rebuilt from the logs."""
+
+    def __init__(self):
+        self.recs = {}          # id -> (coll, rec)
+        self.out = {}           # id -> [edges starting there]
+        self.touched = {}       # id -> last day saved or visited
+        self.born = {}          # id -> day it entered the base
+
+    def coll_of(self, rid):
+        got = self.recs.get(rid)
+        return got[0] if got else None
+
+    def put(self, coll, rec, d, food):
+        rid = rec.get("id")
+        new = rid not in self.recs
+        self.recs[rid] = (coll, rec)
+        self.touched[rid] = d
+        if new:
+            self.born.setdefault(rid, d)
+            food[coll] += CELL_FOOD_NEW_SOURCED if rec.get("source") else CELL_FOOD_NEW
+        else:
+            food[coll] += CELL_FOOD_EDIT
+
+    def delete(self, rid):
+        self.recs.pop(rid, None)
+        self.out.pop(rid, None)
+        for rows in self.out.values():
+            rows[:] = [a for a in rows if a.get("to") != rid]
+
+    def set_edges(self, rid, edges, d, food):
+        before = {(a.get("rel"), a.get("to")) for a in self.out.get(rid, [])}
+        self.out[rid] = list(edges)
+        home = self.coll_of(rid)
+        for a in edges:
+            if (a.get("rel"), a.get("to")) in before:
+                continue
+            self.touched[rid] = d               # linking a record tends it
+            if home:
+                food[home] += CELL_FOOD_LINK if cell_typed(a) else CELL_FOOD_LINK_ATYPICAL
+            far = self.coll_of(a.get("to"))
+            if far:
+                food[far] += CELL_FOOD_LINK_FAR_END
+
+    def visit(self, rid, d, food):
+        coll = self.coll_of(rid)
+        if coll and self.touched.get(rid, "") < d:
+            self.touched[rid] = d
+            food[coll] += CELL_FOOD_VISIT
+
+    def last_touch(self, rid, coll, rec):
+        t = self.touched.get(rid, "")
+        if coll == "corpus":                    # a measure is tended by its readings
+            for r in rec.get("readings") or []:
+                if isinstance(r, dict):
+                    t = max(t, _cell_day(r.get("date")))
+        return t
+
+    def disorder(self, d):
+        """Per collection: orphans, cold, loose links, undigested intake, and
+        the lists the cell draws its asks from."""
+        linked = set()
+        for rid, rows in self.out.items():
+            if rows:
+                linked.add(rid)
+            linked.update(a.get("to") for a in rows)
+        cold_before = (date.fromisoformat(d) - timedelta(days=CELL_COLD_DAYS)).isoformat()
+        fresh_after = (date.fromisoformat(d) - timedelta(days=CELL_FRESH_DAYS)).isoformat()
+        env = {c: {"n": 0, "orphans": [], "cold": [], "loose": [], "fresh": 0, "links": 0} for c in COLLS}
+        for rid, (coll, rec) in self.recs.items():
+            if coll not in env:
+                continue
+            e = env[coll]
+            e["n"] += 1
+            touch = self.last_touch(rid, coll, rec)
+            if rid not in linked and not rec.get("source"):
+                e["orphans"].append((touch, rid))
+                if self.born.get(rid, "") > fresh_after:
+                    e["fresh"] += 1
+            if touch < cold_before:
+                e["cold"].append((touch, rid))
+            for a in self.out.get(rid, []):
+                e["links"] += 1
+                if not cell_typed(a) and not (a.get("why") or "").strip():
+                    e["loose"].append((touch, rid))
+        for e in env.values():
+            n = max(e["n"], 1)
+            e["orphan_share"] = len(e["orphans"]) / n
+            e["cold_share"] = len(e["cold"]) / n
+            e["loose_share"] = len(e["loose"]) / max(e["links"], 1)
+            e["entropy"] = 0.4 * e["orphan_share"] + 0.4 * e["cold_share"] + 0.2 * e["loose_share"]
+            e["toxin"] = e["fresh"] / (e["n"] + 10)
+        return env
+
+
+def cell_days(first, last):
+    """Yields (day, food per collection, disorder per collection, base) for
+    every day from `first` to `last`, the base as it stood at the day's end.
+    Days after the last log line bring no food."""
+    vault = read_vault(JSON_FILE) or blank_vault()
+    lines = [l for l in read_logs() if l.get("op") in ("put", "del", "edges")]
+    visits = cell_visits()
+    base = CellBase()
+    in_log = {l.get("id") for l in lines if l.get("op") == "put"}
+    edged = {l.get("id") for l in lines if l.get("op") == "edges"}
+    for coll in COLLS:                          # what is older than the logs
+        for rec in vault.get(coll, []):
+            if rec.get("id") not in in_log:
+                base.recs[rec["id"]] = (coll, rec)
+                base.touched[rec["id"]] = _cell_day(rec.get("updated_at"))
+                base.born[rec["id"]] = ""
+    for a in vault.get("edges", []):
+        if a.get("from") not in edged:
+            base.out.setdefault(a["from"], []).append(a)
+    i = 0
+    start = min(first, _cell_day(lines[0]["t"])) if lines else first
+    cur, end = date.fromisoformat(start), date.fromisoformat(last)
+    while cur <= end:
+        d = cur.isoformat()
+        food = {c: 0.0 for c in COLLS}
+        while i < len(lines) and _cell_day(lines[i].get("t")) <= d:
+            l = lines[i]
+            op, coll, rid = l.get("op"), l.get("coll"), l.get("id")
+            if op == "put" and coll in COLLS:
+                base.put(coll, l.get("rec") or {"id": rid}, d, food)
+            elif op == "del":
+                base.delete(rid)
+            elif op == "edges":
+                base.set_edges(rid, l.get("edges") or [], d, food)
+            i += 1
+        for rid in sorted(visits.get(d, ())):
+            base.visit(rid, d, food)
+        if d >= first:
+            yield d, food, base.disorder(d), base
+        cur += timedelta(days=1)
+
+
+class Cellula:
+    def __init__(self, seed):
+        self.body = random.Random(seed)             # chance in the chemistry
+        self.sense = random.Random(seed ^ 0x5EED)   # chance in its self-reading
+        self.arcs = {}          # coll -> [segment integrity]
+        self.sub = {}           # coll -> substrate near the arc
+        self.links = {}         # coll -> free links near the arc
+        self.cat = 0.8          # catalyst inside
+        self.read = {}          # coll -> [what the cell read of the arc, by day]
+        self.fed = {}           # coll -> [food, by day]
+
+    def closure(self):
+        segs = [x for arc in self.arcs.values() for x in arc]
+        return sum(segs) / len(segs) if segs else 0.0
+
+    def live(self, food, env):
+        for coll in COLLS:
+            if coll not in self.arcs and env[coll]["n"]:
+                self.arcs[coll] = [CELL_BIRTH] * CELL_SEGS      # the first record forms the arc
+                self.sub[coll] = self.links[coll] = 0.0
+                self.read[coll], self.fed[coll] = [], []
+        dt = 1.0 / CELL_STEPS
+        for _ in range(CELL_STEPS):
+            for coll, arc in self.arcs.items():
+                e = env[coll]
+                sub = self.sub[coll] + food[coll] * dt - self.sub[coll] * CELL_SEEP * dt
+                made = min(sub, CELL_KCAT * self.cat * sub / (sub + 1) / (1 + 4 * e["toxin"]) * dt)
+                self.sub[coll] = sub - made
+                free = self.links[coll] + made
+                damage = sum(1 - x for x in arc)
+                if damage > 0 and free > 0:
+                    mend = min(free * CELL_REPAIR, damage)
+                    free -= mend / CELL_REPAIR
+                    for j, x in enumerate(arc):
+                        arc[j] = x + mend * (1 - x) / damage
+                self.links[coll] = free * (1 - 0.1 * dt)
+                rate = CELL_D0 + CELL_D1 * e["entropy"]
+                for j, x in enumerate(arc):
+                    jitter = 1 + 0.5 * (self.body.random() - 0.5)
+                    arc[j] = min(1.0, max(CELL_FLOOR, x - rate * jitter * (x - CELL_FLOOR) * dt))
+            c = self.closure()
+            pool = sum(self.sub.values())
+            wake = CELL_KGERM * pool / (pool + 5)
+            self.cat += dt * ((CELL_KREG * c + wake) * (1 - self.cat) - CELL_KLEAK * (1 - c) * self.cat)
+            self.cat = max(CELL_KMIN, self.cat)
+        for coll, arc in self.arcs.items():
+            self.read[coll].append(sum(arc) / CELL_SEGS + self.sense.gauss(0, CELL_PERCEIVE))
+            self.fed[coll].append(food[coll])
+
+    def integrity(self, coll):
+        return sum(self.arcs[coll]) / CELL_SEGS
+
+    def trend(self, coll):
+        """Per day, as the cell reads itself (noise included)."""
+        r = self.read[coll]
+        back = min(CELL_HORIZON, len(r) - 1)
+        return (r[-1] - r[-1 - back]) / back if back else 0.0
+
+    def days_to_limit(self, coll):
+        now, t = self.read[coll][-1], self.trend(coll)
+        if now < CELL_LIMIT:
+            return 0.0
+        return (now - CELL_LIMIT) / -t if t < 0 else math.inf
+
+    def state(self):
+        c = self.closure()
+        if c >= 0.75:
+            return "thriving"
+        if c >= CELL_LIMIT:
+            return "steady"
+        if c <= CELL_FLOOR + 0.07:
+            return "dormant"
+        return "recovering" if sum(self.trend(x) for x in self.arcs) > 0 else "withering"
+
+
+def cell_asks(cell, env, base):
+    vault = read_vault(JSON_FILE) or blank_vault()
+    needy = sorted((cell.days_to_limit(c), cell.read[c][-1], c) for c in cell.arcs)
+    out = []
+    for horizon, _r, coll in needy:
+        if horizon > CELL_HORIZON or len(out) == CELL_MAX_ASKS:
+            break
+        e = env[coll]
+        weights = [(0.4 * e["orphan_share"], "orphans", tr("a link or a source")),
+                   (0.4 * e["cold_share"], "cold", tr("a new reading") if coll == "corpus" else tr("a visit")),
+                   (0.2 * e["loose_share"], "loose", tr("a reason, or a typed link"))]
+        _w, key, want = max(weights)
+        ids = list(dict.fromkeys(rid for _t, rid in sorted(e[key])))[:3]
+        when = (tr("is below its limit") if horizon == 0
+                else tr("reaches its limit in {n} days", n=f"{horizon:.0f}"))
+        out.append((coll, when, want, [(rid, cell_name(rid, base, vault)) for rid in ids]))
+    return out
+
+
+def cell_name(rid, base, vault):
+    rec = (base.recs.get(rid) or (None, {}))[1]
+    try:
+        return one_liner(label_any(rec, vault), 48)
+    except Exception:           # a name that does not read must not stop the cell
+        return rec.get("name") or rec.get("title") or ""
+
+
+def _cell_label(coll):
+    return tr(COLL_LABEL.get(coll, coll))
+
+
+def cell_report(until=None):
+    """(born?, the lines of the cell today, or as it was on `until`)."""
+    until = until or date.today().isoformat()
+    cell_note_visits()
+    g = cell_genesis()
+    if not g:
+        return False, [tr("No cell lives on this base yet: `_kustos.cmd cell new` (or Base › Cellula on the page) gives birth.")]
+    born, seed = g
+    cell, env, base = Cellula(seed), None, None
+    for _d, food, env, base in cell_days(born, until):
+        cell.live(food, env)
+    age = (date.fromisoformat(until) - date.fromisoformat(born)).days + 1
+    lines = [tr("cellula · {day} · day {age} since {born} · {state} · catalyst {cat}", day=until, age=age, born=born,
+                state=tr(CELL_STATES[cell.state()]), cat=f"{cell.cat:.2f}"), ""]
+    for coll in COLLS:
+        if coll not in cell.arcs:
+            lines.append(f"  {_cell_label(coll):10} {'-' * 10}  " + tr("no arc yet"))
+            continue
+        e, x = env[coll], cell.integrity(coll)
+        full = round(x * 10)
+        lines.append(f"  {_cell_label(coll):10} {'#' * full}{'.' * (10 - full)}  {x:.2f}  {cell.trend(coll):+.3f}/d  " +
+                     tr("fed {fed}  orphans {o}  cold {c}  loose {n}", fed=f"{sum(cell.fed[coll][-7:]):5.1f}",
+                        o=f"{e['orphan_share']:4.0%}", c=f"{e['cold_share']:4.0%}", n=len(e["loose"])))
+    wants = cell_asks(cell, env, base)
+    lines.append("")
+    if not wants:
+        lines.append("  " + tr("It asks for nothing now."))
+    for n, (coll, when, want, ids) in enumerate(wants, 1):
+        lines.append(f"  {n}. " + tr("{coll} {when}. It asks for {want}:", coll=_cell_label(coll), when=when, want=want))
+        lines += [f"       {rid}  {nm}" for rid, nm in ids]
+    return True, lines
+
+
+def cell_trace(until, span=30):
+    g = cell_genesis()
+    if not g:
+        return [tr("No cell lives on this base yet: `_kustos.cmd cell new` (or Base › Cellula on the page) gives birth.")]
+    cell, rows = Cellula(g[1]), []
+    for d, food, env, _b in cell_days(g[0], until):
+        cell.live(food, env)
+        rows.append((d, {c: cell.integrity(c) for c in cell.arcs}, cell.cat))
+    out = ["day         " + " ".join(f"{_cell_label(c):>8}" for c in COLLS) + "  catalyst"]
+    for d, arcs, cat in rows[-span:]:
+        out.append(d + "  " + " ".join(f"{arcs[c]:8.2f}" if c in arcs else f"{'-':>8}" for c in COLLS)
+                   + f"  {cat:8.2f}")
+    return out
+
+
+def cmd_cell(rest):
+    """cell [new [seed] | trace [days]] [--at YYYY-MM-DD]"""
+    until = date.today().isoformat()
+    if "--at" in rest:
+        at = rest.index("--at")
+        try:
+            until = date.fromisoformat(rest[at + 1]).isoformat()
+        except (IndexError, ValueError):
+            print(tr("--at takes a day: YYYY-MM-DD."))
+            return 1
+        rest = rest[:at] + rest[at + 2:]
+    word, more = (rest[0], rest[1:]) if rest else ("status", [])
+    if word == "new":
+        try:
+            print(cell_birth(more[0] if more else None))
+        except ValueError as e:
+            print(e)
+            return 1
+        return 0
+    if word == "trace":
+        cell_note_visits()
+        print("\n".join(cell_trace(until, int(more[0]) if more and more[0].isdigit() else 30)))
+        return 0
+    born, lines = cell_report(until)
+    print("\n" + "\n".join(lines) + "\n")
+    return 0 if born else 1
+
+
 # ================================================================ monad files
 # An instance is one observator's universe -- a monad. `export --observator
 # [<p_id>] <file.json>` writes, only when asked, what that person observed, for
@@ -8885,21 +9436,39 @@ def cmd_cite(key, style="abnt"):
     return 0
 
 
-def cmd_export(fmt, path_str=None):
-    data = load_json()
+def export_body(data, fmt):
+    """The sources as one text: (body, extension), or (None, None) for a
+    format not known. `export` writes it beside the program; the page hands
+    it to the browser as a download."""
     fmt = (fmt or "bibtex").lower()
     if fmt == "bibtex":
-        body = "\n\n".join(cite(s, "bibtex", data) for s in data["sources"])
-        ext = ".bib"
-    elif fmt in ("csl", "csl-json"):
-        body = json.dumps([csl_of(s, author_names(s, data)) for s in data["sources"]],
-                          ensure_ascii=False, indent=2)
-        ext = ".json"
-    elif fmt == "abnt":
-        body = "\n\n".join(sorted((cite(s, "abnt", data) for s in data["sources"]),
-                                  key=sort_key))
-        ext = ".txt"
-    else:
+        return "\n\n".join(cite(s, "bibtex", data) for s in data["sources"]), ".bib"
+    if fmt in ("csl", "csl-json"):
+        return json.dumps([csl_of(s, author_names(s, data)) for s in data["sources"]],
+                          ensure_ascii=False, indent=2), ".json"
+    if fmt == "abnt":
+        return "\n\n".join(sorted((cite(s, "abnt", data) for s in data["sources"]),
+                                    key=sort_key)), ".txt"
+    return None, None
+
+
+def drafts_markdown(data):
+    """Every draft in one markdown text, by title, each under its heading
+    with its number and tags (Base › Export drafts, the window and the page)."""
+    notes = sorted((n for n in data["notes"] if not n["id"].startswith("__")),
+                   key=lambda n: sort_key(n.get("name", "")))
+    out = [f"# {tr('Drafts')}", ""]
+    for n in notes:
+        meta = [f"nº {n['reg_n']}" if n.get("reg_n") else "", ", ".join(n.get("tags", []))]
+        out += [f"## {n.get('name', '')}", "", "*" + " · ".join(x for x in meta if x) + "*"
+                if any(meta) else "", "", note_body(n).strip(), "", ""]
+    return "\n".join(out), len(notes)
+
+
+def cmd_export(fmt, path_str=None):
+    data = load_json()
+    body, ext = export_body(data, fmt)
+    if body is None:
         print(tr("format: bibtex | csl | abnt"))
         return 1
     # default name kept as _kustos_fontes.* so existing sync-ignore rules still match
@@ -8946,8 +9515,10 @@ def cmd_import_zotero(path_str):
     path = Path(path_str)
     if not path.exists():
         raise SystemExit(tr("File does not exist: {path}", path=path))
-    text = path.read_text(encoding="utf-8")
-    if path.suffix.lower() == ".bib" or text.lstrip().startswith("@"):
+    text = path.read_text(encoding="utf-8-sig")
+    if path.suffix.lower() == ".ris" or re.match(r"\s*TY  -", text):
+        items = sources_from_ris(text)
+    elif path.suffix.lower() == ".bib" or text.lstrip().startswith("@"):
         items = sources_from_bibtex(text)
     else:
         raw = json.loads(text)
@@ -8968,15 +9539,13 @@ def cmd_import_zotero(path_str):
 
 # ================================================================ body map
 #
-# The corpus has a second mirror, in HTML: the body map from the "Corpus"
-# prototype (the Vitruvian Man with one anatomical plate per system), fed with
-# the real data. It is read-only -- typing happens in the window -- and it is
-# rebuilt on every measurement save, like the markdown mirror.
+# The body map from the "Corpus" prototype (the Vitruvian Man with one
+# anatomical plate per system), fed with the real data: a read-only view of
+# the page (#corpus), made by the server on request and framed in the record
+# pane. No file is written: health data stays in the base.
 #
-# Text in the page template is written as @@English text@@; write_corpus_html()
+# Text in the page template is written as @@English text@@; corpus_page()
 # replaces each mark with tr() of it, so the page follows the interface language.
-
-CORPUS_HTML_FILE = BASE / f"{STEM}_corpus.html"
 
 # which anatomical plate each corpus system uses, and where its marker sits on
 # the figure. Systems not in this table go in a separate row.
@@ -9029,10 +9598,6 @@ def corpus_payload(data):
     return out
 
 
-def write_corpus_html(data):
-    CORPUS_HTML_FILE.write_text(corpus_page(data), encoding="utf-8")
-
-
 def corpus_page(data):
     """The body map page, as HTML text."""
     payload = json.dumps({"systems": corpus_payload(data), "built": TODAY(),
@@ -9046,14 +9611,9 @@ def corpus_page(data):
     return re.sub(r"@@(.+?)@@", lambda m: tr(m.group(1)), html)
 
 
-def cmd_corpus(open_it=True):
-    data = load_json()
-    write_corpus_html(data)
-    print(tr("{n} measurements -> {name}", n=len(data["corpus"]), name=CORPUS_HTML_FILE.name))
-    if open_it:
-        import webbrowser
-        webbrowser.open(CORPUS_HTML_FILE.as_uri())
-    return 0
+def cmd_corpus(rest=()):
+    """The body map: Kustos's web app, opened on its view #corpus."""
+    return cmd_web(list(rest) + ["--page", "corpus"])
 
 # ================================================================ health report
 #
@@ -9063,9 +9623,6 @@ def cmd_corpus(open_it=True):
 # activities) and FOLLOW-UP (the whole history: trends, how steady each
 # activity has been, every event, every medication with its period). Printing
 # prints the view on screen. Static HTML, no data leaves the folder.
-
-HEALTH_HTML_FILE = BASE / f"{STEM}_health.html"
-
 
 def _sparkline(m, width=240, height=46):
     """The readings of a measurement as a small SVG line, reference band hatched."""
@@ -9291,7 +9848,7 @@ def health_report(data):
 </nav>
 <section class="view on" id="consult">{"".join(consult)}</section>
 <section class="view" id="follow">{"".join(follow)}</section>
-<footer>{esc(tr("Made by _kustos.py from the corpus; edit the records in the window, not here."))}</footer>
+<footer>{esc(tr("Made by _kustos.py from the corpus on request; edit the records in Kustos, not here."))}</footer>
 </div>
 <script>
   document.querySelectorAll("nav button").forEach(function (b) {{
@@ -9305,18 +9862,10 @@ def health_report(data):
 """
 
 
-def write_health_html(data):
-    HEALTH_HTML_FILE.write_text(health_report(data), encoding="utf-8")
-
-
-def cmd_health(open_it=True):
-    data = load_json()
-    write_health_html(data)
-    print(tr("Health report -> {name}", name=HEALTH_HTML_FILE.name))
-    if open_it:
-        import webbrowser
-        webbrowser.open(HEALTH_HTML_FILE.as_uri())
-    return 0
+def cmd_health(rest=()):
+    """The health report: Kustos's web app, opened on its view #health, where
+    Print prints the view on screen (to paper or to a PDF)."""
+    return cmd_web(list(rest) + ["--page", "health"])
 
 
 
@@ -9823,10 +10372,9 @@ CORPUS_HTML = r"""<!doctype html>
 # /skills, beside the base at /, served by the same server with the same
 # token, Host check and content policy; its calls go to /api/skills/...,
 # answered by peritia_api. `python _kustos.py peritia` opens the web app on
-# that page. The read-only snapshot, _kustos_peritia.html, is rewritten on
-# every change, like the body map.
+# that page. No snapshot of it is written beside the base: the skills live
+# in the base and are seen in the page.
 
-PERITIA_HTML_FILE = BASE / f"{STEM}_peritia.html"
 SKILL_KINDS = ("estudo", "pratica", "prova")
 SKILL_KIND_LABEL = {"estudo": "study", "pratica": "practice", "prova": "proof"}
 PERITIA_PARAMS = {"xp": {"estudo": 1, "pratica": 3, "prova": 8},
@@ -10193,15 +10741,6 @@ def peritia_page(boot, data, nonce=""):
     return html.replace("/*__BOOT__*/null", blob)
 
 
-def write_peritia_snapshot(data):
-    try:
-        PERITIA_HTML_FILE.write_text(
-            peritia_page({"mode": "snapshot", "data": peritia_state(data)}, data),
-            encoding="utf-8")
-    except OSError:
-        pass          # the snapshot is a convenience; it never blocks a save
-
-
 def check_skills(data, errors, warnings):
     """The doctor's look at the skills."""
     skills = data.get("skills", [])
@@ -10291,7 +10830,6 @@ def peritia_api(method, path, query, body):
             return 404, {"error": tr("Not found.")}
         if path == "/api/skill":
             data, rid = save_skill(body.get("rec") or {}, body.get("base"))
-            write_peritia_snapshot(data)
             return 200, {"state": peritia_state(data), "id": rid}
         if path == "/api/skill/delete":
             data = delete_skill(str(body.get("id") or ""))
@@ -10303,8 +10841,7 @@ def peritia_api(method, path, query, body):
             data = load_json()
             try:
                 write_mirror(data)
-                message = tr("Mirror rebuilt ({mirror}); snapshot in {snapshot}.",
-                             mirror=MIRROR_FILE.name, snapshot=PERITIA_HTML_FILE.name)
+                message = tr("Mirror rebuilt ({mirror}).", mirror=MIRROR_FILE.name)
             except SystemExit as exc:
                 message = str(exc)
         else:
@@ -10313,7 +10850,6 @@ def peritia_api(method, path, query, body):
         return 409, {"error": str(exc), "state": peritia_state(load_json())}
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    write_peritia_snapshot(data)
     out = {"state": peritia_state(data)}
     if message:
         out["message"] = message
@@ -10645,7 +11181,7 @@ function adopt(payload) {
 }
 function setStatus(msg) {
   let src;
-  if (!LIVE) src = esc(fmt(`@@snapshot of {built} · read-only · to edit, open _kustos_peritia.cmd@@`, { built: (state.built || '').replace('T', ' ') }));
+  if (!LIVE) src = esc(fmt(`@@snapshot of {built} · read-only · to edit, open _kustos.cmd peritia@@`, { built: (state.built || '').replace('T', ' ') }));
   else if (offline) src = `<b>@@Kustos is not answering: nothing will be saved. Open the panel again from Kustos.@@</b>`;
   else src = `Kustos · ${esc(state.file || '_kustos.json')} · ${esc(state.host || '')}` +
     (state.locks.length ? ` · <b>${esc(fmt(`@@also open on {hosts}: avoid editing on both machines@@`, { hosts: state.locks.join(', ') }))}</b>` : '');
@@ -11592,6 +12128,28 @@ WEB_KIND_LABEL = {"person": "person", "org": "organization", "concept": "concept
 # the strings the page's script shows, translated when the page is built
 WEB_STRINGS = (
     "People", "Verba", "Sources", "Corpus", "Drafts", "Res", "All", "Theme",
+    "File", "Base", "View", "Help", "INDEX", "{n} records", "+ new", "dust off", "COLLECTIONS",
+    "Shortcuts", "Keys of the page", "search", "new record", "edit the card", "read the long texts",
+    "the next or the previous record",
+    "close, or back", "turn the pages, choose a line, open it", "the logbook's chapters",
+    "the timeline: today, when registered, everything",
+    "list", "graph", "Graph of the cut", "The larger domains", "Cut",
+    "Cellula", "Give birth", "Checkpoint…", "Name of the checkpoint (what the change is):",
+    "Print", "New tab", "Open in a tab",
+    "Maintenance", "maintenance", "next", "stop", "error", "warning",
+    "{pos} of {total} · {e} with errors, {w} with warnings",
+    "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
+    "New id (it keeps its prefix):", "Bulk entries…", "Bulk entries", "Add", "KIND", "LANGUAGE", "SOURCE",
+    "person", "concept", "form", "source", "Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…",
+    "A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file.",
+    "Export sources (ABNT, text)", "Export sources (BibTeX)", "Export sources (CSL-JSON)",
+    "Export drafts (one markdown file)", "Check structure", "Go to register number:", "Copied.",
+    "One per line:  - Name. Notes about the person.",
+    "One reference per line, as you would write it (SURNAME, Name. Title. Place: Publisher, year).",
+    "One per line:  name (language). gloss  -- or a line with just (ita) for the lines after it; with neither, the LANGUAGE above. Obsidian's name:;gloss works too.",
+    "One per line:  name. gloss  -- or with its forms in each language:  name | gloss: form (ita); form (deu)",
+    "{n} records · {m} links among them", "{n} loose", "one step out",
+    "{n} more not drawn: narrow the cut", "click: choose · double-click: open · a domain: cut by it",
     "observed by {name}", "unsigned", "no observator", "observator: {name} · {id}",
     "Search", "New", "Edit", "Save", "Cancel", "Delete", "Back", "More",
     "Saved.", "Deleted. The previous version is in the log.", "Nothing found.",
@@ -11687,6 +12245,21 @@ WEB_STRINGS = (
     '{n} perceived',
     'Nothing dated in what the search finds.',
     'Nothing dated yet.',
+    "Close", "Logbook", "Office",
+    "Put every piece back in its usual place and take away the ones you added?", "Timeline",
+    "Today's round", "a late task: {t}", "armchair", "arrange", "as it was",
+    "a new file: saved, it goes to its place", "click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one",
+    "click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room", "depth", "domain",
+    "choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it",
+    "drawer", "edit", "index", "next", "open", "open the drawer", "piece", "threads", "tie to…",
+    "drag a piece · R turns it · Delete takes a piece you added", "drawer {n}",
+    "dusted off · {n} left in today's round", "empty", "empty shelf", "floor lamp", "front",
+    "never visited", "no domain", "no links", "office", "plan", "plant", "previous", "register", "room",
+    "round", "rug", "shelf {n}", "something already stands there", "table", "the doctor: {t}",
+    "the office, or back to the list", "in the office: choose, turn the room",
+    "in the office: the drawer or the piece beside", "there is no room to turn it there", "today's round is done: the lamp is lit", "visited today",
+    "wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back", "width",
+    "{n} days without a visit", "{n} files", "{n} links", "{n} of {total} files",
 )
 
 
@@ -12223,7 +12796,41 @@ def web_list(data, q, coll, offset=0, limit=WEB_ROWS):
                     "n": r.get("reg_n") or 0, "warn": warn})
     return {"counts": {c: len(base[c]) for c in COLLS}, "total": len(rows),
             "offset": offset, "rows": out, "order": "index" if filtered else "register",
-            "rail": web_rail(data, base, bool((q or "").strip())) if not offset else None}
+            "rail": web_rail(data, base, bool((q or "").strip())) if not offset else None,
+            "summary": summary(data) if not offset else None}
+
+
+UPCOMING_DAYS = 45            # how far ahead the rail's DATES look
+
+
+def upcoming_dates(people, today=None):
+    """The dates in the people's tags (birthday:1990-12-20, death:-03-02...)
+    that come round in the next UPCOMING_DAYS days: [days from today, MM-DD,
+    label], soonest first; one entry a day, its people named."""
+    today = today or datetime.now().date()
+    found = {}
+    for p in people:
+        for t in p.get("tags", []):
+            key, _, when = t.partition(":")
+            m = re.fullmatch(r"(?:\d{4})?-?(\d{2})-(\d{2})", when)
+            if key not in DATE_KEYWORDS or not m:
+                continue
+            month, day = int(m.group(1)), int(m.group(2))
+            for year in (today.year, today.year + 1):
+                try:
+                    d = datetime(year, month, day).date()
+                except ValueError:          # 02-29 in a common year
+                    continue
+                if d >= today:
+                    break
+            else:
+                continue
+            ahead = (d - today).days
+            if ahead <= UPCOMING_DAYS:
+                md = f"{month:02d}-{day:02d}"
+                found.setdefault((ahead, md), []).append(f"{p.get('name') or p['id']} ({tr(key)})")
+    return [(ahead, md, ("> " if not ahead else "") + md + " · " + "; ".join(names))
+            for (ahead, md), names in sorted(found.items())]
 
 
 def web_rail(data, base, searching):
@@ -12265,6 +12872,9 @@ def web_rail(data, base, searching):
             item(("! " if d < today else "> " if d == today else "") + d, n_day.get(d, 0),
                  "due:" + d, "people", late=d < today)
             for d in sorted({t["due"] for p in every for t in dated_tasks(p)})])
+        group(tr("DATES"), [item(label, sum(1 for p in people if any(md in t for t in p.get("tags", []))),
+                                 "tag:" + md, "people", late=days == 0)
+                            for days, md, label in upcoming_dates(every)])
         group(tr("CIRCLES"), [item(tr(c), sum(1 for p in people if c in p.get("circles", [])),
                                    "circle:" + c, "people") for c in CIRCLES]
               + [item(tr("no circle"), sum(1 for p in people if not p.get("circles")),
@@ -12659,6 +13269,7 @@ def web_boot(token, auth=False, data=None):
     (web --serve), so the page offers to log out and goes to the login when
     its session ends."""
     return {"token": token, "auth": auth, "lang": LANG, "today": TODAY(), "fields": web_fields(),
+            "local": not auth, "notices": [x for x in (backup_notice(),) if x],
             "sfields": SOURCE_FIELDS,
             "colls": [[c, tr(x)] for c, x in zip(COLLS, ("People", "Verba", "Sources",
                                                          "Corpus", "Drafts", "Res"))],
@@ -12694,10 +13305,10 @@ def web_theme(data):
     wanted = (data.get("ui") or {}).get("font_mono") or ""
     if re.fullmatch(r"[A-Za-z0-9 ._-]{1,60}", wanted):      # the window's typeface, quoted safely
         mono = f'"{wanted}", ' + mono
-    # Times New Roman for the text and the interface, as the window
+    # as the window: the interface in the monospace, the text in Times New Roman
     serif = mono if pal["mono_only"] else \
         '"Times New Roman", "Liberation Serif", "DejaVu Serif", Georgia, serif'
-    sans = serif
+    sans = mono
     css = (f"--paper: {pal['card']}; --wash: {pal['shell']}; --rule: {pal['rule']};\n"
            f"  --ink: {pal['ink']}; --soft: {pal['soft']}; --faint: {pal['faint']};\n"
            f"  --accent: {pal['stamp']}; --warn: {pal['oxide']};\n"
@@ -12898,6 +13509,52 @@ def web_rels_merge(body):
     return {"rels": web_rels(load_json()), "message": tr("Saved.")}
 
 
+def maintenance_order(data):
+    """The doctor's errors and warnings (check) by the records they name:
+    [(id, [(level, message)])], the records with an error first, then those
+    with only warnings, each group in register order; and the issues that
+    name no record. A message names a record when it holds its id (both
+    ends of a repeated name, say)."""
+    errors, warnings = check(data)
+    idx = by_id(data)
+    per, loose = {}, []
+    for level, msgs in (("error", errors), ("warning", warnings)):
+        for msg in msgs:
+            ids = [w for w in dict.fromkeys(re.findall(r"\w+", msg)) if w in idx and not w.startswith("__")]
+            if not ids:
+                loose.append((level, msg))
+            for rid in ids[:3]:
+                per.setdefault(rid, []).append((level, msg))
+    order = sorted(per.items(), key=lambda x: (all(l != "error" for l, _m in x[1]),
+                                               idx[x[0]].get("reg_n") or 10 ** 9, x[0]))
+    return order, loose
+
+
+def web_maintenance(data, q, coll, after=""):
+    """Maintenance for the page: among what the search and the tab leave
+    (the whole base without them), the record after `after` that the doctor
+    finds something wrong with; one fixed and saved drops out, so the next
+    press goes to the first still wrong."""
+    web_prepare(data)
+    order, loose = maintenance_order(data)
+    if (q or "").strip() or coll in COLLS:
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        keep = {r["id"] for c in COLLS if scope in (None, c) for r in base[c]}
+        order = [x for x in order if x[0] in keep]
+    if not order:
+        said = tr("Nothing to fix in this list.")
+        if loose:
+            said += " " + tr("{n} issue(s) name no record: Base › Check structure.", n=len(loose))
+        return {"id": None, "message": said}
+    ids = [rid for rid, _i in order]
+    i = (ids.index(after) + 1) % len(ids) if after in ids else 0
+    rid, issues = order[i]
+    with_errors = sum(1 for _r, iss in order if any(l == "error" for l, _m in iss))
+    return {"id": rid, "issues": [[l, m] for l, m in issues], "pos": i + 1, "total": len(order),
+            "errors": with_errors, "warnings": len(order) - with_errors}
+
+
 def web_dust(data, q, coll, skip=""):
     """Dust off for the page: among what the search and the tab leave (the
     whole register without them), the record gone longest without a visit;
@@ -12922,6 +13579,391 @@ def web_dust(data, q, coll, skip=""):
     if older:
         said += " · " + tr("{n} more in this list unvisited for over a month", n=older)
     return {"id": rec["id"], "message": said}
+
+
+WEB_REMOTE = False          # web --serve: the page may be on another device, so files open only here
+
+
+def _printed(fn, *args):
+    """What a command prints, as text (history, imports): the page shows it."""
+    import io
+    import contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        fn(*args)
+    return buf.getvalue()
+
+
+def web_history(rid):
+    """A record's history from the logs, as `history <id>` prints it."""
+    data = load_json()
+    rid = canon(data, rid)
+    rec = by_id(data).get(rid)
+    if rec is None:
+        raise ValueError(tr("Not found."))
+    return {"title": tr("History · {label}", label=label_any(rec, data)), "text": _printed(cmd_history, rid)}
+
+
+def web_cell(at=""):
+    born, lines = cell_report(at or None)
+    return {"title": tr("Cellula"), "text": "\n".join(lines), "born": born}
+
+
+def web_checkpoint(name):
+    if WEB_REMOTE:
+        raise ValueError(tr("A checkpoint is taken only on the computer that serves Kustos."))
+    return {"title": tr("Checkpoint"), "text": "\n".join(checkpoint(name))}
+
+
+def web_doctor():
+    """The structure, checked as the window's Base › Check structure does."""
+    data = load_json()
+    errors, warnings = check(data)
+    body = summary(data) + "\n" + tr("{e} errors, {w} warnings", e=len(errors), w=len(warnings)) + ".\n\n"
+    body += "\n".join(errors[:60]) if errors else tr("No structural errors.")
+    if warnings:
+        body += "\n\n" + "\n".join(warnings[:60])
+    others = other_locks()
+    if others:
+        body += "\n\n" + tr("Also open on: ") + ", ".join(
+            tr("{host} since {since}", host=o.get("host"), since=o.get("since")) for o in others)
+    return {"title": tr("Structure"), "text": body}
+
+
+def web_export(fmt):
+    """The sources (abnt, bibtex, csl) or the drafts (drafts), as a file for
+    the browser to save."""
+    data = load_json()
+    if fmt == "drafts":
+        text, _n = drafts_markdown(data)
+        return {"name": f"_kustos_drafts_{TODAY()}.md", "text": text}
+    body, ext = export_body(data, fmt)
+    if body is None:
+        raise ValueError(tr("format: bibtex | csl | abnt"))
+    return {"name": f"{STEM}_fontes{ext}", "text": body}
+
+
+WEB_IMPORT_MAX = 20 * 1024 * 1024      # an export of Zotero's, in characters, at most
+
+
+def web_import_sources(name, text):
+    """Sources from a Zotero export (CSL-JSON or BibTeX) sent by the page,
+    read by `import-zotero` from a scratch copy under LOCAL_DIR: proposals,
+    as from the window."""
+    ext = Path(str(name or "")).suffix.lower()
+    if ext not in (".json", ".bib", ".ris"):
+        raise ValueError(tr("A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file."))
+    if not isinstance(text, str) or not text.strip() or len(text) > WEB_IMPORT_MAX:
+        raise ValueError(tr("The file is empty or too large."))
+    LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = LOCAL_DIR / f"import-{os.getpid()}-{secrets.token_hex(4)}{ext}"
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        said = _printed(cmd_import_zotero, str(tmp)).strip().replace(tmp.name, Path(str(name)).name)
+    except (SystemExit, json.JSONDecodeError) as exc:
+        raise ValueError(str(exc) or tr("The file could not be read."))
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"message": said}
+
+
+WEB_BULK_KINDS = ("person", "concept", "form", "source")
+
+
+def web_bulk(kind, text, lang="", src=""):
+    """Bulk entries, as the window's: people (- Name. Notes), concepts (name.
+    gloss, or name | gloss: form (ita); form (deu)), forms (name (lang).
+    gloss) and sources (one reference a line). Gives what the window says."""
+    if kind not in WEB_BULK_KINDS:
+        raise ValueError(tr("Not found."))
+    text = str(text or "")
+    if not text.strip():
+        return {"message": tr("Nothing to add.")}
+    lang, src = str(lang or "").strip(), str(src or "").strip()
+    if kind == "person":
+        if not text.lstrip().startswith(("- ", "* ", "## ")):
+            text = "\n".join("- " + l.strip() for l in text.splitlines() if l.strip())
+        data = load_json()
+        added, merged, identical, names = ingest(text, data)
+        write_json(data)
+        bits = []
+        if added:
+            bits.append(tr("{n} added", n=added))
+        if merged:
+            bits.append(tr("{n} got an addendum: ", n=merged) + ", ".join(one_liner(n, 28) for n in names[:3]))
+        if identical:
+            bits.append(tr("{n} were already there", n=identical))
+        return {"message": " · ".join(bits) or tr("Nothing to add.")}
+    if kind == "source":
+        items = [source_from_raw(l) for l in text.splitlines() if l.strip()]
+        data = load_json()
+        added, skipped = import_sources(items, data)
+        write_json(data)
+        return {"message": tr("{added} source(s) added, {skipped} already existed.",
+                              added=added, skipped=skipped)}
+    if kind == "form":
+        data = load_json()
+        items = parse_bulk_forms(text, lang)
+        lost = [it for it in items if not it["lang"]]
+        if lost:
+            raise ValueError(tr("Give these a language -- (ita) after the name, a line (ita) above them, "
+                                "or the LANGUAGE above: {names}",
+                                names=", ".join(it["name"] for it in lost[:6]) + ("…" if len(lost) > 6 else "")))
+        repeats = bulk_form_repeats(items, data)
+        taken, counts = set(by_id(data)), {}
+        for i, it in enumerate(items):
+            if i in repeats:
+                continue
+            eid = new_id("form", it["name"], taken)
+            taken.add(eid)
+            rec = fix_entry({"id": eid, "kind": "form", "name": it["name"], "gloss": it["gloss"],
+                             "source": src, "lang": it["lang"],
+                             "status": "reconstructed" if it["name"].startswith("*") else "attested"})
+            touch(rec)
+            data["entries"].append(rec)
+            log_put("entries", rec)
+            counts[it["lang"]] = counts.get(it["lang"], 0) + 1
+        if counts:
+            write_json(data)
+        said = tr("{n} form(s) added ({langs}).", n=sum(counts.values()),
+                  langs=", ".join(f"{k} {v}" for k, v in counts.items()) or "-")
+        if repeats:
+            said += " " + tr("{n} repeated, skipped.", n=len(repeats))
+        return {"message": said}
+    if "|" in text:                                 # concepts with their forms
+        plan, bad = parse_bulk_concepts(text)
+        if bad:
+            raise ValueError(tr("Not understood, line(s) {lines}: write  name | gloss: form (ita); form (deu)",
+                                lines=", ".join(map(str, bad))))
+        done = save_bulk_concepts(plan, src)
+        return {"message": tr("{c} concept(s), {f} form(s) and {l} link(s) added; {r} concept(s) were "
+                              "already there.", c=done["concepts"], f=done["forms"], l=done["links"],
+                              r=done["reused"]) + " " + tr("They are proposals until signed (is:proposed).")}
+    made = 0
+    for line in text.splitlines():                  # concepts: name. gloss
+        line = line.strip().removeprefix("- ").removeprefix("* ").strip()
+        if not line:
+            continue
+        name, _dot, gloss = line.partition(". ")
+        data = load_json()
+        rec = fix_entry({"id": new_id("concept", name.strip(), set(by_id(data))), "kind": "concept",
+                         "name": name.strip(), "gloss": gloss.strip(), "source": src})
+        save_record("entries", rec)
+        made += 1
+    return {"message": tr("{n} entry(ies) added.", n=made)}
+
+
+def web_rename(old, new):
+    """Change id, as the window's: everything that names the record follows,
+    the old id is never given again; refused while Kustos is open elsewhere."""
+    busy = other_locks()
+    if busy:
+        raise ValueError(tr("Kustos is open on {host} since {since}. Close it there first: a save made "
+                            "there would bring the old id back.", host=busy[0].get("host"),
+                            since=busy[0].get("since")))
+    stamp = _disk_stamp()
+    data = load_json()
+    try:
+        coll, changed, froms, _places, lines = rename_record(data, old, str(new or "").strip())
+    except EditRefused as exc:
+        raise ValueError(str(exc))
+    if sum(len(v) for v in changed.values()) + len(froms) >= EDIT_BACKUP_AT:
+        edit_backup("rename")
+    try:
+        guarded_write(data, stamp)
+    except EditRefused as exc:
+        raise WebConflict(str(exc))
+    log_many(lines)
+    if coll == "notes":
+        rename_note_file(load_json(), str(new).strip())
+    return {"id": str(new).strip()}
+
+
+def web_open_file(rid, name):
+    """One of a record's files, opened on this computer with what it uses
+    for it: only from the page on this computer, only a file of the record."""
+    if WEB_REMOTE:
+        raise ValueError(tr("Files open only on the computer that serves Kustos."))
+    data = load_json()
+    path = next((p for p in record_files(data, canon(data, rid)) if p.name == name), None)
+    if path is None or not open_file(path):
+        raise ValueError(tr("Nothing on this computer opens this kind of address."))
+    return {"ok": True}
+
+
+def web_goto(n):
+    """The record with register number n (a cancelled one says so)."""
+    data = load_json()
+    for c in COLLS:
+        for r in data[c]:
+            if r.get("reg_n") == n:
+                return {"id": r["id"]}
+    if any(d.get("reg_n") == n for d in data.get("deleted", [])):
+        raise ValueError(tr("nº {n} was cancelled.", n=n))
+    raise ValueError(tr("No record with nº {n}.", n=n))
+
+
+RECORTE_MAX = 300           # records a cut draws at most: the most linked stay
+RECORTE_DOMAINS = 8         # the larger domains a cut is grouped by (the islands)
+RECORTE_PER_DOMAIN = 36     # without a search: of each larger domain, the most linked
+RECORTE_STEP = 60           # records one link outside the cut, at most
+
+
+def web_recorte(data, q, coll, step=False):
+    """The graph of the cut, for the page: what the search and the tab leave
+    (the list's other face), with the links among it. Without a search, the
+    base cut by its RECORTE_DOMAINS larger domains, each an island of its
+    most linked records around the domain itself (a `hub`). A record of the
+    cut with no link inside it is loose (degree 0). With `step`, the records
+    one link outside the cut come too, marked `out`. Past RECORTE_MAX the
+    most linked stay and the rest are counted. Nodes are [id, kind, name,
+    links inside the cut, island (-1 none), out, hub]; links [i, j]."""
+    web_prepare(data)
+    idx = by_id(data)
+    adj = graph_adjacency(data)
+    dix = domain_index(data)
+    big = sorted((d for d, m in dix["members"].items() if d in dix["names"] and d in idx and m),
+                 key=lambda d: (-len(dix["members"][d]), d))
+    linked = lambda i: -len(adj.get(i, ()))                           # noqa: E731
+    filtered = bool((q or "").strip()) or coll in COLLS
+    if filtered:
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        ids = [r["id"] for c in COLLS if scope in (None, c) for r in base[c] if r["id"] in idx]
+        total = len(ids)
+        ids = sorted(ids, key=linked)[:RECORTE_MAX]
+        tops = [d for d in big if d in ids or any(d in dix["of"].get(i, ()) for i in ids)][:RECORTE_DOMAINS]
+    else:
+        tops, ids, seen = big[:RECORTE_DOMAINS], [], set()
+        for d in tops:
+            for m in sorted((m for m in dix["members"][d] if m in idx), key=linked)[:RECORTE_PER_DOMAIN]:
+                if m not in seen:
+                    seen.add(m)
+                    ids.append(m)
+        total = sum(len(dix["members"][d]) for d in tops)
+    hubs = [d for d in tops if d not in ids]
+    inside = set(ids) | set(hubs)
+    isle = {d: k for k, d in enumerate(tops)}
+
+    def island(n):
+        if n in isle:
+            return isle[n]
+        return min((isle[d] for d in dix["of"].get(n, ()) if d in isle), default=-1)
+
+    near = {}
+    if step:
+        for n in inside:
+            for o in adj.get(n, ()):
+                if o not in inside and o in idx:
+                    near[o] = near.get(o, 0) + 1
+    outside = [o for o, _c in sorted(near.items(), key=lambda x: (-x[1], x[0]))[:RECORTE_STEP]]
+    shown = hubs + ids + outside
+    at = {n: k for k, n in enumerate(shown)}
+    links = [[at[a], at[b]] for a in shown for b in adj.get(a, ()) if b in at and at[a] < at[b]]
+    deg = {n: sum(1 for b in adj.get(n, ()) if b in inside and b != n) for n in shown}
+    nodes = [[n, graph_kind(idx[n]), one_liner(label_any(idx[n], data), 48), deg[n], island(n),
+              1 if n not in inside else 0, 1 if n in isle else 0] for n in shown]
+    return {"mode": "cut" if filtered else "domains", "nodes": nodes, "links": links,
+            "islands": [[d, idx[d].get("name") or d, len(dix["members"][d])] for d in tops],
+            "total": total, "shown": len(ids), "links_inside": sum(
+                1 for a, b in links if not nodes[a][5] and not nodes[b][5]),
+            "loose": sum(1 for n in ids if not deg[n])}
+
+
+# ---- the office: the base drawn as a room, every record a file in it
+
+OFFICE_DECOR = ("plant", "armchair", "table", "rug", "lamp", "shelf")   # pieces arrange mode adds
+OFFICE_PIECES = 80          # pieces of furniture a layout keeps, at most
+_WEB_OFFICE = {"stamp": None, "files": None}
+
+
+def office_files(data):
+    """Every record as the office shows it, and what the day's round is made
+    of. files: [id, collection, kind, name, subtitle, register number, links,
+    days since the last visit (-1 never), mark, domain]; mark is 1 for a
+    warning of the doctor, 2 for an error, 3 for a late task; domain an index
+    into `domains` (the first one the record is in; a domain is in itself)."""
+    web_prepare(data)
+    adj, dix, seen = graph_adjacency(data), domain_index(data), seen_read()
+    names = sorted((d for d in dix["names"]), key=lambda d: (-len(dix["members"][d]), d))
+    dom = {d: i for i, d in enumerate(names)}
+    order, _loose = maintenance_order(data)
+    mark = {rid: 2 if any(lv == "error" for lv, _m in iss) else 1 for rid, iss in order}
+    today, late = date.today(), []
+    for p in data["people"]:
+        due = [t for t in dated_tasks(p) if t["due"] <= today.isoformat()]
+        if due:
+            mark[p["id"]] = 3
+            late.append([p["id"], due[0].get("text", "")])
+    files, pool = [], []
+    for c, coll in enumerate(COLLS):
+        for r in data[coll]:
+            if r["id"].startswith("__"):
+                continue
+            title, sub = list_row_text(r, data)
+            when = last_visit(r, seen)[:10]
+            try:
+                days = max(0, (today - date.fromisoformat(when)).days) if when else -1
+            except ValueError:
+                days = -1
+            own = dix["of"].get(r["id"], ())
+            d = dom.get(r["id"], min((dom[x] for x in own if x in dom), default=-1))
+            files.append([r["id"], c, graph_kind(r) if coll not in ("corpus", "notes", "res") else web_kind(r),
+                          one_liner(title, 70), one_liner(sub, 90), r.get("reg_n") or 0,
+                          len(adj.get(r["id"], ())), days, mark.get(r["id"], 0), d])
+            pool.append(r)
+    dusty = [r["id"] for r in dust_order(pool, seen)[:3]]
+    fix = [[rid, iss[0][1]] for rid, iss in order[:1]]
+    return {"files": files, "domains": [dix["names"][d].get("name") or d for d in names],
+            "round": {"dust": dusty, "fix": fix, "task": late[:1]}}
+
+
+def office_stamp():
+    """The version of the base the office is made from, and the day (dust)."""
+    return "-".join(str(x) for x in (_disk_stamp() or (0, 0))) + "-" + TODAY()
+
+
+def web_office(data, q, coll, have=""):
+    """The office for the page: its files, sent only when the base changed
+    since `have` (the version the page holds), and which of them the search
+    and the tab leave (`hits`, None without either)."""
+    stamp = office_stamp()
+    out = {"v": stamp, "layout": office_layout((data.get("ui") or {}).get("office"))}
+    if have != stamp:
+        if _WEB_OFFICE["stamp"] != stamp:
+            _WEB_OFFICE.update(stamp=stamp, files=office_files(data))
+        out.update(_WEB_OFFICE["files"])
+    if (q or "").strip() or coll in COLLS:
+        web_prepare(data)
+        base = search_base(data, q)
+        scope = parse_search(q)[0] or (coll if coll in COLLS else None)
+        out["hits"] = [r["id"] for c in COLLS if scope in (None, c) for r in base[c]]
+    else:
+        out["hits"] = None
+    return out
+
+
+def office_layout(raw):
+    """Where the furniture stands, read as untrusted: {"room": [width, depth],
+    "at": {piece: [x, z, quarter turns]}, "decor": [[id, type]]}. Metres;
+    whatever does not read is left out, so the piece goes to its usual place."""
+    def num(v, lo, hi):
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        return round(min(hi, max(lo, float(v))), 2) if ok else None
+
+    raw = raw if isinstance(raw, dict) else {}
+    room = raw.get("room")
+    room = [num(room[0], 6, 60), num(room[1], 5, 60)] if isinstance(room, list) and len(room) == 2 else None
+    at, decor = {}, []
+    for k, v in list((raw.get("at") if isinstance(raw.get("at"), dict) else {}).items())[:OFFICE_PIECES]:
+        if re.fullmatch(r"[a-z]{1,12}[0-9-]{0,6}", str(k)) and isinstance(v, list) and len(v) == 3:
+            x, z, r = num(v[0], -40, 40), num(v[1], -40, 40), num(v[2], 0, 3)
+            if None not in (x, z, r):
+                at[k] = [x, z, int(r)]
+    for v in (raw.get("decor") if isinstance(raw.get("decor"), list) else [])[:OFFICE_PIECES]:
+        if isinstance(v, list) and len(v) == 2 and re.fullmatch(r"x[0-9]{1,4}", str(v[0])) and v[1] in OFFICE_DECOR:
+            decor.append([v[0], v[1]])
+    return {"room": room if room and None not in room else None, "at": at, "decor": decor}
 
 
 def web_api(method, path, query, body):
@@ -12981,6 +14023,24 @@ def web_api(method, path, query, body):
             except ValueError:
                 col = 0
             return 200, web_suggest(arg("id"), arg("line"), col)
+        if method == "GET" and path == "/api/history":
+            return 200, web_history(arg("id"))
+        if method == "GET" and path == "/api/cell":
+            return 200, web_cell(arg("at"))
+        if method == "GET" and path == "/api/doctor":
+            return 200, web_doctor()
+        if method == "GET" and path == "/api/export":
+            return 200, web_export(arg("fmt"))
+        if method == "GET" and path == "/api/goto":
+            try:
+                n = int(arg("n"))
+            except ValueError:
+                raise ValueError(tr("A register number."))
+            return 200, web_goto(n)
+        if method == "GET" and path == "/api/recorte":
+            return 200, web_recorte(load_json(), arg("q"), arg("coll"), arg("step") == "1")
+        if method == "GET" and path == "/api/office":
+            return 200, web_office(load_json(), arg("q"), arg("coll"), arg("have"))
         if method == "GET" and path == "/api/timeline":
             return 200, web_timeline(load_json(), arg("q"), arg("coll"), arg("reg") == "1")
         if method == "GET" and path == "/api/book":
@@ -12997,6 +14057,8 @@ def web_api(method, path, query, body):
             return 200, web_monads(load_json(), arg("id"), breadth, arg("kind", "all"))
         if method == "GET" and path == "/api/rels":
             return 200, web_rels(load_json())
+        if method == "GET" and path == "/api/maintenance":
+            return 200, web_maintenance(load_json(), arg("q"), arg("coll"), arg("after"))
         if method == "GET" and path == "/api/dust":
             return 200, web_dust(load_json(), arg("q"), arg("coll"), arg("skip"))
         if method == "GET" and path == "/api/basemap":      # the outline of the Earth, from beside the program
@@ -13010,6 +14072,18 @@ def web_api(method, path, query, body):
             return 200, {"record": web_record(data, rid), "message": message, "data": data}
         if path == "/api/delete":
             return 200, {"ok": True, "data": web_delete(body)}
+        if path == "/api/bulk":
+            return 200, web_bulk(body.get("kind"), body.get("text"), body.get("lang"), body.get("source"))
+        if path == "/api/sources/import":
+            return 200, web_import_sources(body.get("name"), body.get("text"))
+        if path == "/api/rename":
+            return 200, web_rename(str(body.get("id") or ""), body.get("new"))
+        if path == "/api/cell/new":
+            return 200, {"message": cell_birth()}
+        if path == "/api/checkpoint":
+            return 200, web_checkpoint(str(body.get("name") or ""))
+        if path == "/api/open-file":
+            return 200, web_open_file(str(body.get("id") or ""), str(body.get("name") or ""))
         if path == "/api/seen":                # a record looked at for a while: a visit (dust off)
             rid = str(body.get("id") or "")
             if rid and not rid.startswith("__") and by_id(load_json()).get(rid) is not None:
@@ -13023,6 +14097,9 @@ def web_api(method, path, query, body):
             return 200, {"rels": web_rels(load_json()), "message": tr("Saved.")}
         if path == "/api/rels/merge":
             return 200, web_rels_merge(body)
+        if path == "/api/office/layout":       # the office arranged: where its furniture stands
+            data = save_ui({"office": office_layout(body.get("layout"))})
+            return 200, {"ok": True, "v": office_stamp(), "data": data}
         if path == "/api/theme":               # the page's menu: the window's theme, for both
             key = str(body.get("theme") or "")
             if key not in THEMES:
@@ -13480,7 +14557,7 @@ def cmd_service(rest=()):
                      "result {result}).", task=SERVICE_TASK, state=info.get("state", "?"),
                      last=info.get("last", "?"), result=info.get("result", "?")))
         else:
-            print(tr("Starts with Windows: no (`_kustos_serve.cmd` sets it up)."))
+            print(tr("Starts with Windows: no (`_kustos.cmd service` sets it up)."))
         print(tr("Answering on 127.0.0.1:{port}: {yes}.", port=port,
                  yes=tr("yes") if serve_answers(port) else tr("no")))
         ts = tailscale_exe()
@@ -13494,11 +14571,11 @@ def cmd_service(rest=()):
     if what == "stop":
         gone = stop()
         print(tr("Stopped ({n} process(es)). It starts again at the next login, or with "
-                 "`_kustos_serve.cmd start`.", n=len(gone)))
+                 "`_kustos.cmd service start`.", n=len(gone)))
         return 0
     if what in ("start", "restart"):
         if not installed().get("installed"):
-            say(tr("Not set up to start with Windows: run `_kustos_serve.cmd` first."))
+            say(tr("Not set up to start with Windows: run `_kustos.cmd service` first."))
             return 0 if quiet else 1
         if what == "restart":
             stop()
@@ -13510,7 +14587,7 @@ def cmd_service(rest=()):
                 break
             time.sleep(0.5)
         print(tr("Kustos web is running again (127.0.0.1:{port}).", port=port) if serve_answers(port)
-              else tr("Started, but not answering yet: see `_kustos_serve.cmd status`."))
+              else tr("Started, but not answering yet: see `_kustos.cmd service status`."))
         return 0
     if what == "remove":
         stop()
@@ -13555,7 +14632,7 @@ def cmd_service(rest=()):
         time.sleep(0.5)
     else:
         raise SystemExit(tr("     It does not answer on 127.0.0.1:{port}. Is another program using "
-                            "that port? `_kustos_serve.cmd status` says more.", port=port))
+                            "that port? `_kustos.cmd service status` says more.", port=port))
     print(tr("     yes, on 127.0.0.1:{port}, behind the login.", port=port))
     print(tr("5/5  tailscale serve"))
     code, out = run_tailscale(ts, "serve", "--bg", str(port))
@@ -13749,7 +14826,7 @@ def backup_run(test=False, say=print):
     restore test. BACKUP_STATE and BACKUP_LOG say how it went; 0 if well."""
     conf = backup_conf()
     if conf is None:
-        say(tr("No backup set up: run _kustos_backup.cmd."))
+        say(tr("No backup set up: run _kustos.cmd backup."))
         return 1
     state = backup_state()
     state["last_try"] = NOW()
@@ -13814,11 +14891,11 @@ def backup_notice():
         return ""
     st = backup_state()
     if st.get("last_error") and (st.get("last_try") or "") > (st.get("last_ok") or ""):
-        return tr("The last backup failed: {why} (_kustos_backup.cmd status).", why=st["last_error"])
+        return tr("The last backup failed: {why} (_kustos.cmd backup status).", why=st["last_error"])
     days = _days_since(st.get("last_ok"))
     if days >= BACKUP_WARN_DAYS:
-        return (tr("No backup has worked yet (_kustos_backup.cmd status).") if days == float("inf")
-                else tr("The last good backup is {n} days old (_kustos_backup.cmd status).", n=int(days)))
+        return (tr("No backup has worked yet (_kustos.cmd backup status).") if days == float("inf")
+                else tr("The last good backup is {n} days old (_kustos.cmd backup status).", n=int(days)))
     return ""
 
 
@@ -13836,7 +14913,7 @@ def cmd_backup(rest=()):
     if what == "status":
         conf, st = backup_conf(), backup_state()
         if conf is None:
-            print(tr("No backup set up: run _kustos_backup.cmd."))
+            print(tr("No backup set up: run _kustos.cmd backup."))
             return 1
         print(tr("Backup in: {repo}", repo=conf["repo"]))
         print(tr("Last good backup: {when}; last try: {last}.", when=st.get("last_ok") or "-",
@@ -14023,12 +15100,15 @@ def cmd_web(rest=()):
                 except ValueError:
                     raise SystemExit(tr("--port needs a number"))
             elif a == "--page":
-                first_page = {"skills": "skills", "practice": "#practice"}.get(
+                first_page = {"skills": "skills", "practice": "#practice", "corpus": "#corpus",
+                              "health": "#health", "office": "#lib"}.get(
                     rest[i + 1].strip().lower(), "")
             else:
                 extra_hosts.add(rest[i + 1].strip().lower())
     stay = "--stay" in rest
     serve = "--serve" in rest
+    global WEB_REMOTE
+    WEB_REMOTE = serve
     browser = rest[rest.index("--browser") + 1].strip().lower() \
         if "--browser" in rest and rest.index("--browser") + 1 < len(rest) else ""
     if serve:
@@ -14071,12 +15151,11 @@ def cmd_web(rest=()):
             try:
                 snapshot = marshal.loads(blob)
                 write_mirror(snapshot)
-                write_corpus_html(snapshot)
             except (SystemExit, OSError, ValueError):
                 pass                # the mirror is a readable copy; it never blocks a save
 
     def mirror_soon(data):
-        """The mirror and the body map, 1.5 s after the last save, in a thread,
+        """The mirror, 1.5 s after the last save, in a thread,
         from a snapshot of the data."""
         try:
             mirror["blob"] = marshal.dumps(data)
@@ -14101,7 +15180,7 @@ def cmd_web(rest=()):
             pass
 
         def answer(self, code, body, ctype="application/json; charset=utf-8", csp=None,
-                   cookie=None, location=None):
+                   cookie=None, location=None, frame=False):
             raw = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(
                 body, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")
             # a large JSON answer (the whole base's graph is half a megabyte) goes compressed, to
@@ -14124,7 +15203,7 @@ def cmd_web(rest=()):
                 self.send_header("Content-Security-Policy", csp)
             if serve:
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
-                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("X-Frame-Options", "SAMEORIGIN" if frame else "DENY")
                 self.send_header("Cross-Origin-Opener-Policy", "same-origin")
                 self.send_header("Cross-Origin-Resource-Policy", "same-origin")
                 self.send_header("Permissions-Policy",
@@ -14139,7 +15218,7 @@ def cmd_web(rest=()):
         def page_csp(self, nonce):
             return (f"default-src 'none'; script-src 'nonce-{nonce}'; "
                     "style-src 'unsafe-inline'; img-src 'self' data:; media-src blob: data:; "
-                    "connect-src 'self'; base-uri 'none'; form-action 'none'; "
+                    "connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; "
                     "frame-ancestors 'none'")
 
         def who(self):
@@ -14276,10 +15355,16 @@ def cmd_web(rest=()):
                             if url.path == "/skills" else web_page(web_boot(tok, serve, data), data, nonce))
                 return self.answer(200, page, "text/html; charset=utf-8", self.page_csp(nonce))
             if method == "GET" and url.path in ("/health", "/corpus"):
+                # framed by the page's own #health and #corpus (same origin only),
+                # its one script allowed by a nonce
+                nonce = secrets.token_urlsafe(16)
                 with guard:
                     data = load_json()
                     page = health_report(data) if url.path == "/health" else corpus_page(data)
-                return self.answer(200, page, "text/html; charset=utf-8")
+                page = page.replace("<script>", f'<script nonce="{nonce}">')
+                return self.answer(200, page, "text/html; charset=utf-8",
+                                   self.page_csp(nonce).replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
+                                   frame=True)
             if not url.path.startswith("/api/"):
                 return self.answer(404, {"error": tr("Not found.")})
             sent = (self.headers.get("X-Kustos-Token") or "").encode("latin-1", "replace")
@@ -14419,6 +15504,21 @@ button { cursor: pointer; }
 .rail button.dim { opacity: .4; }
 .rail button.late .l { color: var(--warn); }
 .btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.framed { display: flex; flex-direction: column; }
+.framed .rechead .btn { white-space: nowrap; text-decoration: none; }
+.framed iframe { width: 100%; height: calc(100dvh - 64px); border: 0; border-top: 1px solid var(--rule); background: var(--paper); }
+@media (min-width: 900px) { .framed iframe { height: calc(100dvh - 130px); } }
+.maint { border: 1px solid var(--warn); padding: 8px 12px 10px; margin: 8px 0 12px; }
+.maint ul { margin: 4px 0 8px; padding-left: 1.1em; font: 13px/1.5 var(--mono); }
+.maint li.error b { color: var(--warn); }
+.maint li.warning b { color: var(--soft); }
+pre.out { white-space: pre-wrap; font: 13px/1.5 var(--mono); max-height: 64vh; overflow: auto; margin: 6px 0 0; }
+.bulk textarea { width: 100%; min-height: 220px; font: 14px/1.5 var(--mono); padding: 8px; border: 1px solid var(--rule);
+  background: var(--paper); color: var(--ink); border-radius: var(--radius); box-sizing: border-box; }
+.bulk .row3 { display: grid; grid-template-columns: 9em 7em 1fr; gap: 8px; margin: 6px 0 8px; }
+.bulk select, .bulk input { padding: 6px 8px; border: 1px solid var(--rule); background: var(--paper); color: var(--ink);
+  border-radius: var(--radius); font: 14px var(--mono); }
+.bulk .hint { font-size: 13px; color: var(--soft); margin: 0 0 6px; }
 /* reading mode: a long text at a reading measure, over the page */
 #reader { position: fixed; inset: 0; z-index: 20; background: var(--paper); overflow-y: auto; }
 #reader .page { max-width: 38em; margin: 0 auto; padding: 48px 24px 96px; }
@@ -14446,6 +15546,7 @@ button { cursor: pointer; }
 /* the timeline */
 .tl canvas { cursor: grab; }
 /* the settings: link types */
+#desk, #status { display: none; }
 .rels td, .rels th { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--rule); }
 .rels { border-collapse: collapse; width: 100%; font-size: 15px; margin-top: 10px; }
 .rels .m { font: 13px var(--mono); color: var(--soft); white-space: nowrap; }
@@ -14670,9 +15771,173 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 #lq { width: 100%; padding: 10px 12px; font-size: 16px; border: 1px solid var(--rule); border-radius: var(--radius);
   background: var(--paper); margin-top: 12px; -webkit-appearance: none; appearance: none; }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+/* ---- the desk: the window's look (≥ 900 px); the phone keeps the page as above */
+@media (min-width: 900px) {
+  :root { --radius: 0; }
+  html, body { height: 100%; }
+  body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden;
+         background: var(--paper); font-size: 14px; }
+  #app { flex: 1; min-height: 0; height: auto; grid-template-columns: 180px minmax(260px, 320px) 1fr; }
+  #rail { display: block; overflow-y: auto; border-right: 1px solid var(--rule); padding: 6px 0 28px; }
+  .tabs { display: none; }               /* the rail's COLLECTIONS take their place */
+  #desk { display: block; flex: none; background: var(--wash); border-bottom: 1px solid var(--rule); }
+  .menubar { display: flex; padding: 1px 6px; border-bottom: 1px solid var(--rule); background: var(--paper); }
+  .menubar button { border: 0; background: transparent; padding: 3px 9px; font: 13px var(--mono); color: var(--ink); }
+  .menubar button[aria-expanded="true"], .menubar button:hover { background: var(--selbg); color: var(--selfg); }
+  .ixbar { display: flex; align-items: center; gap: 8px; padding: 5px 8px; }
+  .ix { font: 13px var(--mono); color: var(--soft); padding: 0 10px 0 4px; }
+  .qslot { flex: 1; display: flex; }
+  .qslot #q { height: 28px; padding: 2px 8px; font: 14px var(--mono); border-radius: 0; background: var(--paper); }
+  .cnt { font: 13px var(--mono); color: var(--accent); padding: 0 10px; white-space: nowrap; }
+  .bx { border: 1px solid var(--rule); background: var(--wash); color: var(--ink); font: 13px var(--mono);
+        padding: 3px 14px; min-width: 96px; text-transform: lowercase; }
+  .bx:hover { border-color: var(--soft); }
+  .seg2 { display: flex; margin-right: 8px; }
+  .seg2 .bx { min-width: 64px; }
+  .seg2 .bx + .bx { border-left: 0; }
+  .bx[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .row.hot { box-shadow: inset 3px 0 0 var(--accent); }
+  #recpane { display: flex; flex-direction: column; }  /* a graph fills the pane under the desk's bars */
+  #rec { flex: 1 0 auto; display: flex; flex-direction: column; }
+  #rec > * { flex: none; }
+  #rec > .graph, #rec > .book { flex: 1 0 auto; height: auto; min-height: 0; }
+  #rec > .graph { flex: 1 1 0; }
+  #status { display: flex; flex: none; gap: 12px; align-items: center; padding: 3px 10px; font: 12px var(--mono);
+            color: var(--soft); border-top: 1px solid var(--rule); background: var(--wash); white-space: nowrap; overflow: hidden; }
+  #status .sum { overflow: hidden; text-overflow: ellipsis; }
+  .menudrop { position: fixed; z-index: 40; min-width: 230px; background: var(--paper); border: 1px solid var(--soft);
+              padding: 3px 0; box-shadow: 3px 3px 0 rgba(0, 0, 0, .18); }
+  .menudrop button, .menudrop a { display: block; width: 100%; text-align: left; border: 0; background: transparent;
+              padding: 4px 16px; font: 13px var(--mono); color: var(--ink); text-decoration: none; }
+  .menudrop button:hover, .menudrop a:hover, .menudrop [aria-pressed="true"] { background: var(--selbg); color: var(--selfg); }
+  .menudrop hr { border: 0; border-top: 1px solid var(--rule); margin: 3px 0; }
+  .menudrop .h { padding: 4px 16px 2px; font: 11px var(--mono); color: var(--faint); text-transform: uppercase; }
+  /* the list's pane: the collections as tabs until the rail shows them */
+  #listpane { background: var(--paper); }
+  .top { position: static; padding: 0; border: 0; background: transparent; }
+  .top .bar { display: none; }
+  .tabs { padding: 6px 8px; margin: 0; gap: 4px; border-bottom: 1px solid var(--rule); }
+  .tab { border-radius: 0; padding: 1px 8px; font: 13px var(--mono); }
+  .listinfo { position: sticky; top: 0; z-index: 2; background: var(--wash); padding: 4px 10px;
+              font: 12px var(--mono); color: var(--soft); text-transform: uppercase; border-bottom: 1px solid var(--rule); }
+  /* the list: the window's table, one line a row */
+  .row { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto; grid-template-areas: "t s n";
+         padding: 2px 10px; border: 0; background: transparent; font: 14px/1.5 var(--mono); column-gap: 10px; }
+  .row .dot { display: none; }
+  .row .t { grid-area: t; font-weight: 400; }
+  .row .s { grid-area: s; grid-column: auto; font-size: 13px; }
+  .row .n { grid-area: n; font-size: 13px; }
+  .row:hover { background: var(--wash); }
+  .row[aria-current="true"], .row[aria-current="true"]:hover { background: var(--selbg); color: var(--selfg); }
+  .more { padding: 8px; }
+  /* the rail, as the window's */
+  .rail { background: var(--wash); }
+  .rail h3 { font: 12px/1.3 var(--mono); letter-spacing: .02em; margin: 14px 12px 3px; }
+  .rail button { padding: 1px 12px 1px 26px; font: 14px/1.45 var(--mono); color: var(--ink); }
+  .rail button.dim { opacity: .45; }
+  .rail .n { font-size: 13px; color: var(--ink); }
+  /* the card: its fields between rules, the title over a line */
+  #recpane { background: var(--paper); }
+  .rechead { background: var(--paper); padding: 4px 10px; gap: 6px; }
+  .btn { min-height: 26px; padding: 2px 14px; font: 13px var(--mono); text-transform: lowercase;
+         border: 1px solid var(--rule); background: var(--wash); }
+  .btn.quiet { border-color: var(--rule); background: var(--wash); color: var(--ink); }
+  .btn.primary, .btn.quiet.primary { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+  .icon { border-radius: 0; height: 30px; min-width: 30px; }
+  .card { max-width: none; margin: 0; padding: 12px 24px 80px; }
+  .kicker { font-size: 12px; color: var(--soft); letter-spacing: .02em; }
+  h1.title { font-weight: 400; font-size: 26px; margin: 18px 0 12px; padding-bottom: 6px; border-bottom: 2px solid var(--accent); }
+  .sec, .field { margin-top: 0; padding: 9px 0 10px; border-top: 1px solid var(--rule); }
+  .lbl { font: 12px/1.3 var(--mono); letter-spacing: .02em; color: var(--soft); margin: 0 0 4px; }
+  .facts { gap: 8px 20px; margin-top: 8px; }
+  .md { font-size: 16px; }
+  .chips { gap: 4px 10px; }
+  .chip { border: 0; padding: 0; border-radius: 0; font: 14px var(--mono); color: var(--ink); }
+  .go { padding: 1px 0; font: 14px var(--mono); }
+  .go:has(.rel:not(:empty)) { display: grid; grid-template-columns: 14em minmax(0, 1fr); column-gap: 10px; }
+  .sec .val { font: 16px/1.5 var(--serif); }   /* GLOSS and the like, as the window's */
+  .go .rel { margin: 0; font-size: 13px; }
+  .go .why { grid-column: 2; font-size: 12px; }
+  .links li, .log li, .contacts li { border-bottom: 0; }
+  .log li { padding: 1px 0; }
+  .f, #lq, .relform input, .relform select { border-radius: 0; font-size: 14px; }
+  textarea.code, .f { font-family: var(--mono); }
+  .box { border-radius: 0; width: 20px; height: 20px; }
+  .sheet .panel { border-radius: 0; }
+  .cite, .md pre { border-radius: 0; }
+}
+@media (min-width: 1200px) {
+  #app { grid-template-columns: 210px minmax(300px, 380px) 1fr; }
+}
+/* ---- the office: the room on its canvas, and a file open over it */
+.office .lbcrumb { position: absolute; z-index: 2; left: 10px; top: 8px; max-width: calc(100% - 20px); padding: 2px 8px; font: 13px var(--mono); color: var(--soft);
+  background: var(--paper); border: 1px solid var(--rule); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.office .seg { border-radius: 0; }
+.office .seg button { padding: 3px 10px; min-height: 28px; font: 13px var(--mono); }
+.office canvas { cursor: grab; outline: none; }
+.office .btn:disabled { opacity: .35; cursor: default; }
+.office .ghint { position: static; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+.office .ghint.now { color: var(--accent); } .office .gstatus { flex-wrap: nowrap; } .office .gstatus > :last-child { white-space: nowrap; }
+.office #lbedit { padding-top: 4px; }
+.scan::after { content: ""; position: absolute; inset: 0; pointer-events: none;      /* a phosphor screen's lines */
+  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, .22) 0 1px, transparent 1px 3px); }
+.lbtip { position: absolute; z-index: 2; max-width: 320px; padding: 3px 8px; font: 12px/1.4 var(--mono); background: var(--paper);
+  color: var(--ink); border: 1px solid var(--ink); pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbpanel { position: absolute; z-index: 3; right: 12px; top: 10px; width: min(360px, calc(100% - 24px)); padding: 12px 14px;
+  background: var(--paper); border: 1px solid var(--ink); box-shadow: 4px 4px 0 var(--rule); }
+.lbpanel .go { padding: 6px 0; border-top: 1px solid var(--rule); display: block; }
+.lbpanel .go.done { color: var(--faint); }
+.lbrow { position: relative; flex: 1; min-height: 0; display: flex; }
+.lbrow .gcanvas { min-width: 0; }
+.lbdos { flex: none; width: clamp(390px, 44%, 660px); padding: 28px 12px 10px 8px; perspective: 1900px; background: var(--wash); border-left: 1px solid var(--rule); }
+.folder { position: relative; height: 100%; display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--rule); transform-origin: 0 var(--oy, 50%); animation: lbrise .26s cubic-bezier(.2, .7, .2, 1); }
+.ftab { position: absolute; left: 14px; bottom: 100%; padding: 3px 16px 2px; font: 12px var(--mono); background: var(--paper);
+  border: 1px solid var(--ink); border-bottom: 0; max-width: 80%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbcard { flex: 1; min-height: 0; overflow-y: auto; outline: none; }
+.lbcard .rechead { position: sticky; top: 0; z-index: 2; } .lbcard .back { display: none; }
+.lbside .where { flex: 1 1 calc(100% - 44px); min-width: 0; }
+.lbside { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 10px; font: 12px/1.4 var(--mono); color: var(--soft);
+  background: var(--wash); border-bottom: 1px solid var(--rule); }
+.lbside .btn { min-height: 26px; padding: 2px 10px; font: 13px var(--mono); }
+.lbside .at { border: 0; background: none; padding: 2px 0; font: inherit; color: var(--ink); text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.lbcrumb button { border: 0; background: none; padding: 2px 0; font: inherit; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.lbnav { position: absolute; z-index: 2; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 4px; max-width: calc(100% - 12px); overflow-x: auto; scrollbar-width: none; }
+.lbnav .btn { white-space: nowrap; background: var(--paper); border-color: var(--ink); }
+.cover { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px;
+  text-align: center; padding: 24px; background: var(--wash); border: 1px solid var(--ink); transform-origin: 0 50%; backface-visibility: hidden;
+  visibility: hidden; animation: lbcover .34s .06s cubic-bezier(.5, 0, .8, .5); }
+.cover span { font: 12px var(--mono); letter-spacing: .3em; color: var(--soft); } .cover b { font: 400 28px/1.15 var(--serif); } .cover i { font: 13px var(--mono); }
+@keyframes lbrise { from { transform: scale(.12); opacity: 0; } }
+@keyframes lbcover { from { visibility: visible; transform: rotateY(0); } to { visibility: visible; transform: rotateY(-90deg); } }
+@media (max-width: 1099.98px) { .lbdos { position: absolute; inset: 0; z-index: 4; width: auto; padding: 28px 8px 8px; border: 0; } .lbdos.away { display: none; } }
+@media (max-width: 899.98px) {
+  .office .gbar { padding: 6px 8px; padding-top: max(6px, env(safe-area-inset-top)); }
+  .office .grow-row { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .office .grow-row > * { flex: none; }
+  .lbnav .btn { padding: 4px 9px; min-height: 34px; font: 13px var(--mono); } .office .gbar .btn { min-height: 32px; padding: 3px 10px; font: 13px var(--mono); }
+  .rechead { gap: 2px; padding-left: 6px; padding-right: 6px; } .rechead .btn { padding: 6px 8px; font-size: 14px; white-space: nowrap; }        /* the card's bar fits a phone */
+}
+@media (pointer: coarse) { .office .ghint:not(.now) { display: none; } }
+@media (prefers-reduced-motion: reduce) { .folder, .cover { animation: none; } }
+/* a card's field, edited from its name or by a double click on it */
+.card [data-f] > .lbl { cursor: pointer; } .card [data-f]:hover > .lbl::after { content: " \270e"; color: var(--accent); }
+@media (min-width: 900px) { body.lib #app { grid-template-columns: 180px 1fr; } body.lib #listpane { display: none; } }
+@media (min-width: 1200px) {                               /* the index stands beside the room, one column of names */
+  body.lib #app { grid-template-columns: 200px 250px 1fr; } body.lib #listpane { display: block; }
+  body.lib.noindex #app { grid-template-columns: 200px 1fr; } body.lib.noindex #listpane { display: none; }
+  body.lib .row { grid-template: "t n" / minmax(0, 1fr) auto; } body.lib .row .s { display: none; }
+}
+@media (max-width: 1199.98px) { .office [data-act="lb-index"] { display: none; } }
 </style>
 </head>
 <body>
+<header id="desk">
+  <nav class="menubar" id="menubar"></nav>
+  <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
+    <span class="cnt" id="topcount"></span>
+    <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button></span>
+    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
+</header>
 <div id="app">
   <nav id="rail" class="rail" aria-label="filters"></nav>
   <section id="listpane">
@@ -14693,9 +15958,12 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   </section>
   <section id="recpane"><div id="rec"></div></section>
 </div>
+<footer id="status"><span class="sum" id="sum"></span><span class="grow"></span><span class="obs" id="obsslot"></span></footer>
+<div class="menudrop" id="menudrop" hidden></div>
 <div class="sheet" id="sheet" data-act="close" hidden><div class="panel" id="sheetPanel"></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="reader" hidden></div>
+<input type="file" id="importFile" accept=".json,.bib,.ris" hidden>
 <script nonce="@@NONCE@@">
 "use strict";
 const BOOT = /*__BOOT__*/null;
@@ -14709,7 +15977,7 @@ function T(s, v) {
 const ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ESC[c]);
 const short = label => String(label).split("  ")[0];
-const S = {q: "", coll: "", rows: [], total: 0, counts: {}, order: "register", rec: null, sel: null,
+const S = {office: false, q: "", coll: "", rows: [], total: 0, counts: {}, order: "register", rec: null, sel: null,
            edit: null, dirty: false, busy: false, listY: 0, fromList: false, all: {}};
 let here = location.hash;
 
@@ -14757,7 +16025,11 @@ async function loadList(more, keep) {
   renderTabs();
   renderRows();
   if (j.rail) renderRail(j.rail);
+  if (j.summary != null) $("#sum").textContent = j.summary;
+  $("#topcount").textContent = T("{n} records", {n: S.total});
   if (TL.on && TL.key !== S.q + "|" + S.coll + "|" + TL.reg) tlFetch(false);
+  if (RC.on && RC.key !== S.q + "|" + S.coll + "|" + RC.step) rcFetch();
+  if (LB.on) lbFetch();                    // a search, or a save: the office asks for what changed
 }
 /* the rail: the window's filters; a click puts its words in the search, or takes them out */
 const qWords = q => q.trim().split(/\s+/).filter(Boolean);
@@ -14767,9 +16039,15 @@ function railOn(tok) {
   return tok.split(" ").every(w => low.includes(w.toLowerCase()));
 }
 function renderRail(groups) {
-  $("#rail").innerHTML = groups.map(g => `<h3>${esc(g.h)}</h3>` + g.items.map(it =>
+  const all = Object.values(S.counts).reduce((a, b) => a + b, 0);    // COLLECTIONS, as the window's rail
+  groups = [{h: T("COLLECTIONS"), coll: true, items: BOOT.colls.map(([c, l]) =>
+    ({label: l, n: S.counts[c] || 0, tok: "", coll: c, on: S.coll === c, dim: false, late: false}))}].concat(groups);
+  if (!all) groups = groups.slice(1);
+  $("#rail").innerHTML = groups.map(g => g.coll ? `<h3>${esc(g.h)}</h3>` + g.items.map(it =>
+    `<button data-act="railcoll" data-coll="${esc(it.coll)}" aria-pressed="${it.on}">` +
+    `<span class="l">${esc(it.label)}</span><span class="n">${it.n}</span></button>`).join("") : `<h3>${esc(g.h)}</h3>` + g.items.map(it =>
     `<button data-act="rail" data-tok="${esc(it.tok)}" data-coll="${esc(it.coll)}" ` +
-    `aria-pressed="${railOn(it.tok)}" class="${it.dim ? "dim" : ""}${it.late ? " late" : ""}">` +
+    `aria-pressed="${railOn(it.tok)}" class="${it.dim ? "dim" : ""}${it.late ? " late" : ""}" title="${esc(it.label)}">` +
     `<span class="l">${esc(it.label)}</span><span class="n">${it.n}</span></button>`).join("")).join("");
 }
 function railPick(tok, coll) {
@@ -14793,30 +16071,42 @@ function renderTabs() {
     `${esc(l)}<span class="n">${n}</span></button>`).join("");
 }
 function renderRows() {
-  $("#rows").innerHTML = S.rows.length ? S.rows.map(r =>
+  const place = lbPlace(), rows = place ? place.rows : S.rows;    // in the office, before a drawer or a bookcase, the index is its own
+  $("#rows").innerHTML = rows.length ? rows.map(r =>
     `<li><button class="row" data-act="open" data-id="${esc(r.id)}" aria-current="${S.sel === r.id}">` +
     `<span class="dot c-${r.coll}"></span><span class="t">${esc(r.title)}</span>` +
     `<span class="n">${r.n ? "nº " + r.n : ""}</span>` +
     `<span class="s">${r.warn ? '<span class="warn">!</span> ' : ""}${esc(r.sub)}</span></button></li>`).join("")
     : `<li class="empty">${esc(T("Nothing found."))}</li>`;
-  $("#listinfo").textContent = T("{n} of {total}", {n: S.rows.length, total: S.total}) + " · " +
+  $("#listinfo").textContent = place ? place.label + " · " + rows.length : T("{n} of {total}", {n: S.rows.length, total: S.total}) + " · " +
     (S.order === "register" ? T("register order, newest first") : T("index, alphabetical"));
   const more = $("#moreBtn");
-  more.hidden = S.rows.length >= S.total;
+  more.hidden = !!place || S.rows.length >= S.total;
   more.textContent = T("More");
+  markSel();
 }
 function markSel() {
-  $$(".row").forEach(b => b.setAttribute("aria-current", String(b.dataset.id === S.sel)));
+  const id = LB.on && LB.sel || S.sel;
+  $$("#rows .row").forEach(b => {
+    const on = b.dataset.id === id;
+    if (on && LB.on && b.getAttribute("aria-current") !== "true") b.scrollIntoView({block: "nearest"});
+    b.setAttribute("aria-current", String(on));
+  });
 }
 function search(text) {
   S.q = text;
   $("#q").value = text;
-  if (document.body.classList.contains("open")) go("");
+  if (LB.on) lbHome();
+  else if (document.body.classList.contains("open")) go("");
   loadList(false);
 }
 
 /* ---------------------------------------------------------------- moving around */
 function go(hash, replace) {
+  if (LB.on && hash.startsWith("r/")) { lbTravel(hash.slice(2)); return; }     // in the office a record is a file to go to
+  if (LB.on && hash.startsWith("new/")) { lbNew(...hash.split("/").slice(1)); return; }
+  if (LB.on && !hash && LB.dos) { lbShut(); return; }
+  if (S.office && hash.startsWith("r/")) hash = "lib/" + hash.slice(2);       // from the graph, the map…: back in the office they left
   const url = "#" + hash;
   if (replace) { history.replaceState(null, "", hash ? url : location.pathname); here = location.hash; route(); }
   else if (location.hash === url || (!hash && !location.hash)) route();
@@ -14827,8 +16117,12 @@ function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (!h.startsWith("tl")) stopTimeline();
   if (!h.startsWith("mo/")) stopMonads();
-  if (h.startsWith("g/")) { stopMap(); return showGraph(h.slice(2)); }
+  if (h.startsWith("g/")) { stopMap(); stopLibrary(); return showGraph(h.slice(2)); }
   stopGraph();
+  if (h !== "rc") stopRecorte();
+  if (h !== "lib" && !h.startsWith("lib/")) stopLibrary();
+  else { stopMap(); return showLibrary(h.slice(4)); }
+  if (h === "rc") { stopMap(); return showRecorte(); }
   if (h === "tl") { stopMap(); return showTimeline(); }
   if (h.startsWith("mo/")) { stopMap(); return showMonads(h.slice(3)); }
   if (h === "book" || h.startsWith("book/")) { stopMap(); return showBook(h.slice(5)); }
@@ -14836,6 +16130,7 @@ function route() {
   if (h === "map" || h.startsWith("map/")) return showMap(h.slice(4));
   stopMap();
   if (h === "links") return showLinks();
+  if (h === "health" || h === "corpus") return showFramed(h);
   if (h === "practice") return showPractice();
   if (h.startsWith("r/")) return showRecord(h.slice(2));
   if (h.startsWith("new/")) { const p = h.split("/"); return startNew(p[1], p[2]); }
@@ -14851,6 +16146,7 @@ window.addEventListener("hashchange", () => {
 });
 window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
 function back() {
+  if (LB.on) { lbUp(); return; }
   if (S.fromList && history.length > 1) history.back();
   else go("");
 }
@@ -14877,6 +16173,8 @@ function showEmpty() {
   $("#rec").innerHTML = `<div class="empty">${esc(T("Nothing open. Choose a record from the list."))}</div>`;
 }
 async function showRecord(id) {
+  if (LB.on) return lbAgain();
+  S.office = false;
   document.body.classList.add("open");
   S.sel = id; S.edit = null; S.dirty = false;
   markSel();
@@ -14930,7 +16228,7 @@ function readClose() { $("#reader").hidden = true; $("#reader").innerHTML = ""; 
    index's order; the record of the chosen line on the facing page. ← → turn
    the pages, ↑ ↓ choose a line, Enter opens it on the card, 1-7 the chapters. */
 const B = {chapter: "register", page: 0, pages: 1, rows: [], sel: 0, at: "", chapters: []};
-function bookPer() { return Math.max(8, Math.floor((innerHeight - 190) / 31)); }
+function bookPer() { return Math.max(8, Math.floor((($("#recpane").clientHeight || innerHeight) - 170) / 31)); }
 function showBook(arg) {
   document.body.classList.add("open");
   S.rec = null; S.edit = null;
@@ -15168,6 +16466,1738 @@ function tlKey(e) {
   return false;
 }
 
+/* ---------------------------------------------------------------- the window's daily tools
+   A record's ⋯ (its history, its id changed, its id, nº and link line
+   copied, its files), bulk entries, Zotero in and the sources out, the
+   structure checked, j / k through the list and g to a number. */
+function copyText(t) {
+  closeSheet();
+  const done = () => toast(T("Copied."));
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, () => toast(t, 6000));
+  else toast(t, 6000);
+}
+function recMore() {
+  const r = S.rec;
+  if (!r || !r.id) return;
+  openSheet(`<div class="lbl">${esc(r.title)} · ${esc(r.id)}${r.n ? " · nº " + r.n : ""}</div><div class="grid">` +
+    `<button class="btn" data-act="history">${esc(T("History"))}</button>` +
+    `<button class="btn" data-act="cp-id">${esc(T("Copy id"))}</button>` +
+    (r.n ? `<button class="btn" data-act="cp-n">${esc(T("Copy register number"))}</button>` : "") +
+    `<button class="btn" data-act="cp-link">${esc(T("Copy as a link line"))}</button>` +
+    `<button class="btn" data-act="rename">${esc(T("Change id…"))}</button>` +
+    (BOOT.local ? (r.files || []).map(f => `<button class="btn" data-act="file" data-name="${esc(f)}">${esc(T("Open"))} ${esc(f)}</button>`).join("") : "") +
+    `</div>`);
+}
+/* the cell, and the change block's checkpoint: commands of _kustos.py, here too */
+async function cellSheet() {
+  closeSheet();
+  let j;
+  try { j = await api("api/cell"); } catch (e) { toast(e.message, 5000); return; }
+  openSheet(`<div class="lbl">${esc(j.title)}</div><pre class="out">${esc(j.text)}</pre>` +
+    (j.born ? "" : `<button class="btn" data-act="cell-new">${esc(T("Give birth"))}</button>`));
+}
+async function cellBirth() {
+  try { const j = await api("api/cell/new", {}); toast(j.message, 5000); cellSheet(); }
+  catch (e) { toast(e.message, 5000); }
+}
+async function checkpointGo() {
+  const name = prompt(T("Name of the checkpoint (what the change is):"), "");
+  if (name === null) return;
+  closeSheet();
+  let j;
+  try { j = await api("api/checkpoint", {name}); } catch (e) { toast(e.message, 5000); return; }
+  openSheet(`<div class="lbl">${esc(j.title)}</div><pre class="out">${esc(j.text)}</pre>`);
+}
+async function showText(url) {
+  closeSheet();
+  let j;
+  try { j = await api(url); } catch (e) { toast(e.message, 5000); return; }
+  openSheet(`<div class="lbl">${esc(j.title)}</div><pre class="out">${esc(j.text)}</pre>`);
+}
+async function renameRecord() {
+  const r = S.rec;
+  closeSheet();
+  if (S.dirty) { toast(T("Discard the changes made here?"), 4000); return; }
+  const to = prompt(T("New id (it keeps its prefix):"), r.id);
+  if (!to || to.trim() === r.id) return;
+  try { const j = await api("api/rename", {id: r.id, new: to.trim()}); go("r/" + j.id, true); loadList(false); }
+  catch (e) { toast(e.message, 6000); }
+}
+async function exportFile(fmt) {
+  let j;
+  try { j = await api("api/export?fmt=" + encodeURIComponent(fmt)); } catch (e) { toast(e.message, 5000); return; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([j.text], {type: "text/plain;charset=utf-8"}));
+  a.download = j.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function importFile(f) {
+  try { const j = await api("api/sources/import", {name: f.name, text: await f.text()}); toast(j.message, 8000); loadList(false); }
+  catch (err) { toast(err.message, 6000); }
+}
+$("#importFile").addEventListener("change", e => { const f = e.target.files && e.target.files[0]; if (f) importFile(f); });
+// a Zotero export dropped anywhere on the page comes in as proposals too
+document.addEventListener("dragover", e => { if ([...(e.dataTransfer.types || [])].includes("Files")) e.preventDefault(); });
+document.addEventListener("drop", e => {
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!f) return;
+  e.preventDefault();
+  if (/\.(json|bib|ris)$/i.test(f.name)) importFile(f);
+  else toast(T("A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file."), 6000);
+});
+const BULK_HINT = {
+  person: "One per line:  - Name. Notes about the person.",
+  source: "One reference per line, as you would write it (SURNAME, Name. Title. Place: Publisher, year).",
+  form: "One per line:  name (language). gloss  -- or a line with just (ita) for the lines after it; with neither, the LANGUAGE above. Obsidian's name:;gloss works too.",
+  concept: "One per line:  name. gloss  -- or with its forms in each language:  name | gloss: form (ita); form (deu)"};
+function bulkSheet() {
+  openSheet(`<div class="bulk"><div class="lbl">${esc(T("Bulk entries"))}</div><div class="row3">` +
+    `<select id="bk-kind" aria-label="${esc(T("KIND"))}">` + ["person", "concept", "form", "source"].map(k =>
+      `<option value="${k}">${esc(T(k))}</option>`).join("") + `</select>` +
+    `<input id="bk-lang" placeholder="${esc(T("LANGUAGE"))}"><input id="bk-src" placeholder="${esc(T("SOURCE"))}"></div>` +
+    `<p class="hint" id="bk-hint"></p><textarea id="bk-text" spellcheck="false"></textarea>` +
+    `<p><button class="btn primary" data-act="bulk-go">${esc(T("Add"))}</button></p></div>`);
+  const hint = () => { const k = $("#bk-kind").value; $("#bk-hint").textContent = T(BULK_HINT[k]);
+    $("#bk-lang").disabled = k !== "form"; $("#bk-src").disabled = k === "person"; };
+  $("#bk-kind").addEventListener("change", hint);
+  hint();
+  $("#bk-text").focus();
+}
+async function bulkGo() {
+  const body = {kind: $("#bk-kind").value, text: $("#bk-text").value, lang: $("#bk-lang").value, source: $("#bk-src").value};
+  try { const j = await api("api/bulk", body); closeSheet(); toast(j.message, 6000); loadList(false); }
+  catch (e) { $("#bk-hint").textContent = e.message; }
+}
+/* maintenance: as dust off goes through the unvisited, this goes through what
+   the doctor finds wrong, a record at a time, the errors first; what is wrong
+   shows above the card (also while editing); one fixed and saved drops out */
+async function maintain() {
+  closeSheet();
+  const after = (S.maint && S.rec && S.maint.id === S.rec.id) ? S.maint.id : "";
+  let j;
+  try { j = await api("api/maintenance?" + new URLSearchParams({q: S.q, coll: S.coll, after})); }
+  catch (e) { toast(e.message, 5000); return; }
+  if (!j.id) { S.maint = null; if (S.rec) renderRecord(); toast(j.message, 5000); return; }
+  S.maint = j;
+  S.fromList = true;
+  if (S.rec && S.rec.id === j.id && !S.edit) renderRecord(); else go("r/" + j.id);
+}
+function maintBanner(r) {
+  const m = S.maint;
+  if (!m || m.id !== r.id) return "";
+  return `<div class="maint"><div class="lbl">${esc(T("Maintenance"))} · ${esc(T("{pos} of {total} · {e} with errors, {w} with warnings",
+      {pos: m.pos, total: m.total, e: m.errors, w: m.warnings}))}</div><ul>` +
+    m.issues.map(([l, t]) => `<li class="${l}"><b>${esc(T(l))}</b> · ${esc(t)}</li>`).join("") + `</ul>` +
+    `<button class="btn" data-act="maint">${esc(T("next"))} (m)</button> ` +
+    `<button class="btn quiet" data-act="maint-x">${esc(T("stop"))}</button></div>`;
+}
+function stepRecord(d) {                         // j / k: the next or the previous row of the list
+  if (LB.on && LB.level) { lbStep(d); return; }
+  const i = S.rows.findIndex(r => r.id === S.sel), n = S.rows[i < 0 ? 0 : i + d];
+  if (n) { S.fromList = true; go("r/" + n.id, true); }
+}
+async function gotoNumber() {
+  const n = prompt(T("Go to register number:"));
+  if (!n) return;
+  try { const j = await api("api/goto?n=" + encodeURIComponent(n.replace(/\D/g, ""))); S.fromList = true; go("r/" + j.id); }
+  catch (e) { toast(e.message, 4000); }
+}
+
+/* ---------------------------------------------------------------- the graph of the cut
+   The list's other face: what the rail and the search leave, with the links
+   among it; without a search, the base cut by its larger domains, an island
+   each around the domain. The records that stay keep their places when the
+   cut changes, those that leave fade, those that come grow where they belong.
+   A record with no link inside the cut rests on the strip below (loose); one
+   step out (the toggle) brings the neighbours outside, dashed. The pointer on
+   a row of the list lights its disc, and a disc its row; a click chooses, a
+   double click opens, a click on a domain cuts by it. The wheel zooms,
+   dragging moves. Drawn on a canvas by a short spring run that rests. */
+const RC = {on: false, step: false, key: "", seq: 0, nodes: [], links: [], islands: [], mode: "",
+            P: new Map(), hot: null, view: {x: 0, y: 0, k: 1}, drag: null, heat: 0, job: 0, cv: null, C: null};
+function showRecorte() {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null;
+  document.title = T("Graph of the cut") + " · Kustos";
+  $("#rec").innerHTML = `<div class="graph"><div class="gbar"><div class="grow-row">` +
+    `<button class="btn quiet back" data-act="back">&#8249; ${esc(T("Back"))}</button>` +
+    `<span class="grow" id="rchead"></span>` +
+    `<button class="btn quiet" data-act="rc-step" aria-pressed="${RC.step}">${esc(T("one step out"))}</button></div></div>` +
+    `<div class="gcanvas" id="rcbox"><canvas id="rccv"></canvas><div class="ghint">${esc(T("click: choose · double-click: open · a domain: cut by it"))}</div>` +
+    `<div class="gnote" id="rcnote"></div></div><div class="gstatus"><span class="who" id="rcwho"></span><span id="rcinfo"></span></div></div>`;
+  RC.on = true; RC.C = gColors(); RC.cv = $("#rccv");
+  $("#rcList").setAttribute("aria-pressed", "false"); $("#rcGraph").setAttribute("aria-pressed", "true");
+  const cv = RC.cv;
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    RC.fit = false;
+    const r = cv.getBoundingClientRect(), f = gWheelZoom(e), v = RC.view, k = Math.min(4, Math.max(0.25, v.k * f));
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    v.x = mx - (mx - v.x) * k / v.k; v.y = my - (my - v.y) * k / v.k; v.k = k;
+    rcDraw();
+  }, {passive: false});
+  cv.addEventListener("pointerdown", e => { cv.setPointerCapture(e.pointerId); RC.drag = {x: e.clientX, y: e.clientY, vx: RC.view.x, vy: RC.view.y, moved: false}; });
+  cv.addEventListener("pointermove", e => {
+    const d = RC.drag;
+    if (d) {
+      if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) { d.moved = true; RC.fit = false; }
+      RC.view.x = d.vx + e.clientX - d.x; RC.view.y = d.vy + e.clientY - d.y; rcDraw();
+    } else rcHot(rcAt(e));
+  });
+  cv.addEventListener("pointerup", e => {
+    const d = RC.drag; RC.drag = null;
+    if (d && d.moved) return;
+    const n = rcAt(e);
+    if (!n) return;
+    if (n.hub) { railPick("dom:" + n.id.toLowerCase(), ""); return; }
+    S.sel = n.id; markSel();
+    const row = $(`.row[data-id="${CSS.escape(n.id)}"]`);
+    if (row) row.scrollIntoView({block: "nearest"});
+  });
+  cv.addEventListener("dblclick", e => { const n = rcAt(e); if (n) { S.fromList = true; go("r/" + n.id); } });
+  new ResizeObserver(() => { rcCentres(); rcDraw(); }).observe($("#rcbox"));
+  rcFetch();
+}
+function stopRecorte() {
+  if (!RC.on) return;
+  RC.on = false;
+  $("#rcList").setAttribute("aria-pressed", "true"); $("#rcGraph").setAttribute("aria-pressed", "false");
+  rcHot(null);
+}
+// the list's rows light their discs
+document.addEventListener("pointerover", e => {
+  if (!RC.on) return;
+  const row = e.target.closest && e.target.closest("#rows .row");
+  if (row) rcHot(RC.nodes.find(n => n.id === row.dataset.id) || null);
+});
+async function rcFetch() {
+  const seq = ++RC.seq;
+  let j;
+  try { j = await api("api/recorte?" + new URLSearchParams({q: S.q, coll: S.coll, step: RC.step ? "1" : "0"})); }
+  catch (e) { toast(e.message, 4000); return; }
+  if (seq !== RC.seq || !RC.on) return;
+  RC.key = S.q + "|" + S.coll + "|" + RC.step;
+  RC.mode = j.mode; RC.islands = j.islands;
+  const W = RC.cv.clientWidth || 800, H = RC.cv.clientHeight || 600, keep = new Set();
+  RC.nodes = j.nodes.map(([id, kind, name, deg, isle, out, hub]) => {
+    keep.add(id);
+    let p = RC.P.get(id);
+    if (!p) { p = {x: W / 2 + (Math.random() - .5) * 60, y: H / 2 + (Math.random() - .5) * 60, vx: 0, vy: 0, a: 0}; RC.P.set(id, p); p.fresh = true; }
+    return {id, kind, name, deg, isle, out: !!out, hub: !!hub, p, loose: !deg && !hub && !out && j.mode === "cut"};
+  });
+  for (const [id, p] of RC.P) if (!keep.has(id)) { p.gone = true; } else p.gone = false;
+  RC.links = j.links.map(([a, b]) => [RC.nodes[a], RC.nodes[b]]);
+  if (RC.hot) RC.hot = RC.nodes.find(n => n.id === RC.hot.id) || null;
+  RC.fit = true;                                   // the view follows the cut until the hand moves it
+  rcCentres();
+  for (const n of RC.nodes) if (n.p.fresh) {          // a newcomer grows where it belongs
+    const c = rcCentre(n); n.p.x = c.x + (Math.random() - .5) * 50; n.p.y = c.y + (Math.random() - .5) * 50; n.p.fresh = false;
+  }
+  const head = j.mode === "domains" ? T("The larger domains") : T("Cut") + (S.q ? " · " + S.q : "");
+  $("#rchead").textContent = head;
+  $("#rcinfo").textContent = T("{n} records · {m} links among them", {n: j.shown, m: j.links_inside}) +
+    (j.loose ? " · " + T("{n} loose", {n: j.loose}) : "");
+  $("#rcnote").textContent = j.total > j.shown && j.mode === "cut" ? T("{n} more not drawn: narrow the cut", {n: j.total - j.shown}) : "";
+  RC.heat = 1;
+  rcRun();
+}
+function rcCentres() {
+  const cv = RC.cv;
+  if (!cv) return;
+  const W = cv.clientWidth, H = cv.clientHeight, n = RC.islands.length, R = Math.min(W, H) * (n > 1 ? 0.32 : 0);
+  RC.centres = RC.islands.map((_, i) => ({x: W / 2 + R * Math.cos(2 * Math.PI * i / Math.max(1, n) - Math.PI / 2),
+                                          y: H / 2 - 16 + R * Math.sin(2 * Math.PI * i / Math.max(1, n) - Math.PI / 2)}));
+  const loose = RC.nodes.filter(n => n.loose);
+  loose.forEach((n, i) => { n.slot = {x: 40 + (W - 80) * (i + .5) / loose.length, y: H - 34}; });
+}
+function rcCentre(n) {
+  const cv = RC.cv;
+  if (n.loose) return n.slot;
+  return (RC.centres || [])[n.isle] || {x: cv.clientWidth / 2, y: cv.clientHeight / 2 - 16};
+}
+function rcRun() {
+  cancelAnimationFrame(RC.job);
+  const step = () => {
+    if (!RC.on) return;
+    const N = RC.nodes, h = RC.heat;
+    for (let t = 0; t < 2; t++) {
+      for (let i = 0; i < N.length; i++) {
+        const a = N[i].p;
+        if (N[i].loose) continue;
+        for (let k = i + 1; k < N.length; k++) {
+          if (N[k].loose) continue;
+          const b = N[k].p; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + 0.01;
+          if (d2 > 40000) continue;
+          const f = Math.min(6, 700 / d2) * h;
+          a.vx += dx * f / 10; a.vy += dy * f / 10; b.vx -= dx * f / 10; b.vy -= dy * f / 10;
+        }
+      }
+      for (const [m, n] of RC.links) {
+        if (m.loose || n.loose) continue;
+        const dx = n.p.x - m.p.x, dy = n.p.y - m.p.y, d = Math.hypot(dx, dy) || 1, f = (d - 46) * 0.012 * h;
+        m.p.vx += dx / d * f; m.p.vy += dy / d * f; n.p.vx -= dx / d * f; n.p.vy -= dy / d * f;
+      }
+      for (const n of N) {
+        const c = rcCentre(n), g = n.loose ? 0.2 : n.hub ? 0.05 : 0.008;
+        n.p.vx += (c.x - n.p.x) * g * h; n.p.vy += (c.y - n.p.y) * g * h;
+        n.p.vx *= 0.5; n.p.vy *= 0.5;                    // damped: half of the last step is kept
+        n.p.x += n.p.vx; n.p.y += n.p.vy;
+      }
+    }
+    let busy = false;
+    for (const n of N) { if (n.p.a < 1) { n.p.a = Math.min(1, n.p.a + 0.08); busy = true; } }
+    for (const [, p] of RC.P) if (p.gone && p.a > 0) { p.a = Math.max(0, p.a - 0.1); busy = true; }
+    RC.heat *= 0.975;
+    if (RC.fit) rcFit();
+    rcDraw(true);
+    if (RC.heat > 0.02 || busy) RC.job = requestAnimationFrame(step);
+  };
+  RC.job = requestAnimationFrame(step);
+}
+function rcFit() {                                   // everything in sight, eased
+  const W = RC.cv.clientWidth, H = RC.cv.clientHeight, N = RC.nodes.filter(n => !n.loose);
+  if (!N.length || !W) return;
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const n of N) { x0 = Math.min(x0, n.p.x); y0 = Math.min(y0, n.p.y); x1 = Math.max(x1, n.p.x); y1 = Math.max(y1, n.p.y); }
+  const room = RC.nodes.some(n => n.loose) ? 150 : 90;
+  const k = Math.min(1.6, (W - 120) / Math.max(1, x1 - x0), (H - room) / Math.max(1, y1 - y0));
+  const tx = W / 2 - (x0 + x1) / 2 * k, ty = (H - room) / 2 + 38 - (y0 + y1) / 2 * k, v = RC.view;
+  v.k += (k - v.k) * 0.15; v.x += (tx - v.x) * 0.15; v.y += (ty - v.y) * 0.15;
+}
+function rcR(n) { return n.hub ? 11 : Math.min(13, 3.5 + 2 * Math.sqrt(n.deg)); }
+function rcDraw(now) {
+  if (!RC.on || !RC.cv) return;
+  const paint = () => {
+    const cv = RC.cv, W = cv.clientWidth, H = cv.clientHeight, dpr = devicePixelRatio || 1, C = RC.C, v = RC.view;
+    if (!W || !H) return;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    if (RC.mode === "cut" && RC.nodes.some(n => n.loose)) {
+      g.fillStyle = C.rule; g.fillRect(16, H - 58, W - 32, 1);
+    }
+    g.setTransform(dpr * v.k, 0, 0, dpr * v.k, dpr * v.x, dpr * v.y);
+    const hot = RC.hot, near = new Set();
+    if (hot) for (const [m, n] of RC.links) { if (m === hot) near.add(n); if (n === hot) near.add(m); }
+    for (const [m, n] of RC.links) {
+      const lit = hot && (m === hot || n === hot);
+      g.strokeStyle = lit ? C.accent : C.rule; g.lineWidth = (lit ? 1.6 : 1) / v.k;
+      g.globalAlpha = Math.min(m.p.a, n.p.a) * (hot && !lit ? 0.35 : 1);
+      g.setLineDash(m.out || n.out ? [4 / v.k, 3 / v.k] : []);
+      g.beginPath(); g.moveTo(m.p.x, m.p.y); g.lineTo(n.p.x, n.p.y); g.stroke();
+    }
+    g.setLineDash([]);
+    g.font = 12 / v.k + "px " + C.mono; g.textAlign = "center";
+    const named = new Set(RC.nodes.filter(n => !n.out && !n.hub).sort((a, b) => b.deg - a.deg).slice(0, 18));
+    for (const n of RC.nodes) {
+      const r = rcR(n), lit = n === hot || near.has(n) || n.id === S.sel;
+      g.globalAlpha = n.p.a * (hot && !lit && n !== hot ? 0.45 : 1);
+      g.beginPath(); g.arc(n.p.x, n.p.y, r, 0, 2 * Math.PI);
+      if (n.out) { g.strokeStyle = C.faint; g.lineWidth = 1 / v.k; g.setLineDash([3 / v.k, 2 / v.k]); g.stroke(); g.setLineDash([]); }
+      else {
+        g.fillStyle = n === hot || n.id === S.sel ? C.accent : n.hub ? C.ink : n.loose ? C.faint : mix(C.paper, C.ink, 0.72);
+        g.fill();
+        if (n.hub) { g.strokeStyle = C.ink; g.lineWidth = 1 / v.k; g.beginPath(); g.arc(n.p.x, n.p.y, r + 4, 0, 2 * Math.PI); g.stroke(); }
+      }
+      if (n.hub || lit || named.has(n) || n.loose) {
+        g.fillStyle = n.hub ? C.ink : lit ? C.ink : C.soft;
+        g.font = (n.hub ? 14 : 12) / v.k + "px " + C.mono;
+        g.fillText(n.name.length > 28 ? n.name.slice(0, 27) + "…" : n.name, n.p.x, n.p.y + r + (n.hub ? 18 : 14) / v.k);
+      }
+    }
+    g.globalAlpha = 1;
+  };
+  if (now) paint(); else { cancelAnimationFrame(RC.paint); RC.paint = requestAnimationFrame(paint); }
+}
+function rcAt(e) {
+  const r = RC.cv.getBoundingClientRect(), v = RC.view, x = (e.clientX - r.left - v.x) / v.k, y = (e.clientY - r.top - v.y) / v.k;
+  let best = null, bd = 1e9;
+  for (const n of RC.nodes) { const d = Math.hypot(n.p.x - x, n.p.y - y); if (d < rcR(n) + 5 / v.k && d < bd) { bd = d; best = n; } }
+  return best;
+}
+function rcHot(n) {
+  if (n === RC.hot) return;
+  RC.hot = n;
+  $$("#rows .row.hot").forEach(b => b.classList.remove("hot"));
+  if (n) { const row = $(`.row[data-id="${CSS.escape(n.id)}"]`); if (row) row.classList.add("hot"); }
+  if (RC.on) {
+    $("#rcwho").textContent = n ? n.name + (n.deg ? " · " + n.deg : "") : "";
+    RC.cv.style.cursor = n ? "pointer" : "grab";
+    if (RC.heat < 0.02) rcDraw();
+  }
+}
+
+/* ---------------------------------------------------------------- the office
+   The base as a room, every record a file in it: sources on bookcases, verba
+   in a card catalogue, people in filing cabinets, health in its own cabinet,
+   drafts in the desk's drawers, things on a shelf; the clock, the map, the
+   terminal and the rest open the views they stand for. One orthographic
+   camera draws all of it (an architect's axonometry): from above it is the
+   floor plan, at an angle the room, face on a front elevation, so letters
+   stay true at every angle and no 3D library is needed. The order of drawing
+   is worked out from the plan (lbOrder). What is drawn is what is so: a
+   file's thickness is its links, dust is time without a visit, a diamond is
+   an errand of the day's round. The frame loop runs only while something
+   moves. Metres; x to the right, y up, z towards the door.
+   The office is the registry seen as a place, not a page beside it: the index
+   on its left lists the drawer or the bookcase one is at, the card on its right is
+   the record's own (renderRecord, renderEdit), the search and the rail are the
+   list's, and every place has its address (#lib/@piece.drawer, #lib/id), so
+   the browser's Back is the way back. */
+const LB = {on: false, v: "", files: [], by: new Map(), domains: [], hits: null, order: "az", F: [], wall: [], room: [9, 7],
+            lay: {room: null, at: {}, decor: []}, cam: null, to: null, level: 0, f: null, cell: -1, cur: 0, curf: 0,
+            sel: null, dos: null, file: null, tie: null, point: null, going: false, job: 0, idx: "", trip: 0, edit: false, threads: null, spots: [], hot: null, drag: null, raf: 0, t: 0,
+            next: "", was: "", round: null, key: "", ptr: new Map()};
+const LBH = 3.75, LBY = 0.6, LBP = 0.52;                    // the walls' height; the room's usual angles
+const lbCalm = matchMedia("(prefers-reduced-motion: reduce)");
+const lbWait = ms => new Promise(ok => setTimeout(ok, lbCalm.matches ? 0 : ms));
+const lbHash = s => { let h = 7; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h; };
+
+/* ---- the page's part: the bar, the canvas, the folder */
+function showLibrary(id) {
+  document.body.classList.add("open", "lib");
+  S.edit = null; S.dirty = false;
+  document.title = T("Office") + " · Kustos";
+  if (!$("#lbcv")) {
+    const seg = (act, items, now) => `<span class="seg">` + items.map(([k, l]) =>
+      `<button data-act="${act}" data-k="${k}" aria-pressed="${k === now}">${esc(l)}</button>`).join("") + `</span>`;
+    $("#rec").innerHTML = `<div class="graph office"><div class="gbar"><div class="grow-row">` +
+      `<button class="btn quiet" data-act="lb-up" id="lbup">&#8249; ${esc(T("Back"))}</button><span class="grow"></span>` +
+      `<button class="btn quiet" data-act="lb-index" aria-pressed="true">${esc(T("index"))}</button>` +
+      seg("lb-order", [["az", "A–Z"], ["dom", T("domain")], ["reg", T("register")]], LB.order) +
+      seg("lb-view", [["plan", T("plan")], ["room", T("room")], ["front", T("front")]], "") +
+      `<button class="btn" data-act="lb-round" id="lbround"></button>` +
+      `<button class="btn quiet" data-act="lb-edit" aria-pressed="false">${esc(T("arrange"))}</button></div>` +
+      `<div class="grow-row" id="lbedit" hidden></div></div>` +
+      `<div class="lbrow"><div class="gcanvas" id="lbbox"><canvas id="lbcv" tabindex="0" aria-label="${esc(T("Office"))}"></canvas>` +
+      `<span class="lbcrumb" id="lbcrumb" hidden></span><div class="lbtip" id="lbtip" hidden></div><div class="lbpanel" id="lbpanel" hidden></div>` +
+      `<div class="lbnav" id="lbnav" hidden></div></div><div class="lbdos" id="lbdos" hidden></div></div>` +
+      `<div class="gstatus"><span class="who" id="lbwho"></span><span class="ghint" id="lbhint"></span><span id="lbinfo"></span></div></div>`;
+    LB.cv = $("#lbcv"); LB.g = LB.cv.getContext("2d"); LB.C = gColors(); LB.C.serif = getComputedStyle(document.documentElement).getPropertyValue("--serif").trim() || "serif";
+    $("#lbbox").classList.toggle("scan", !!BOOT.mono);
+    LB.tones = {};
+    lbWire(LB.cv);
+    new ResizeObserver(() => {                           // the card opens or shuts beside the room: it glides to its new middle
+      if (!LB.on || !LB.cam) return;
+      if (LB.W) lbPan((LB.W - lbSize()[0]) / 2, 0, LB.cam);
+      lbAim(); lbPaint(); lbGo();
+    }).observe($("#lbbox"));
+    LB.W = 0; LB.dos = null; LB.idx = "";
+  }
+  LB.on = S.office = true;
+  $("#rcList").setAttribute("aria-pressed", "false"); $("#rcOffice").setAttribute("aria-pressed", "true");
+  if (LB.files.length) { lbHud(); lbGo(); }
+  lbFetch().then(() => { if (LB.on) lbTo(id); });
+}
+/* in and out by the same door: the record open on one side is open on the other */
+function lbEnter() {
+  if (LB.on) { lbHome(); return; }
+  const id = S.rec && S.rec.id && document.body.classList.contains("open") ? S.rec.id : "";
+  go(id ? "lib/" + id : LB.last || "lib");
+}
+function lbTo(at) {                                      // to an address: a record, @piece, @piece.drawer, or the room
+  if (at && at[0] !== "@") { if (at !== LB.dos) lbTravel(at, true); return; }
+  const [p, c] = at.slice(1).split("."), f = at && LB.F.find(x => x.id === p);
+  if (LB.dos) lbShut(true);
+  if (!f || !f.coll) { if (LB.level) lbHome(); }
+  else if (c !== undefined && f.cells && f.cells[+c]) lbOpen(f, +c);
+  else lbFocus(f);
+}
+function lbSign() {                                      // the address of where one stands, once settled
+  clearTimeout(LB.job);
+  LB.job = setTimeout(() => {
+    if (!LB.on || LB.going || LB.dos === "new") return;
+    const h = LB.dos ? "lib/" + LB.dos : !LB.level ? "lib" : "lib/@" + LB.f.id + (LB.level === 2 ? "." + LB.cell : "");
+    LB.last = h;
+    if (decodeURIComponent(location.hash) === "#" + h) return;
+    history[LB.thumb ? "replaceState" : "pushState"](null, "", "#" + h);      // thumbing through a drawer is one step
+    LB.thumb = false; here = location.hash;
+  }, 260);
+}
+/* what the index lists in the office: the drawer one is at, or the bookcase; in the room, everything;
+   with a search, what it finds in the whole base, wherever one stands */
+function lbPlace() {
+  const f = LB.f;
+  if (!LB.on || !LB.level || !f || S.q.trim()) return null;
+  const c = f.cells ? f.cells[LB.cell] : f, list = c ? c.files.filter(lbHit) : [];
+  return {label: lbName(f.coll) + (c && c.label ? " · " + c.label : ""),
+          rows: list.map(e => ({id: e.id, coll: e.coll, title: e.name, sub: e.sub, n: e.n, warn: e.mark}))};
+}
+function stopLibrary() {
+  if (!LB.on) return;
+  LB.on = LB.going = false; LB.dos = LB.tie = LB.point = null; LB.trip++; clearTimeout(LB.job);
+  renderRows();
+  cancelAnimationFrame(LB.raf); LB.raf = 0;
+  document.body.classList.remove("lib");
+  $("#rcList").setAttribute("aria-pressed", "true"); $("#rcOffice").setAttribute("aria-pressed", "false");
+}
+function lbLeave() {                                     // to the list, with the same record
+  const id = LB.dos !== "new" && LB.dos || (DESK.matches && LB.sel);
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  S.dirty = S.office = false; stopLibrary(); go(id ? "r/" + id : "");
+}
+async function lbFetch() {
+  LB.key = S.q + "|" + S.coll;
+  let j;
+  try { j = await api("api/office?" + new URLSearchParams({q: S.q, coll: S.coll, have: LB.v})); }
+  catch (e) { toast(e.message, 4000); return; }
+  if (!LB.on) return;
+  LB.hits = j.hits ? new Set(j.hits) : null;
+  if (j.files) {
+    LB.v = j.v; LB.domains = j.domains;
+    LB.files = j.files.map(([id, c, kind, name, sub, n, deg, days, mark, dom]) =>
+      ({id, coll: BOOT.colls[c][0], kind, name, sub, n, deg, days, mark, dom, h: lbHash(id)}));
+    LB.by = new Map(LB.files.map(f => [f.id, f]));
+    LB.lay = j.layout;
+    lbRound(j.round);
+    lbBuild();
+    if (LB.dos && LB.by.has(LB.dos)) { lbSide(); $(".ftab").textContent = lbTab(LB.by.get(LB.dos)); }
+  }
+  const f = LB.f, c = LB.level === 2 ? f.cells[LB.cell] : f;
+  if (LB.level && !LB.going && LB.hits && LB.hits.size && !(c.files || c.cells.flatMap(x => x.files)).some(lbHit)) lbHome();     // nothing of the search here
+  LB.idx = "";
+  if (LB.threads && LB.threads.from === LB.dos) LB.threads = lbTies();
+  lbHud(); lbGo();
+  if (LB.file) { const id = LB.file; LB.file = null; lbTravel(id); }
+}
+
+/* ---- the furniture: what each collection needs for what it holds */
+const lbCol = new Intl.Collator(BOOT.lang, {sensitivity: "base", numeric: true});
+function lbSorted(list) {
+  const key = {az: (a, b) => lbCol.compare(a.name, b.name), reg: (a, b) => a.n - b.n || lbCol.compare(a.name, b.name),
+               dom: (a, b) => (a.dom < 0) - (b.dom < 0) || a.dom - b.dom || lbCol.compare(a.name, b.name)}[LB.order];
+  return list.slice().sort(key);
+}
+function lbSpan(list) {                                  // what a drawer or a bookcase says it holds
+  if (!list.length) return "";
+  const a = list[0], b = list[list.length - 1];
+  if (LB.order === "dom") return a.dom === b.dom ? (a.dom < 0 ? T("no domain") : LB.domains[a.dom]) : LB.domains[a.dom] + " …";
+  if (LB.order === "reg") return "nº " + a.n + (b.n !== a.n ? "–" + b.n : "");
+  const w = s => s.name.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 3);
+  return w(a) === w(b) ? w(a) : w(a) + " – " + w(b);
+}
+function lbChunks(list, cap) {                           // a domain starts a drawer of its own
+  const out = [];
+  let now = null;
+  for (const f of list) {
+    if (!now || now.length >= cap || (LB.order === "dom" && now[0].dom !== f.dom && now.length > cap * 0.25)) out.push(now = []);
+    now.push(f);
+  }
+  return out;
+}
+const lbName = c => (BOOT.colls.find(x => x[0] === c) || ["", c])[1];
+function lbCabinets(coll, pre, o) {                      // cabinets of drawers: catalogue, filing cabinet, desk
+  const list = lbSorted(LB.files.filter(f => f.coll === coll)), per = o.cells.length;
+  let cap = Math.min(o.cap, Math.max(o.least || 4, Math.ceil(list.length / per)));
+  let parts = lbChunks(list, cap);
+  while (o.one && parts.length > per) parts = lbChunks(list, cap = Math.ceil(cap * 1.3));
+  const out = [];
+  for (let i = 0; i < Math.max(1, Math.ceil(parts.length / per)); i++)
+    out.push({id: pre + i, type: "drawers", look: o.look, coll, w: o.w, h: o.h, d: o.d,
+              cells: o.cells.map((c, k) => ({r: c, files: parts[i * per + k] || [], t: 0})).map(c => (c.label = lbSpan(c.files), c))});
+  return out;
+}
+function lbCases(coll, pre, o) {                         // bookcases: as many as the spines need
+  const list = lbSorted(LB.files.filter(f => f.coll === coll)), n = list.length;
+  const thick = n < 80 ? o.fat || 0.085 : n < 400 ? 0.058 : 0.04, out = [];
+  const R = o.rows, rh = (o.h - 0.22) / R, wide = o.w - 0.12;
+  let f = null, row = 0, x = 0;
+  const open = () => { out.push(f = {id: pre + out.length, type: "case", coll, w: o.w, h: o.h, d: o.d, rows: R, rh, files: [], sp: []}); row = 0; x = 0; };
+  open();
+  for (const e of list) {
+    const w = thick * (0.8 + 0.14 * Math.min(9, e.deg));
+    const cut = LB.order === "dom" && f.files.length && f.files[f.files.length - 1].dom !== e.dom && x > 0;
+    if (cut) x += 0.05;
+    if (x + w > wide) { row++; x = 0; if (row >= R) open(); }
+    f.files.push(e);
+    f.sp.push([-wide / 2 + x, 0.1 + (R - 1 - row) * rh + 0.03, w, rh * (0.7 + 0.2 * (e.h % 97) / 97), row]);
+    x += w;
+  }
+  for (const c of out) c.label = lbSpan(c.files);
+  return out;
+}
+const lbGrid = (cols, rows, w, y0, h, gap) => {          // the fronts of the drawers, top left first
+  const out = [], cw = w / cols, ch = h / rows;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++)
+    out.push([-w / 2 + c * cw + gap, y0 + h - (r + 1) * ch + gap, -w / 2 + (c + 1) * cw - gap, y0 + h - r * ch - gap]);
+  return out;
+};
+function lbBuild() {
+  const has = c => LB.files.some(f => f.coll === c), big = LB.files.filter(f => f.coll === "entries").length > 400;
+  const F = [];
+  const few = LB.files.filter(f => f.coll === "sources").length < 60;
+  const cases = has("sources") ? lbCases("sources", "books", few ? {w: 1.8, h: 1.75, d: 0.36, rows: 4, fat: 0.1} : {w: 2.4, h: 2.75, d: 0.36, rows: 7}) : [];
+  const cat = has("entries") ? lbCabinets("entries", "verba", big
+    ? {look: "catalog", w: 2.1, h: 1.55, d: 0.55, cap: 60, cells: lbGrid(6, 6, 2.02, 0.42, 1.06, 0.012)}
+    : {look: "catalog", w: 1.5, h: 1.35, d: 0.55, cap: 60, cells: lbGrid(4, 4, 1.42, 0.42, 0.86, 0.014)}) : [];
+  const cab = has("people") ? lbCabinets("people", "people", {look: "cabinet", w: 0.62, h: 1.4, d: 0.62, cap: 48, least: 5, cells: lbGrid(1, 4, 0.58, 0.05, 1.3, 0.02)}) : [];
+  const med = has("corpus") ? lbCabinets("corpus", "corpus", {look: "health", w: 0.8, h: 1.4, d: 0.45, cap: 200, least: 6, one: true, cells: lbGrid(1, 3, 0.74, 0.05, 1.28, 0.02)}) : [];
+  const res = has("res") ? lbCases("res", "res", {w: 1.5, h: 1.35, d: 0.45, rows: 3, fat: 0.13}) : [];
+  const leg = x => [0, 1, 2].map(i => [x - 0.21, 0.5 - i * 0.22, x + 0.21, 0.7 - i * 0.22]);
+  const desk = lbCabinets("notes", "desk", {look: "desk", w: 1.9, h: 0.76, d: 0.85, cap: 400, least: 6, one: true,
+                                            cells: leg(-0.7).concat(leg(0.7))});
+  // the walls: most bookcases at the back, the rest with verba on the left, people and health on the right
+  const back = cases.slice(0, Math.max(Math.min(2, cases.length), Math.ceil(cases.length * 0.62)));
+  const left = cat.concat(res, cases.slice(back.length)), right = cab.concat(med);
+  const run = (l, g) => l.reduce((a, f) => a + f.w + g, 0);
+  const W = Math.max(8, run(back, 0.06) + 1.6), D = Math.max(6.4, run(left, 0.3) + 1, run(right, 0.12) + 3);
+  LB.room = LB.lay.room || [Math.ceil(W * 2) / 2, Math.ceil(D * 2) / 2];
+  const [w, d] = LB.room;
+  let x = -run(back, 0.06) / 2;
+  for (const f of back) { Object.assign(f, {x: x + f.w / 2, z: -d / 2 + f.d / 2 + 0.02, r: 0}); x += f.w + 0.06; }
+  let z = -d / 2 + 0.75;
+  for (const f of left) { Object.assign(f, {x: -w / 2 + f.d / 2 + 0.02, z: z + f.w / 2, r: 1}); z += f.w + 0.3; }
+  z = -d / 2 + 0.75;
+  for (const f of right) { Object.assign(f, {x: w / 2 - f.d / 2 - 0.02, z: z + f.w / 2, r: 3}); z += f.w + 0.12; }
+  const rend = z;
+  desk.forEach(f => Object.assign(f, {x: w * 0.08, z: d * 0.12, r: 0}));
+  F.push(...back, ...left, ...right, ...desk,
+    {id: "book", type: "lectern", w: 0.6, h: 1.15, d: 0.5, x: -w * 0.22, z: d * 0.3, r: 0, act: "book0", name: T("Logbook")},
+    {id: "cell", type: "dish", w: 0.5, h: 1.1, d: 0.5, x: w * 0.32, z: d * 0.32, r: 0, act: "cell", name: T("Cellula")});
+  LB.lay.decor.forEach(([id, t], i) => F.push({id, type: t, decor: true, x: -1 + (i % 5) * 0.6, z: d * 0.38, r: 0,
+    ...{plant: {w: 0.5, h: 1.5, d: 0.5}, armchair: {w: 0.85, h: 0.95, d: 0.85}, table: {w: 1.2, h: 0.72, d: 0.7},
+        rug: {w: 2.4, h: 0.01, d: 1.6}, lamp: {w: 0.36, h: 1.6, d: 0.36}, shelf: {w: 1.2, h: 1.8, d: 0.35}}[t]}));
+  LB.deskf = desk[0];
+  // what hangs on the walls: over the low furniture as it first stood, so arranging leaves it in its place
+  const over = (f, def) => f ? (f.r === 1 || f.r === 3 ? f.z : f.x) : def;
+  LB.wall = [
+    {id: "clock", on: "n", u: 0, y: 3.32, w: 0.5, h: 0.5, act: "timeline", name: T("Timeline")},
+    {id: "board", on: "w", u: over(cat[0], 0), y: 2.35, w: 1.7, h: 0.95, act: "practice", name: T("Practice")},
+    {id: "map", on: "e", u: over(cab[Math.floor((cab.length - 1) / 2)], 0), y: 2.35, w: 1.7, h: 0.95, act: "map0", name: T("Map")},
+    {id: "chart", on: "e", u: med[0] ? Math.max(med[0].z, over(cab[Math.floor((cab.length - 1) / 2)], 0) + 1.35) : 1.5, y: 2.3, w: 0.8, h: 1.15, act: "corpus", name: T("Body map")},
+    {id: "skills", on: "w", u: over(cat[0], 0) + 1.45, y: 2.4, w: 0.7, h: 0.55, act: "@skills", name: T("Skills")},
+    {id: "window", on: "e", u: Math.min(d / 2 - 0.9, rend + 0.95), y: 2.05, w: 1.3, h: 1.5}];
+  for (const f of F) {
+    const at = LB.lay.at[f.id];
+    if (at) { f.x = at[0]; f.z = at[1]; f.r = at[2]; }
+    f.a = f.r * Math.PI / 2;
+    lbInside(f);
+    f.alpha = 1;
+  }
+  LB.F = F;
+  LB.at = new Map();                                     // where each file is
+  for (const f of F) {
+    if (f.type === "case") f.files.forEach((e, i) => LB.at.set(e.id, {f, cell: -1, i}));
+    else if (f.cells) f.cells.forEach((c, k) => c.files.forEach((e, i) => LB.at.set(e.id, {f, cell: k, i})));
+  }
+  if (LB.f) {                                            // keep the place across a change of the base
+    const was = LB.f.id, at = LB.sel && LB.at.get(LB.sel);
+    LB.f = (at && at.f) || F.find(f => f.id === was) || null;
+    if (LB.level === 2) { if (at && at.cell >= 0) { LB.cell = at.cell; LB.cur = LB.curf = at.i; LB.f.cells[at.cell].t = 1; } else LB.level = 1; }
+    if (!LB.f) LB.level = 0;
+  }
+  if (!F.some(f => f.id === LB.next)) LB.next = "";
+  lbAim(!LB.cam);
+}
+function lbFoot(f) { return f.r % 2 ? [f.d / 2, f.w / 2] : [f.w / 2, f.d / 2]; }      // half sizes along x and z
+function lbInside(f) {
+  const [hx, hz] = lbFoot(f), [w, d] = LB.room;
+  f.x = Math.min(w / 2 - hx, Math.max(-w / 2 + hx, f.x));
+  f.z = Math.min(d / 2 - hz, Math.max(-d / 2 + hz, f.z));
+}
+function lbClash(f) {
+  const [ax, az] = lbFoot(f);
+  return f.type !== "rug" && LB.F.some(o => {
+    if (o === f || o.type === "rug") return false;
+    const [bx, bz] = lbFoot(o);
+    return Math.abs(o.x - f.x) < ax + bx - 0.02 && Math.abs(o.z - f.z) < az + bz - 0.02;
+  });
+}
+
+/* ---- the camera: where it looks (x, y, z), its two angles and its scale; `to` is where it is going */
+function lbSize() { return [LB.cv.clientWidth || 800, LB.cv.clientHeight || 600]; }
+function lbTurn(a) {                                     // the same angle, the short way round
+  const now = LB.cam ? LB.cam.yaw : 0;
+  return a + Math.round((now - a) / (2 * Math.PI)) * 2 * Math.PI;
+}
+function lbRoomCam(yaw, pitch) {
+  const [W, H] = lbSize(), [w, d] = LB.room, s = Math.abs(Math.sin(yaw)), c = Math.abs(Math.cos(yaw)), sp = Math.sin(pitch), cp = Math.cos(pitch);
+  return {x: 0, y: LBH / 2 * cp, z: 0, yaw: lbTurn(yaw), pitch,
+          k: Math.min(W * 0.94 / (w * c + d * s), H * 0.9 / ((w * s + d * c) * sp + LBH * cp))};
+}
+function lbAim(now) {                                    // the camera for the level, the piece and the drawer
+  if (!LB.cv) return;
+  const [W, H] = lbSize(), f = LB.f;
+  let t;
+  if (LB.level && f) {
+    const s = Math.sin(f.a), c = Math.cos(f.a);
+    if (LB.level === 2) {
+      const q = f.cells[LB.cell].r, cw = q[2] - q[0], p = 0.72, u = (q[0] + q[2]) / 2, out = f.d / 2 + cw * 0.66;
+      t = {x: f.x + u * c + out * s, y: q[1] + cw * 0.3, z: f.z - u * s + out * c, yaw: lbTurn(f.a), pitch: p,
+           k: Math.min(W * 0.86 / cw, H * 0.92 / (cw * 1.3))};
+    } else t = {x: f.x + f.d / 2 * s, y: f.h * 0.5, z: f.z + f.d / 2 * c, yaw: lbTurn(f.a), pitch: 0.1, k: Math.min(W * 0.9 / f.w, H * 0.84 / f.h)};
+  } else t = lbRoomCam(LB.to && LB.level === 0 ? LB.to.yaw : LBY, LB.to && LB.level === 0 ? LB.to.pitch : LBP);
+  LB.to = t;
+  if (now || !LB.cam) LB.cam = {...t};
+}
+function lbEase(dt) {
+  const c = LB.cam, t = LB.to, u = lbCalm.matches ? 1 : 1 - Math.exp(-dt / 125);
+  let far = 0;
+  for (const k of ["x", "y", "z", "yaw", "pitch"]) { const d = t[k] - c[k]; far = Math.max(far, Math.abs(d) * (k === "yaw" || k === "pitch" ? 2 : 1)); c[k] += d * u; }
+  const dk = Math.log(t.k / c.k); far = Math.max(far, Math.abs(dk)); c.k *= Math.exp(dk * u);
+  if (far < 0.0015) { Object.assign(c, t); return false; }
+  return true;
+}
+function lbGo() { if (LB.on && !LB.raf && LB.cam) { LB.t = 0; LB.raf = requestAnimationFrame(lbFrame); } }
+function lbFrame(now) {
+  LB.raf = 0;
+  if (!LB.on || !LB.cv.isConnected) return;
+  const dt = LB.t ? Math.min(50, now - LB.t) : 16;
+  LB.t = now;
+  let busy = lbEase(dt);
+  const u = lbCalm.matches ? 1 : 1 - Math.exp(-dt / 95);
+  const slide = (v, to) => { if (Math.abs(to - v) < 0.004) return to; busy = true; return v + (to - v) * u; };
+  LB.curf = slide(LB.curf, LB.cur);
+  const cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), near = f => f.x * sy + f.z * cy;
+  for (const f of LB.F) {
+    if (f.cells) f.cells.forEach((c, i) => { c.t = slide(c.t, LB.level === 2 && LB.f === f && LB.cell === i ? 1 : 0); });
+    // what stands between the eye and what it looks at gives way; a piece seen from behind its wall is a ghost
+    const front = Math.cos(LB.cam.yaw - f.a);
+    const wall = f.r === 1 || f.r === 3 ? Math.abs(f.x) > LB.room[0] / 2 - 0.9 : f.z < -LB.room[1] / 2 + 0.9;
+    f.ghost = !LB.level && wall && f.coll && front < -0.12 && LB.cam.pitch < 1.2;
+    const to = LB.level && f !== LB.f ? (near(f) > near(LB.f) + 0.05 ? 0 : 0.5) : f.ghost ? 0.16 : 1;
+    f.alpha = slide(f.alpha, to);
+  }
+  if (LB.round && lbLeft().length && !LB.level && !lbCalm.matches) LB.pulse = now;
+  lbPaint();
+  if (busy) LB.raf = requestAnimationFrame(lbFrame); else LB.t = 0;
+}
+
+/* ---- drawing: a frame per piece of furniture, its axes on the screen */
+const LX = {};
+function lbAxes(f) {
+  const c = LB.cam, a = c.yaw - (f.a || 0), ca = Math.cos(a), sa = Math.sin(a), sp = Math.sin(c.pitch), cp = Math.cos(c.pitch);
+  [LX.ox, LX.oy] = lbAt(f.x, f.y || 0, f.z);
+  LX.xx = ca * c.k; LX.xy = sa * sp * c.k; LX.yy = -cp * c.k; LX.zx = -sa * c.k; LX.zy = ca * sp * c.k;
+  LX.f = ca; LX.r = sa;
+}
+function lbAt(x, y, z) {                                 // a point of the room on the screen
+  const c = LB.cam, dx = x - c.x, dy = y - c.y, dz = z - c.z, cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+  return [LB.W / 2 + (dx * cy - dz * sy) * c.k, LB.H / 2 + ((dx * sy + dz * cy) * Math.sin(c.pitch) - dy * Math.cos(c.pitch)) * c.k];
+}
+const lbX = (x, y, z) => LX.ox + x * LX.xx + z * LX.zx, lbYy = (x, y, z) => LX.oy + x * LX.xy + y * LX.yy + z * LX.zy;
+function lbQuad(p, a0, b0, a1, b1, c) {                  // a rectangle in a plane: f front (x, y), s side (z, y), t top (x, z)
+  const P = p === "f" ? [[a0, b0, c], [a1, b0, c], [a1, b1, c], [a0, b1, c]] : p === "s" ? [[c, b0, a0], [c, b0, a1], [c, b1, a1], [c, b1, a0]]
+    : [[a0, c, b0], [a1, c, b0], [a1, c, b1], [a0, c, b1]];
+  const g = LB.g;
+  g.moveTo(lbX(...P[0]), lbYy(...P[0])); g.lineTo(lbX(...P[1]), lbYy(...P[1]));
+  g.lineTo(lbX(...P[2]), lbYy(...P[2])); g.lineTo(lbX(...P[3]), lbYy(...P[3])); g.closePath();
+  return P;
+}
+function lbTone(t, colour) {                             // a dither: t of 16 dots, as a one-bit screen shades
+  const key = t + (colour || "ink");
+  if (LB.tones[key]) return LB.tones[key];
+  const c = document.createElement("canvas"), M = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  c.width = c.height = 4;
+  const g = c.getContext("2d");
+  g.fillStyle = LB.C[colour || "ink"];
+  M.forEach((m, i) => { if (m < t) g.fillRect(i % 4, i >> 2, 1, 1); });
+  return LB.tones[key] = LB.g.createPattern(c, "repeat");
+}
+const lbDeep = () => BOOT.mono ? 2 : 9;                    // the dark inside of a thing: on a phosphor, fewer dots, not more
+const lbPit = () => BOOT.mono ? LB.C.wash : LB.C.ink;
+function lbFill(fill, stroke, tone, lw) {
+  const g = LB.g;
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (tone) { g.fillStyle = lbTone(tone); g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw || 1; g.stroke(); }
+}
+function lbFace(p, a0, b0, a1, b1, c, fill, stroke, tone, lw) { LB.g.beginPath(); lbQuad(p, a0, b0, a1, b1, c); lbFill(fill, stroke, tone, lw); }
+function lbBox(x0, y0, z0, x1, y1, z1, o) {              // the faces of a box the eye sees: side, top, front or back
+  const C = LB.C, q = o || {}, fill = q.fill || C.paper, line = q.line || C.ink;
+  if (Math.abs(LX.r) > 0.01) lbFace("s", z0, y0, z1, y1, LX.r > 0 ? x1 : x0, fill, line, q.side === undefined ? 5 : q.side);
+  if (LB.cam.pitch > 0.01) lbFace("t", x0, z0, x1, z1, y1, fill, line, q.top || 0);
+  if (LX.f > 0.01) lbFace("f", x0, y0, x1, y1, z1, fill, line, q.front || 0);
+  else if (LX.f < -0.01) lbFace("f", x0, y0, x1, y1, z0, fill, line, q.back === undefined ? 3 : q.back);
+}
+/* letters on a plane: (x, y, z) is where they start, `size` in metres; up the spine, or along the face */
+function lbText(s, x, y, z, size, o) {
+  const g = LB.g, px = size * LB.cam.k, q = o || {};
+  if (px < (q.min || 6.5) || !s) return;
+  const k = LB.cam.k, ux = LX.xx / k, uy = LX.xy / k, lean = q.lean || 0;
+  let vx = 0 - LX.zx / k * Math.sin(lean), vy = -(LX.yy * Math.cos(lean) + LX.zy * Math.sin(lean)) / k;
+  const X = lbX(x, y, z), Y = lbYy(x, y, z);
+  g.save();
+  if (q.flat) g.transform(ux, uy, LX.zx / k, LX.zy / k, X, Y);
+  else if (q.up) g.transform(-vx, -vy, ux, uy, X, Y);
+  else g.transform(ux, uy, vx, vy, X, Y);
+  g.font = (q.style || "") + " " + px.toFixed(2) + "px " + (q.serif ? LB.C.serif : LB.C.mono);
+  g.textAlign = q.align || "left"; g.textBaseline = q.base || "alphabetic";
+  g.fillStyle = q.colour || LB.C.ink;
+  let t = String(s);
+  if (q.max) {
+    const m = q.max * k;
+    if (g.measureText(t).width > m) { let n = Math.max(1, Math.floor(t.length * m / g.measureText(t).width)); while (n > 1 && g.measureText(t.slice(0, n) + "…").width > m) n--; t = t.slice(0, n) + "…"; }
+  }
+  g.fillText(t, 0, 0);
+  g.restore();
+}
+function lbSpot(P, o) {                                  // where the pointer finds something: the last drawn is the nearest
+  LB.spots.push({p: P.map(q => [lbX(...q), lbYy(...q)]), ...o});
+}
+const lbHit = e => !LB.hits || LB.hits.has(e.id);
+/* what stands behind what, from the plan: two pieces apart along one wall's direction are ordered by it */
+function lbOrder(list) {
+  const cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), n = list.length;
+  const box = list.map(f => { const [hx, hz] = lbFoot(f); return [f.x - hx, f.x + hx, f.z - hz, f.z + hz]; });
+  const behind = list.map(() => []), wait = new Array(n).fill(0);
+  const apart = (a0, a1, b0, b1, s) => Math.abs(s) < 1e-3 ? 0 : a1 <= b0 + 0.021 ? Math.sign(s) : b1 <= a0 + 0.021 ? -Math.sign(s) : 0;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const a = box[i], b = box[j], x = apart(a[0], a[1], b[0], b[1], sy), z = apart(a[2], a[3], b[2], b[3], cy);
+    const s = x && z && x !== z ? 0 : x || z;            // 1: j is nearer the eye; apart both ways, neither hides the other
+    if (s > 0) { behind[i].push(j); wait[j]++; } else if (s < 0) { behind[j].push(i); wait[i]++; }
+  }
+  const depth = i => list[i].x * sy + list[i].z * cy, left = new Set(list.keys()), out = [];
+  while (left.size) {
+    let best = -1;
+    for (const i of left) if (!wait[i] && (best < 0 || depth(i) < depth(best))) best = i;
+    if (best < 0) for (const i of left) if (best < 0 || depth(i) < depth(best)) best = i;
+    left.delete(best); out.push(list[best]);
+    for (const j of behind[best]) wait[j]--;
+  }
+  return out;
+}
+function lbPaint() {
+  const cv = LB.cv, g = LB.g, dpr = Math.min(2, devicePixelRatio || 1), [W, H] = lbSize(), C = LB.C;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  LB.W = W; LB.H = H; LB.spots = [];
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.imageSmoothingEnabled = false; g.lineJoin = "round";
+  g.fillStyle = C.wash; g.fillRect(0, 0, W, H);
+  lbShell();
+  const rugs = LB.F.filter(f => f.type === "rug"), rest = LB.F.filter(f => f.type !== "rug");
+  const all = lbOrder(rest), ghosts = all.filter(f => f.ghost);
+  for (const f of rugs.concat(all.filter(f => !f.ghost), ghosts)) {
+    if (f.alpha < 0.02) continue;
+    g.globalAlpha = f.alpha;
+    lbAxes(f);
+    const r = (f.w + f.d + f.h) * LB.cam.k;
+    if (LX.ox < -r || LX.ox > W + r || LX.oy < -r || LX.oy > H + r) continue;        // out of sight: nothing to draw
+    if (!LB.level) lbBounds(f);
+    if (!LB.level && f.id === LB.next) { g.globalAlpha = 1; lbFace("t", -f.w / 2 - 0.1, -f.d / 2 - 0.1, f.w / 2 + 0.1, f.d / 2 + 0.1, 0, null, C.accent, 0, 2.5); g.globalAlpha = f.alpha; }
+    LBD[f.type](f);
+    if (LB.edit && LB.drag && LB.drag.f === f) {
+      g.setLineDash([5, 4]); lbFace("t", -f.w / 2, -f.d / 2, f.w / 2, f.d / 2, 0, null, LB.drag.bad ? C.warn : C.accent, 0, 2); g.setLineDash([]);
+    }
+  }
+  g.globalAlpha = 1;
+  if (!LB.level) { lbThreads(); lbLabels(); lbPoint(); } else lbPlan();
+}
+function lbPoint() {                                     // the index's row under the pointer, in the room
+  const p = LB.point && lbSpotOf(LB.point);
+  if (!p) return;
+  const [x, y] = lbAt(...p), g = LB.g;
+  g.beginPath(); g.arc(x, y, 6, 0, 7); lbFill(LB.C.accent, LB.C.paper, 0, 2);
+  lbSay(LB.by.get(LB.point).name.slice(0, 40), x, y - 20, {colour: LB.C.accent});
+}
+function lbPlan() {                                      // where one is: the room from above, in the corner; a click goes there
+  const g = LB.g, C = LB.C, [w, d] = LB.room, k = Math.min(1, LB.W / 900) * Math.min(150 / w, 120 / d), W = w * k, D = d * k, X = LB.W - W - 12, Y = 12;
+  if (LB.W < 430) return;
+  const at = (x, z) => [X + W / 2 + x * k, Y + D / 2 + z * k], box = (x, y, a, b) => [[x, y], [x + a, y], [x + a, y + b], [x, y + b]];
+  g.fillStyle = C.paper; g.fillRect(X - 5, Y - 5, W + 10, D + 10);
+  g.strokeStyle = C.ink; g.lineWidth = 1; g.strokeRect(X - 4.5, Y - 4.5, W + 9, D + 9);
+  LB.spots.push({p: box(X - 5, Y - 5, W + 10, D + 10), k: "home"});
+  for (const f of LB.F) {
+    if (!f.coll) continue;
+    const [hx, hz] = lbFoot(f), [x, y] = at(f.x - hx, f.z - hz), on = f === LB.f, hot = LB.hot && LB.hot.f === f && LB.hot.plan;
+    const any = !LB.hits || (f.cells ? f.cells.some(c => c.files.some(lbHit)) : f.files.some(lbHit));
+    g.beginPath(); g.rect(x, y, hx * 2 * k, hz * 2 * k); lbFill(on ? C.accent : hot ? C.rule : C.paper, any ? C.ink : C.rule, on || !any ? 0 : 3);
+    LB.spots.push({p: box(x - 2, y - 2, hx * 2 * k + 4, hz * 2 * k + 4), k: "f", f, plan: true});
+  }
+  const ties = LB.dos && lbTies(), from = ties && lbSpotOf(LB.dos);
+  if (!from) return;
+  const A = at(from[0], from[2]);
+  g.strokeStyle = C.accent; g.beginPath();
+  for (const id of ties.to) { const q = lbSpotOf(id); if (q) { const b = at(q[0], q[2]); g.moveTo(...A); g.lineTo(...b); g.moveTo(b[0] + 2, b[1]); g.arc(b[0], b[1], 2, 0, 7); } }
+  g.stroke();
+}
+function lbBounds(f) {
+  const o = {k: "f", f, ghost: f.ghost}, w = f.w / 2, d = f.d / 2;
+  if (Math.abs(LX.r) > 0.01) { const x = LX.r > 0 ? w : -w; lbSpot([[x, 0, -d], [x, 0, d], [x, f.h, d], [x, f.h, -d]], o); }
+  if (LB.cam.pitch > 0.01) lbSpot([[-w, f.h, -d], [w, f.h, -d], [w, f.h, d], [-w, f.h, d]], o);
+  const z = LX.f > 0 ? d : -d;
+  if (Math.abs(LX.f) > 0.01) lbSpot([[-w, 0, z], [w, 0, z], [w, f.h, z], [-w, f.h, z]], o);
+}
+function lbShell() {                                     // the floor and the walls that face the eye
+  const [w, d] = LB.room, C = LB.C, g = LB.g, cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), dim = LB.level ? 0.55 : 1;
+  lbAxes({x: 0, z: 0, a: 0});
+  g.globalAlpha = 1;
+  lbFace("t", -w / 2, -d / 2, w / 2, d / 2, 0, C.paper, C.ink);
+  g.globalAlpha = dim * (LB.edit ? 1 : 0.75);
+  g.beginPath();                                         // the boards; in arrange mode, the half-metre grid
+  if (LB.edit) {
+    for (let x = -w / 2; x <= w / 2 + 0.01; x += 0.5) { g.moveTo(lbX(x, 0, -d / 2), lbYy(x, 0, -d / 2)); g.lineTo(lbX(x, 0, d / 2), lbYy(x, 0, d / 2)); }
+    for (let z = -d / 2; z <= d / 2 + 0.01; z += 0.5) { g.moveTo(lbX(-w / 2, 0, z), lbYy(-w / 2, 0, z)); g.lineTo(lbX(w / 2, 0, z), lbYy(w / 2, 0, z)); }
+  } else for (let z = -d / 2, i = 0; z < d / 2 - 0.01; z += 0.5, i++) {
+    g.moveTo(lbX(-w / 2, 0, z), lbYy(-w / 2, 0, z)); g.lineTo(lbX(w / 2, 0, z), lbYy(w / 2, 0, z));
+    for (let x = -w / 2 + (i % 3) * 0.9 + 0.4; x < w / 2; x += 2.6) { g.moveTo(lbX(x, 0, z), lbYy(x, 0, z)); g.lineTo(lbX(x, 0, Math.min(d / 2, z + 0.5)), lbYy(x, 0, Math.min(d / 2, z + 0.5))); }
+  }
+  g.strokeStyle = C.rule; g.lineWidth = 1; g.stroke();
+  const walls = [["n", 0, cy, w], ["w", 1, sy, d], ["e", 3, -sy, d], ["s", 2, -cy, w]];
+  for (const [name, r, facing, span] of walls) {
+    if (facing <= 0.02 || LB.cam.pitch > 1.45) continue;
+    const a = r * Math.PI / 2, off = r % 2 ? w / 2 : d / 2;
+    lbAxes({x: -Math.sin(a) * off, z: -Math.cos(a) * off, a});
+    g.globalAlpha = 1;
+    lbFace("f", -span / 2, 0, span / 2, LBH, 0, C.paper, C.ink);
+    g.globalAlpha = dim;
+    lbFace("f", -span / 2, 0, span / 2, 0.14, 0, null, C.rule);
+    lbFace("f", -span / 2, LBH - 0.1, span / 2, LBH, 0, null, C.rule);
+    for (const o of LB.wall) if (o.on === name) lbHang(o, r === 1 ? -o.u : o.u);
+  }
+}
+
+/* ---- what each piece looks like */
+const LBD = {
+  case(f) {
+    const C = LB.C, g = LB.g, w = f.w / 2, d = f.d / 2, k = LB.cam.k;
+    if (LX.f <= 0.03) { lbBox(-w, 0, -d, w, f.h, d); return; }
+    if (Math.abs(LX.r) > 0.01) lbFace("s", -d, 0, d, f.h, LX.r > 0 ? w : -w, C.paper, C.ink, 5);
+    lbFace("t", -w, -d, w, d, f.h, C.paper, C.ink);
+    lbFace("f", -w, 0, w, f.h, d, C.paper, C.ink);
+    lbFace("f", -w + 0.05, 0.1, w - 0.05, f.h - 0.12, d, null, C.ink, lbDeep());
+    // the spines, a colour at a time: outside the cut a hollow, then three tones of file
+    const z = d - 0.01, zones = [[], [], [], []], close = k > 150, dim = [];
+    f.files.forEach((e, i) => { (lbHit(e) ? zones[1 + e.h % 3] : dim).push(i); });
+    const put = (idx, fill, tone, line) => {
+      if (!idx.length) return;
+      g.beginPath();
+      for (const i of idx) { const s = f.sp[i]; lbQuad("f", s[0], s[1], s[0] + s[2], s[1] + s[3], z); }
+      lbFill(fill, k > 34 ? line : null, tone, k > 90 ? 1 : 0.6);
+    };
+    put(dim, C.wash, 0, C.rule);
+    put(zones[1], C.paper, 0, C.ink); put(zones[2], C.paper, 2, C.ink); put(zones[3], mix(C.paper, C.ink, 0.16), 0, C.ink);
+    if (k > 60) {                                        // a label on each spine, and dust where nobody came for a month
+      g.beginPath();
+      f.files.forEach((e, i) => { const s = f.sp[i]; if (lbHit(e)) lbQuad("f", s[0] + s[2] * 0.14, s[1] + s[3] * 0.1, s[0] + s[2] * 0.86, s[1] + s[3] * 0.86, z); });
+      lbFill(C.paper, close ? C.rule : null, 0, 0.6);
+      g.beginPath();
+      f.files.forEach((e, i) => { const s = f.sp[i]; if (lbHit(e) && (e.days < 0 || e.days > 30)) lbQuad("f", s[0], s[1] + s[3] * (e.days < 0 || e.days > 90 ? 0.8 : 0.9), s[0] + s[2], s[1] + s[3], z); });
+      lbFill(null, null, 7);
+    }
+    for (let r = 1; r < f.rows; r++) lbFace("f", -w + 0.05, 0.1 + r * f.rh - 0.012, w - 0.05, 0.1 + r * f.rh + 0.014, d, C.paper, k > 34 ? C.ink : null);
+    if (LB.f === f || (close && !LB.level)) f.files.forEach((e, i) => {      // the neighbours keep their spines blank
+      const s = f.sp[i], on = e.id === LB.sel, hot = LB.hot && LB.hot.e === e;
+      const P = [[s[0], s[1], z], [s[0] + s[2], s[1], z], [s[0] + s[2], s[1] + s[3], z], [s[0], s[1] + s[3], z]];
+      if (LB.f === f) lbSpot(P, {k: "e", e, f, i});
+      if (on || hot) lbFace("f", s[0] - 0.004, s[1], s[0] + s[2] + 0.004, s[1] + s[3] + 0.03, z, on ? C.accent : C.paper, on ? C.accent : C.ink, 0, 1.6);
+      const px = s[2] * k;
+      if (px > 10) lbText(e.name, s[0] + s[2] * 0.5, s[1] + s[3] * 0.12, z, Math.min(s[2] * 0.62, 13 / k), {up: true, base: "middle", max: s[3] * 0.72, min: 6, colour: on ? C.paper : lbHit(e) ? C.ink : C.faint});
+      if (lbErrand(e.id)) lbGem(s[0] + s[2] / 2, s[1] + s[3] + 0.02, z);
+    });
+    lbFace("f", -w * 0.62, f.h - 0.105, w * 0.62, f.h - 0.02, d, C.paper, C.ink);
+    lbText(f.label, 0, f.h - 0.085, d, 0.06, {align: "center", max: f.w * 0.58, min: 7});
+    if (LB.level === 0 && lbHas(f)) lbGem(0, f.h + 0.1, 0);
+  },
+  drawers(f) {
+    const C = LB.C, w = f.w / 2, d = f.d / 2, k = LB.cam.k;
+    if (f.look === "catalog") {
+      for (const [x, z] of [[-w + 0.04, -d + 0.04], [w - 0.1, -d + 0.04], [-w + 0.04, d - 0.1], [w - 0.1, d - 0.1]]) lbBox(x, 0, z, x + 0.06, 0.36, z + 0.06);
+      lbBox(-w, 0.36, -d, w, f.h, d);
+    } else if (f.look === "desk") {
+      lbBox(-w + 0.03, 0.02, -d + 0.05, -w + 0.5, f.h - 0.05, d - 0.03);
+      lbBox(w - 0.5, 0.02, -d + 0.05, w - 0.03, f.h - 0.05, d - 0.03);
+      if (LX.f > 0.01) lbFace("f", -w + 0.5, 0.3, w - 0.5, f.h - 0.05, -d + 0.08, C.paper, C.ink, lbDeep());
+    } else lbBox(-w, 0, -d, w, f.h, d);
+    const zf = f.look === "desk" ? d - 0.03 : d;
+    let open = -1;
+    const out = Math.max(0, ...f.cells.map(c => c.t));
+    LB.g.globalAlpha = f.alpha * (1 - 0.72 * out);          // one open: the others recede
+    if (LX.f > 0.03) f.cells.forEach((c, i) => {
+      if (c.t > 0.01) { open = i; return; }
+      const [x0, y0, x1, y1] = c.r, cw = x1 - x0, ch = y1 - y0, hits = LB.hits ? c.files.filter(lbHit).length : c.files.length;
+      const hot = LB.hot && LB.hot.f === f && LB.hot.cell === i, cur = LB.level === 1 && LB.f === f && LB.cell === i;
+      lbFace("f", x0, y0, x1, y1, zf, hot || cur ? C.wash : C.paper, C.ink, LB.hits && hits ? 3 : 0, cur || hot ? 2 : k * cw > 30 ? 1 : 0.6);
+      if (LB.f === f) lbSpot([[x0, y0, zf], [x1, y0, zf], [x1, y1, zf], [x0, y1, zf]], {k: "c", f, cell: i});
+      if (k * cw < 9) return;
+      const lh = Math.min(ch * 0.36, cw * 0.17), ly = y0 + ch * 0.52;         // the label's frame, the pull under it
+      lbFace("f", x0 + cw * 0.09, ly, x1 - cw * 0.09, ly + lh, zf, C.paper, C.ink, 0, 0.8);
+      lbText(c.label, (x0 + x1) / 2, ly + lh * 0.28, zf, lh * 0.6, {align: "center", max: cw * 0.78, colour: hits ? C.ink : C.faint});
+      lbFace("f", x0 + cw * 0.4, y0 + ch * 0.2, x1 - cw * 0.4, y0 + ch * 0.34, zf, C.ink, null);
+      if (c.files.length) lbText(LB.hits ? hits + "/" + c.files.length : String(c.files.length), x1 - cw * 0.05, y0 + ch * 0.1, zf, lh * 0.5, {align: "right", colour: C.soft});
+      if (LB.level && c.files.some(e => lbErrand(e.id))) lbGem(x0 + cw * 0.08, y1 - ch * 0.2, zf);
+    });
+    LB.g.globalAlpha = f.alpha;
+    if (f.look === "health" && LX.f > 0.03) { lbFace("f", -0.03, f.h - 0.075, 0.03, f.h - 0.015, d, C.warn, null); }
+    if (f.look === "desk") {
+      lbBox(-w, f.h - 0.05, -d, w, f.h, d);
+      LBD.top(f);
+    }
+    if (open >= 0) lbDrawer(f, open, zf);
+    if (LB.level === 0 && lbHas(f)) lbGem(f.look === "desk" ? -0.35 : 0, f.h + 0.12, 0);
+  },
+  top(f) {                                               // on the desk: the terminal, the tray of drafts, the lamp of the round
+    const C = LB.C, h = f.h, g = LB.g;
+    const term = () => {
+      lbBox(0.2, h, -0.28, 0.72, h + 0.05, 0.05); lbBox(0.24, h + 0.05, -0.26, 0.68, h + 0.42, 0.02);
+      if (LX.f > 0.03) {
+        lbFace("f", 0.28, h + 0.1, 0.64, h + 0.38, 0.02, C.ink, C.ink);
+        const P = [[0.33, 0.17], [0.42, 0.3], [0.5, 0.2], [0.58, 0.32], [0.47, 0.34]];
+        g.strokeStyle = C.paper; g.lineWidth = 1; g.beginPath();
+        for (const [a, b] of [[0, 1], [1, 2], [2, 3], [1, 4], [4, 3]]) { g.moveTo(lbX(P[a][0], h + P[a][1], 0.02), lbYy(P[a][0], h + P[a][1], 0.02)); g.lineTo(lbX(P[b][0], h + P[b][1], 0.02), lbYy(P[b][0], h + P[b][1], 0.02)); }
+        g.stroke();
+      }
+      const o = {k: "i", act: "graph0", name: T("Link graph")};
+      lbSpot([[0.2, h, 0.05], [0.72, h, 0.05], [0.72, h + 0.42, 0.02], [0.2, h + 0.42, 0.02]], o);
+      if (Math.abs(LX.r) > 0.05) { const x = LX.r > 0 ? 0.68 : 0.24; lbSpot([[x, h, -0.26], [x, h, 0.02], [x, h + 0.42, 0.02], [x, h + 0.42, -0.26]], o); }
+      if (LB.cam.pitch > 0.05) lbSpot([[0.24, h + 0.42, -0.26], [0.68, h + 0.42, -0.26], [0.68, h + 0.42, 0.02], [0.24, h + 0.42, 0.02]], o);
+      lbBox(0.24, h, 0.12, 0.68, h + 0.025, 0.3);
+    };
+    const tray = () => { const n = Math.min(6, Math.ceil((LB.F.find(x => x.coll === "notes") || {cells: []}).cells.reduce((a, c) => a + c.files.length, 0) / 6)); for (let i = 0; i < n; i++) lbBox(-0.62 + (i % 2) * 0.015, h + i * 0.018, -0.2, -0.3 + (i % 2) * 0.015, h + (i + 1) * 0.018, 0.22, {side: 2}); };
+    const lamp = () => {                                 // lit when the day's round is done
+      const lit = LB.round && !lbLeft().length, x = -0.78, z = -0.25;
+      lbBox(x - 0.07, h, z - 0.07, x + 0.07, h + 0.02, z + 0.07);
+      g.strokeStyle = C.ink; g.lineWidth = Math.max(1, 0.016 * LB.cam.k); g.beginPath();
+      g.moveTo(lbX(x, h + 0.02, z), lbYy(x, h + 0.02, z)); g.lineTo(lbX(x, h + 0.36, z), lbYy(x, h + 0.36, z)); g.lineTo(lbX(x + 0.16, h + 0.42, z), lbYy(x + 0.16, h + 0.42, z)); g.stroke();
+      const cx = lbX(x + 0.19, h + 0.38, z), cy = lbYy(x + 0.19, h + 0.38, z), r = 0.075 * LB.cam.k;
+      g.beginPath(); g.arc(cx, cy, r, Math.PI, 0); g.closePath(); lbFill(lit ? C.accent : C.paper, C.ink);
+      if (lit) { g.strokeStyle = C.accent; g.beginPath(); for (let i = 1; i < 6; i++) { const a = Math.PI * i / 6; g.moveTo(cx + Math.cos(a) * r * 1.3, cy + Math.sin(a) * r * 1.3); g.lineTo(cx + Math.cos(a) * r * 2.1, cy + Math.sin(a) * r * 2.1); } g.stroke(); }
+    };
+    for (const part of LX.r >= 0 ? [lamp, tray, term] : [term, tray, lamp]) part();
+  },
+  lectern(f) {
+    const C = LB.C, g = LB.g;
+    lbBox(-0.2, 0, -0.18, 0.2, 0.05, 0.18); lbBox(-0.05, 0.05, -0.05, 0.05, 0.85, 0.05);
+    const P = [[-0.32, 0.84, 0.24], [0.32, 0.84, 0.24], [0.32, 1.12, -0.2], [-0.32, 1.12, -0.2]];
+    g.beginPath(); P.forEach((p, i) => g[i ? "lineTo" : "moveTo"](lbX(...p), lbYy(...p))); g.closePath(); lbFill(C.paper, C.ink, LX.f < 0 && LB.cam.pitch < 0.6 ? 5 : 0);
+    g.beginPath(); g.moveTo(lbX(0, 0.84, 0.24), lbYy(0, 0.84, 0.24)); g.lineTo(lbX(0, 1.12, -0.2), lbYy(0, 1.12, -0.2));
+    for (let i = 1; i < 7; i++) for (const s of [-1, 1]) { const t = i / 7.5, y = 0.84 + 0.28 * t, z = 0.24 - 0.44 * t; g.moveTo(lbX(s * 0.05, y, z), lbYy(s * 0.05, y, z)); g.lineTo(lbX(s * 0.27, y, z), lbYy(s * 0.27, y, z)); }
+    g.strokeStyle = C.soft; g.lineWidth = 0.8; g.stroke();
+  },
+  dish(f) {                                              // the cell: a ring with an arc per collection, under glass
+    const C = LB.C, g = LB.g, k = LB.cam.k, sp = Math.sin(LB.cam.pitch);
+    lbBox(-0.22, 0, -0.22, 0.22, 0.72, 0.22);
+    const cx = lbX(0, 0.74, 0), cy = lbYy(0, 0.74, 0), r = 0.17 * k;
+    g.beginPath(); g.ellipse(cx, cy, r, Math.max(1, r * sp), 0, 0, 7); lbFill(C.paper, C.ink);
+    const n = BOOT.colls.length;
+    for (let i = 0; i < n; i++) { const a = i / n * 2 * Math.PI; g.beginPath(); g.ellipse(cx, cy, r * 0.7, Math.max(0.6, r * 0.7 * sp), 0, a + 0.1, a + 2 * Math.PI / n - 0.1); g.strokeStyle = C.accent; g.lineWidth = Math.max(1, 0.03 * k); g.stroke(); }
+    g.beginPath(); g.arc(cx, cy - r * 0.15, r * 1.15, Math.PI, 0); g.lineTo(cx + r * 1.15, cy); g.moveTo(cx - r * 1.15, cy); g.strokeStyle = C.soft; g.lineWidth = 1; g.stroke();
+  },
+  plant(f) {
+    const C = LB.C, g = LB.g;
+    lbBox(-0.16, 0, -0.16, 0.16, 0.34, 0.16, {side: 6, front: 2});
+    g.strokeStyle = C.ink; g.lineWidth = Math.max(1, 0.012 * LB.cam.k);
+    for (let i = 0; i < 9; i++) {
+      const a = i * 2.4, r = 0.12 + 0.22 * ((i * 37 % 10) / 10), y = 0.75 + 0.7 * ((i * 53 % 10) / 10), x = Math.cos(a) * r, z = Math.sin(a) * r;
+      const A = [lbX(0, 0.34, 0), lbYy(0, 0.34, 0)], B = [lbX(x, y, z), lbYy(x, y, z)], M = [lbX(x * 0.2, y * 0.95, z * 0.2), lbYy(x * 0.2, y * 0.95, z * 0.2)];
+      g.beginPath(); g.moveTo(...A); g.quadraticCurveTo(...M, ...B); g.stroke();
+      g.beginPath(); g.ellipse(B[0], B[1], 0.1 * LB.cam.k, 0.04 * LB.cam.k, a, 0, 7); lbFill(C.paper, C.ink, 6);
+    }
+  },
+  armchair() {
+    const back = () => lbBox(-0.4, 0.08, -0.42, 0.4, 0.92, -0.22, {side: 7, back: 5}), seat = () => lbBox(-0.27, 0.08, -0.22, 0.27, 0.44, 0.4, {front: 2});
+    const l = () => lbBox(-0.42, 0.08, -0.22, -0.27, 0.62, 0.4), r = () => lbBox(0.27, 0.08, -0.22, 0.42, 0.62, 0.4);
+    const mid = LX.r >= 0 ? [l, seat, r] : [r, seat, l];
+    for (const p of LX.f >= 0 ? [back, ...mid] : [...mid, back]) p();
+  },
+  table() {
+    for (const [x, z] of [[-0.56, -0.31], [0.5, -0.31], [-0.56, 0.25], [0.5, 0.25]]) lbBox(x, 0, z, x + 0.06, 0.68, z + 0.06);
+    lbBox(-0.6, 0.68, -0.35, 0.6, 0.72, 0.35);
+  },
+  rug(f) {
+    const w = f.w / 2, d = f.d / 2;
+    lbFace("t", -w, -d, w, d, 0, LB.C.paper, LB.C.ink, 3); lbFace("t", -w + 0.14, -d + 0.14, w - 0.14, d - 0.14, 0, LB.C.paper, LB.C.ink, 6); lbFace("t", -w + 0.3, -d + 0.3, w - 0.3, d - 0.3, 0, LB.C.paper, LB.C.rule);
+  },
+  lamp() {
+    const g = LB.g, C = LB.C, k = LB.cam.k;
+    lbBox(-0.14, 0, -0.14, 0.14, 0.03, 0.14);
+    g.strokeStyle = C.ink; g.lineWidth = Math.max(1, 0.02 * k); g.beginPath(); g.moveTo(lbX(0, 0.03, 0), lbYy(0, 0.03, 0)); g.lineTo(lbX(0, 1.3, 0), lbYy(0, 1.3, 0)); g.stroke();
+    const x = lbX(0, 1.3, 0), y = lbYy(0, 1.3, 0), y2 = lbYy(0, 1.6, 0); g.beginPath(); g.moveTo(x - 0.2 * k, y); g.lineTo(x + 0.2 * k, y); g.lineTo(x + 0.12 * k, y2); g.lineTo(x - 0.12 * k, y2); g.closePath(); lbFill(C.paper, C.ink, 2);
+  },
+  shelf(f) {
+    const w = f.w / 2, d = f.d / 2;
+    if (LX.f <= 0.03) { lbBox(-w, 0, -d, w, f.h, d); return; }
+    lbBox(-w, 0, -d, w, f.h, d);
+    for (let r = 0; r < 4; r++) lbFace("f", -w + 0.04, 0.08 + r * 0.42, w - 0.04, 0.46 + r * 0.42, d, null, LB.C.ink, lbDeep());
+  }
+};
+function lbGem(x, y, z) {                                // an errand of the day's round
+  const g = LB.g, X = lbX(x, y, z), Y = lbYy(x, y, z) - 8, r = Math.min(9, Math.max(5, 0.06 * LB.cam.k));
+  g.beginPath(); g.moveTo(X, Y - r * 1.3); g.lineTo(X + r, Y); g.lineTo(X, Y + r * 1.3); g.lineTo(X - r, Y); g.closePath(); lbFill(LB.C.warn, LB.C.paper, 0, 1.5);
+}
+function lbHang(o, u) {                                  // on a wall: its axes are the wall's
+  const C = LB.C, g = LB.g, w = o.w / 2, h = o.h / 2, k = LB.cam.k;
+  const line = pts => { pts.forEach((p, i) => g[i ? "lineTo" : "moveTo"](lbX(u + p[0], o.y + p[1], 0), lbYy(u + p[0], o.y + p[1], 0))); };
+  const hot = LB.hot && LB.hot.o === o;
+  if (o.id === "clock") {
+    const R = 0.25, now = new Date(), ring = r => { g.beginPath(); for (let i = 0; i <= 28; i++) { const a = i / 28 * 2 * Math.PI, X = u + Math.cos(a) * r, Y = o.y + Math.sin(a) * r; g[i ? "lineTo" : "moveTo"](lbX(X, Y, 0), lbYy(X, Y, 0)); } };
+    ring(R); lbFill(hot ? C.wash : C.paper, C.ink, 0, 1.5);
+    g.beginPath();
+    for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; line([[Math.sin(a) * R * 0.82, Math.cos(a) * R * 0.82], [Math.sin(a) * R * 0.94, Math.cos(a) * R * 0.94]]); }
+    const m = now.getMinutes() / 30 * Math.PI, H = (now.getHours() % 12 + now.getMinutes() / 60) / 6 * Math.PI;
+    line([[0, 0], [Math.sin(m) * R * 0.76, Math.cos(m) * R * 0.76]]); line([[0, 0], [Math.sin(H) * R * 0.5, Math.cos(H) * R * 0.5]]);
+    g.strokeStyle = C.ink; g.lineWidth = 1.4; g.stroke();
+  } else {
+    lbFace("f", u - w, o.y - h, u + w, o.y + h, 0, hot ? C.wash : C.paper, C.ink, o.id === "board" ? (BOOT.mono ? 1 : 12) : 0, 1.5);
+    if (o.id !== "window") lbFace("f", u - w + 0.05, o.y - h + 0.05, u + w - 0.05, o.y + h - 0.05, 0, null, C.ink, 0, 0.7);
+    g.beginPath();
+    if (o.id === "map") {
+      for (let i = 1; i < 6; i++) line([[-w + i * o.w / 6, -h + 0.05], [-w + i * o.w / 6, h - 0.05]]);
+      for (let i = 1; i < 4; i++) line([[-w + 0.05, -h + i * o.h / 4], [w - 0.05, -h + i * o.h / 4]]);
+      g.strokeStyle = C.rule; g.lineWidth = 0.8; g.stroke();
+      for (const s of [[[-0.62, 0.3], [-0.3, 0.33], [-0.2, 0.18], [-0.38, 0.06], [-0.46, 0.02], [-0.55, 0.14]], [[-0.36, 0], [-0.18, -0.04], [-0.14, -0.14], [-0.26, -0.34], [-0.32, -0.2]],
+                       [[-0.04, 0.32], [0.16, 0.36], [0.2, 0.22], [0.02, 0.16]], [[-0.02, 0.12], [0.2, 0.12], [0.24, -0.02], [0.12, -0.26], [0.04, -0.08]], [[0.24, 0.34], [0.66, 0.32], [0.62, 0.14], [0.44, 0.02], [0.3, 0.12]], [[0.5, -0.14], [0.68, -0.12], [0.66, -0.26], [0.52, -0.26]]]) { g.beginPath(); line(s); g.closePath(); lbFill(C.paper, C.ink, 5, 0.8); }
+    } else if (o.id === "chart") {                       // the Vitruvian figure, in a stroke
+      const ring = []; for (let i = 0; i <= 30; i++) { const a = i / 30 * 2 * Math.PI; ring.push([Math.cos(a) * 0.33, Math.sin(a) * 0.33 - 0.02]); }
+      line(ring); line([[-0.28, 0.24], [0.28, 0.24], [0.28, -0.33], [-0.28, -0.33], [-0.28, 0.24]]);
+      g.strokeStyle = C.rule; g.lineWidth = 0.8; g.stroke(); g.beginPath();
+      const hd = []; for (let i = 0; i <= 12; i++) { const a = i / 12 * 2 * Math.PI; hd.push([Math.cos(a) * 0.045, Math.sin(a) * 0.055 + 0.2]); }
+      line(hd); line([[0, 0.145], [0, -0.06]]); line([[-0.28, 0.12], [0, 0.12], [0.28, 0.12]]); line([[-0.24, 0.24], [0, 0.11], [0.24, 0.24]]); line([[-0.05, -0.34], [0, -0.06], [0.05, -0.34]]); line([[-0.2, -0.27], [0, -0.06], [0.2, -0.27]]);
+      g.strokeStyle = C.ink; g.lineWidth = 1.2; g.stroke();
+    } else if (o.id === "skills") {
+      for (let i = 0; i < 4; i++) line([[-0.2, 0.1 - i * 0.07], [0.2 - i * 0.05, 0.1 - i * 0.07]]);
+      g.strokeStyle = C.soft; g.stroke(); g.beginPath(); const s = []; for (let i = 0; i <= 10; i++) { const a = i / 10 * 2 * Math.PI; s.push([0.2 + Math.cos(a) * 0.05, -0.14 + Math.sin(a) * 0.05]); } line(s); lbFill(C.accent, C.ink);
+    } else if (o.id === "board") {
+      lbText("a, b, c", u - w + 0.16, o.y + 0.12, 0, 0.2, {serif: true, style: "italic", colour: BOOT.mono ? C.ink : C.paper, min: 5});
+      for (let i = 0; i < 2; i++) line([[-0.6, -0.08 - i * 0.14], [0.5 - i * 0.4, -0.08 - i * 0.14]]);
+      g.strokeStyle = BOOT.mono ? C.ink : C.paper; g.lineWidth = 1.5; g.stroke();
+    } else if (o.id === "window") {                      // the hour outside: the sun or the moon, higher at noon and midnight
+      const t = new Date().getHours() + new Date().getMinutes() / 60, day = t >= 6 && t < 18, a = ((day ? t - 6 : (t + 6) % 24) / 12) * Math.PI;
+      const night = BOOT.mono ? 1 : 10;
+      if (!day) lbFace("f", u - w, o.y - h, u + w, o.y + h, 0, null, null, night);
+      const sx = lbX(u - Math.cos(a) * 0.48, o.y - 0.4 + Math.sin(a) * 0.85, 0), sy = lbYy(u - Math.cos(a) * 0.48, o.y - 0.4 + Math.sin(a) * 0.85, 0);
+      g.beginPath(); g.arc(sx, sy, 0.1 * k, 0, 7); lbFill(BOOT.mono ? C.ink : C.paper, C.ink); if (!day) { g.beginPath(); g.arc(sx + 0.05 * k, sy - 0.02 * k, 0.085 * k, 0, 7); lbFill(BOOT.mono ? C.paper : mix(C.paper, C.ink, 0.62)); }
+      g.beginPath(); line([[-w, -0.42], [-0.3, -0.28], [0.1, -0.44], [w, -0.3]]); g.strokeStyle = C.ink; g.lineWidth = 1; g.stroke();
+      g.beginPath(); line([[0, -h], [0, h]]); line([[-w, 0.1], [w, 0.1]]); g.lineWidth = 2; g.stroke();
+      lbFace("f", u - w - 0.08, o.y - h - 0.07, u + w + 0.08, o.y - h, 0, C.paper, C.ink);
+    }
+  }
+  if (o.act) lbSpot([[u - w, o.y - h, 0], [u + w, o.y - h, 0], [u + w, o.y + h, 0], [u - w, o.y + h, 0]], {k: "i", act: o.act, name: o.name, o});
+}
+
+/* ---- a drawer open: its files stand in it, those before the one looked at tipped forward */
+function lbDrawer(f, i, zf) {
+  const c = f.cells[i], C = LB.C, g = LB.g, k = LB.cam.k, [x0, y0, x1, y1] = c.r, cw = x1 - x0, ch = Math.min(y1 - y0, cw * 0.5);
+  const E = cw * 1.3 * c.t, z1 = zf + E, n = c.files.length, mine = LB.f === f && LB.cell === i;
+  lbFace("f", x0, y0, x1, y1, zf, lbPit(), C.ink);
+  lbFace("t", x0, zf, x1, z1, y0, C.paper, C.ink, BOOT.mono ? 2 : 8);
+  for (const x of LX.r > 0 ? [x0, x1] : [x1, x0]) lbFace("s", zf, y0, z1, y0 + ch * 0.8, x, C.paper, C.ink, 4);
+  const cur = mine ? LB.curf : 0, m = n - 1, zc = zf + E * (0.7 - 0.42 * (m ? cur / m : 0)), H = cw * 0.62, W = cw * 0.92 / 2, X = (x0 + x1) / 2;
+  const ease = (u, many, room) => many <= 0 ? 0 : Math.min(room, many * cw * 0.17) * Math.log(1 + u) / Math.log(1 + many);
+  const Q = (lean, z, px, py) => [px, y0 + 0.01 + py * Math.cos(lean), z + py * Math.sin(lean)];
+  for (let j = n - 1; j >= 0; j--) {
+    const e = c.files[j], u = j - cur;
+    let z = u >= 0 ? zc - ease(u, m - cur, zc - zf - cw * 0.04) : zc + ease(-u, cur, z1 - zc - cw * 0.05);
+    const t = Math.min(1, Math.max(0, -u)), up = Math.max(0, 1 - Math.abs(u)) * cw * 0.05;
+    let lean = u >= 0 ? -0.05 - 0.13 * Math.min(1, u) : -0.05 + 1.3 * t * t * (3 - 2 * t);
+    const lim = Math.asin(Math.min(1, Math.max(0.05, (z1 + cw * 0.1 - z) / H))); if (lean > lim) lean = lim;
+    const on = Math.abs(u) < 0.5, hit = lbHit(e), hot = LB.hot && LB.hot.e === e && !on;
+    const face = Math.cos(lean + LB.cam.pitch) > 0, P = [[-W, up], [W, up], [W, H + up], [-W, H + up]].map(([a, b]) => Q(lean, z, X + a, b));
+    const path = pts => { g.beginPath(); pts.forEach((p, q) => g[q ? "lineTo" : "moveTo"](lbX(...p), lbYy(...p))); g.closePath(); };
+    const tw = W * 0.66, tx = X - W + W * 0.03 + (j % 3) * tw * 0.98, th = cw * 0.055;
+    const tab = [[tx, H + up], [tx + tw * 0.94, H + up], [tx + tw * 0.86, H + up + th], [tx + tw * 0.08, H + up + th]].map(([a, b]) => Q(lean, z, a, b));
+    const paper = hit ? (e.h % 3 === 2 ? mix(C.paper, C.ink, 0.07) : C.paper) : C.wash, line = hit ? C.ink : C.rule;
+    path(tab); lbFill(on ? C.accent : paper, line);
+    path(P); lbFill(paper, line, face ? 0 : 3, on || hot ? 1.8 : 1);
+    if (mine) { lbSpot(P, {k: "e", e, f, i: j}); lbSpot(tab, {k: "e", e, f, i: j}); }
+    if (!face) continue;
+    const gap = Math.abs(u) > 6 && n > 14 ? cw * 0.02 : cw * 0.06;
+    if (k * gap > 7 || on) lbText(e.name, tx + tw * 0.1, Q(lean, z, 0, H + up + th * 0.26)[1], Q(lean, z, 0, H + up + th * 0.26)[2], cw * 0.036, {lean, max: tw * 0.78, min: 7, colour: on ? C.paper : hit ? C.ink : C.faint});
+    if (lbErrand(e.id)) { const q = Q(lean, z, tx + tw * 0.5, H + up + th); lbGem(...q); }
+    if (Math.abs(u) > 1.2) continue;
+    const at = (s, px, py, size, o) => { const q = Q(lean, z, X + px, py + up); lbText(s, q[0], q[1], q[2], size, {lean, ...o}); };
+    at((BOOT.kinds[e.kind] || BOOT.kindLabels[e.kind] || lbName(e.coll)) + (e.n ? " · nº " + e.n : ""), -W * 0.9, H * 0.86, cw * 0.032, {colour: C.soft});
+    const words = e.name.split(/\s+/), L = [""]; for (const w of words) { if ((L[L.length - 1] + " " + w).length > 27 && L[L.length - 1]) L.push(w); else L[L.length - 1] = (L[L.length - 1] + " " + w).trim(); }
+    L.slice(0, 2).forEach((s, q) => at(q === 1 && L.length > 2 ? s + "…" : s, -W * 0.9, H * (0.68 - q * 0.15), cw * 0.062, {serif: true, max: W * 1.8}));
+    const s = e.sub.match(/.{1,46}(\s|$)/g) || []; s.slice(0, 2).forEach((v, q) => at(v.trim(), -W * 0.9, H * ((L.length > 1 ? 0.36 : 0.5) - q * 0.09), cw * 0.034, {colour: C.soft, max: W * 1.8}));
+    at([e.deg ? T("{n} links", {n: e.deg}) : T("no links"), lbDust(e)].join(" · "), -W * 0.9, H * 0.07, cw * 0.03, {colour: e.days > 30 || e.days < 0 ? C.warn : C.faint, max: W * 1.8});
+  }
+  lbFace("f", x0, y0, x1, y0 + ch * 0.86, z1, C.paper, C.ink, 0, 1.4);
+  if (LX.f > 0.03) {
+    const lh = Math.min(ch * 0.3, cw * 0.1);
+    lbFace("f", X - cw * 0.3, y0 + ch * 0.46, X + cw * 0.3, y0 + ch * 0.46 + lh, z1, C.paper, C.ink);
+    lbText(c.label, X, y0 + ch * 0.46 + lh * 0.26, z1, lh * 0.62, {align: "center", max: cw * 0.56});
+    lbFace("f", X - cw * 0.09, y0 + ch * 0.14, X + cw * 0.09, y0 + ch * 0.26, z1, C.ink, null);
+  }
+  if (mine && !n) lbText(T("empty"), X, y0 + 0.02, zf + E * 0.5, cw * 0.06, {align: "center", flat: true, colour: C.soft});
+}
+const lbDust = e => e.days < 0 ? T("never visited") : e.days === 0 ? T("visited today") : T("{n} days without a visit", {n: e.days});
+
+/* ---- over the room: a name for each group, and the threads of a file */
+function lbSay(s, x, y, o) {
+  const g = LB.g, C = LB.C, q = o || {};
+  g.font = "12px " + C.mono; g.textAlign = "center"; g.textBaseline = "middle";
+  const w = g.measureText(s).width + 12;
+  if (q.taken) { for (let i = 0; i < 12 && q.taken.some(b => Math.abs(b[0] - x) < (b[2] + w) / 2 && Math.abs(b[1] - y) < 19); i++) y += 19 * (i % 2 ? -1 : 1) * (i + 1); q.taken.push([x, y, w]); }
+  x = Math.min(LB.W - w / 2 - 3, Math.max(w / 2 + 3, x));
+  g.fillStyle = C.paper; g.fillRect(x - w / 2, y - 9, w, 18);
+  g.strokeStyle = q.colour || C.rule; g.lineWidth = 1; g.strokeRect(x - w / 2 + 0.5, y - 8.5, w - 1, 17);
+  g.fillStyle = q.ink || C.ink; g.fillText(s, x, y + 0.5);
+  if (q.spot) LB.spots.push({p: [[x - w / 2, y - 9], [x + w / 2, y - 9], [x + w / 2, y + 9], [x - w / 2, y + 9]], ...q.spot});
+}
+function lbLabels() {
+  if (LB.threads || LB.edit) return;
+  const by = {}, taken = [];
+  for (const f of LB.F) if (f.coll) (by[f.coll + (f.r || 0)] = by[f.coll + (f.r || 0)] || []).push(f);
+  for (const fs of Object.values(by)) {
+    const f = fs[Math.floor((fs.length - 1) / 2)], x = fs.reduce((a, q) => a + q.x, 0) / fs.length, z = fs.reduce((a, q) => a + q.z, 0) / fs.length;
+    const n = fs.reduce((a, q) => a + (q.cells ? q.cells.flatMap(c => c.files) : q.files).filter(lbHit).length, 0);
+    const [X, Y] = lbAt(x, f.h + (f.look === "desk" ? 0.62 : 0.16), z);
+    lbSay(lbName(f.coll) + " " + n, X, Y - 6, {taken, ink: n ? LB.C.ink : LB.C.faint, spot: {k: "f", f, label: true}});
+  }
+}
+function lbSpotOf(id) {                                  // where a file is in the room, in metres
+  const at = LB.at.get(id);
+  if (!at) return null;
+  const f = at.f, s = Math.sin(f.a), c = Math.cos(f.a);
+  const [u, y] = at.cell < 0 ? [f.sp[at.i][0] + f.sp[at.i][2] / 2, f.sp[at.i][1] + f.sp[at.i][3] / 2]
+    : [(f.cells[at.cell].r[0] + f.cells[at.cell].r[2]) / 2, (f.cells[at.cell].r[1] + f.cells[at.cell].r[3]) / 2];
+  return [f.x + u * c + f.d / 2 * s, y, f.z - u * s + f.d / 2 * c];
+}
+function lbThreads() {
+  const th = LB.threads, C = LB.C, g = LB.g;
+  if (!th) return;
+  const A = lbSpotOf(th.from);
+  if (!A) return;
+  const [ax, ay] = lbAt(...A), taken = [];
+  const ends = th.to.map(id => [id, lbSpotOf(id)]).filter(x => x[1]).map(([id, p]) => [id, ...lbAt(...p)]);
+  for (const [, x, y] of ends) {
+    g.beginPath(); g.moveTo(ax, ay); g.quadraticCurveTo((ax + x) / 2, Math.max(ay, y) + 24 + Math.abs(ax - x) * 0.12, x, y);
+    g.strokeStyle = C.accent; g.lineWidth = 1.6; g.stroke();
+    g.beginPath(); g.arc(x, y, 3.5, 0, 7); lbFill(C.accent, C.paper);
+  }
+  const e = LB.by.get(th.from);
+  lbSay(e.name.slice(0, 40), ax, ay - 18, {taken, colour: C.accent, ink: C.accent, spot: {k: "t", id: th.from}});
+  if (!th.fly) for (const [id, x, y] of ends) { const n = LB.by.get(id); lbSay(n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name, x, y - 16, {taken, spot: {k: "t", id}}); }
+}
+
+/* the arrows: from one place to the nearest that way, drawers in a cabinet or furniture in the room (points in screen order) */
+const lbArrows = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
+function lbToward(a, list, way) {
+  let best = -1, far = 1e9;
+  list.forEach((b, i) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], on = dx * way[0] + dy * way[1], off = Math.abs(dx * way[1]) + Math.abs(dy * way[0]);
+    if (on > 0.02 && on + off * 3 < far) { far = on + off * 3; best = i; }
+  });
+  return best;
+}
+const lbTitle = f => (f.name || lbName(f.coll)) + (f.label ? " · " + f.label : "");
+function lbChoose(way) {                                 // in the room: the piece that way, for Enter
+  const all = LB.F.filter(f => f.coll || f.act), mid = f => lbAt(f.x, f.h / 2, f.z), from = all.find(f => f.id === (LB.next || LB.was));
+  const i = from ? lbToward(mid(from), all.map(mid), way) : 0;
+  if (i >= 0) LB.next = all[i].id; else if (from) LB.next = from.id;
+  lbHud(); lbGo();
+}
+
+/* ---- going about: the room, a piece, a drawer, a file */
+const lbTies = () => {                                   // the open file's links, as threads
+  const r = S.rec, id = LB.dos;
+  return !r || r.id !== id ? null : {from: id, to: [...new Set((r.out || []).concat(r.in || []).filter(a => !a.missing && a.id !== id).map(a => a.id))].slice(0, 16)};
+};
+function lbHome() {                                      // the room; with a file open, its threads across it
+  if (LB.level) LB.to = null;
+  LB.level = 0; LB.f = null; LB.cell = -1; LB.threads = LB.dos ? lbTies() : null;
+  if (!LB.to) LB.to = lbRoomCam(LBY, LBP);
+  lbAim(); lbHud(); lbGo();
+}
+function lbColl(c) {                                     // the rail's collections: to the furniture that keeps it
+  const f = c && LB.F.find(x => x.coll === c);
+  if (LB.dos && S.dirty) return;
+  if (f) lbFocus(f); else lbHome();
+}
+function lbNext(by) {                                    // the drawer beside (then the piece beside), or the piece
+  const has = l => l.some(lbHit), full = f => f.cells ? f.cells.some(c => has(c.files)) : has(f.files);
+  if (LB.level === 2) {
+    const c = LB.f.cells;
+    for (let i = LB.cell + by; c[i]; i += by) if (has(c[i].files)) { lbOpen(LB.f, i, by < 0 ? c[i].files.length - 1 : undefined); return true; }
+  }
+  const all = LB.F.filter(f => f.coll), n = all.length;
+  let i = all.indexOf(LB.f);
+  if (LB.level === 2) {                                  // the drawers go on in the next cabinet of the same collection
+    const f = all[i + by];
+    if (!f || f.coll !== LB.f.coll || !full(f)) return false;
+    const l = f.cells.map((c, j) => j).filter(j => has(f.cells[j].files)), j = l[by > 0 ? 0 : l.length - 1];
+    lbOpen(f, j, by < 0 ? f.cells[j].files.length - 1 : undefined);
+    return true;
+  }
+  for (let q = 1; q <= n; q++) { i = (i + by + n) % n; if (full(all[i]) && all[i] !== LB.f) { lbFocus(all[i]); return true; } }
+  return false;
+}
+function lbFocus(f) {
+  if (f.act) return lbAct(f.act);
+  if (!f.coll) return;
+  LB.level = 1; LB.f = f; LB.threads = null; LB.was = f.id; LB.next = "";
+  LB.cell = f.cells ? Math.max(0, f.cells.findIndex(c => LB.hits ? c.files.some(lbHit) : c.files.length)) : -1;
+  if (LB.sel) { const at = LB.at.get(LB.sel); if (!at || at.f !== f) LB.sel = null; else if (at.cell >= 0) LB.cell = at.cell; }
+  lbAim(); lbHud(); lbGo();
+}
+function lbOpen(f, cell, i) {
+  const c = f.cells[cell];
+  LB.level = 2; LB.f = f; LB.was = f.id; LB.cell = cell; LB.threads = null;
+  LB.cur = i !== undefined ? i : Math.max(0, c.files.findIndex(lbHit));
+  LB.curf = LB.cur;
+  LB.sel = c.files[LB.cur] ? c.files[LB.cur].id : null;
+  lbFollow(); lbAim(); lbHud(); lbGo();
+}
+function lbFlip(by, to) {
+  const n = LB.f.cells[LB.cell].files.length, was = LB.cur;
+  if (!n) return;
+  LB.cur = Math.min(n - 1, Math.max(0, to !== undefined ? to : LB.cur + by));
+  LB.sel = LB.f.cells[LB.cell].files[LB.cur].id;
+  if (to === undefined && LB.cur === was && Math.abs(by) === 1 && lbNext(by)) return;
+  lbFollow(); lbHud(); lbGo();
+}
+let lbFollowJob = 0;
+function lbFollow() {                                    // the open card follows the file looked at, unless it is being edited
+  clearTimeout(lbFollowJob);
+  if (!LB.dos || S.edit || LB.going || LB.tie) return;
+  lbFollowJob = setTimeout(async () => {
+    const id = LB.sel;
+    if (!LB.on || !LB.dos || S.edit || LB.going || LB.tie || !id || id === LB.dos) return;
+    const trip = LB.trip, rec = await api("api/record?id=" + encodeURIComponent(id)).catch(e => e);
+    if (trip === LB.trip && LB.sel === id && !S.edit && LB.dos) { LB.thumb = true; lbPull(id, rec, trip); }
+  }, 200);
+}
+function lbUp() {                                        // one step back out
+  if (LB.tie) { LB.tie = null; lbHud(); return; }
+  if (!$("#lbpanel").hidden) { $("#lbpanel").hidden = true; return; }
+  if (LB.dos) return lbShut();
+  if (LB.edit) return lbEdit(false);
+  if (LB.level === 2) { LB.level = 1; lbAim(); lbHud(); lbGo(); return; }
+  if (LB.level === 1) return lbHome();
+  if (!DESK.matches) return lbLeave();                   // on a phone the list is a step further out; on a desk it is always there
+  LB.threads = null; LB.next = ""; LB.to = null; LB.to = lbRoomCam(LBY, LBP); lbHud(); lbGo();
+}
+function lbAct(act) {
+  if (act[0] === "@") { location.href = act.slice(1); return; }
+  const b = document.createElement("button");
+  b.dataset.act = act; b.hidden = true; document.body.appendChild(b); b.click(); b.remove();   // the menu's own actions
+}
+/* to a file, wherever it is: out to the room with a thread from the last one, then to its place, and it opens */
+async function lbTravel(id, calm) {
+  if (LB.tie && id !== LB.tie) { const a = LB.tie; LB.tie = null; lbHud(); return linkNew(a, id); }        // the other end of a new link
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  S.dirty = false; S.edit = null;
+  const trip = ++LB.trip, from = LB.dos || LB.sel, rec = api("api/record?id=" + encodeURIComponent(id)).catch(e => e), off = () => trip !== LB.trip || !LB.on;
+  LB.going = true; LB.thumb = false; LB.point = null;
+  if (!LB.at || !LB.at.has(id)) { await lbFetch(); if (off()) return; }           // made or renamed a moment ago
+  const at = LB.at.get(id);
+  if (!at) { LB.going = false; const e = await rec; toast(e instanceof Error ? e.message : T("no such record"), 4000); return; }
+  if (LB.edit) lbEdit(false);
+  $("#lbpanel").hidden = true;
+  if (!calm && from && from !== id && LB.level && LB.at.get(from) && LB.at.get(from).f !== at.f) {
+    LB.level = 0; LB.f = null; LB.threads = {from, to: [id], fly: true};
+    LB.to = lbRoomCam(Math.cos(at.f.a) > 0.5 ? (LB.cam.yaw > 0 ? 0.35 : -0.35) : at.f.r === 1 ? 0.75 : -0.75, LBP);
+    lbGo();
+    await lbWait(430);
+    if (off()) return;
+  }
+  if (LB.f !== at.f || !LB.level) { lbFocus(at.f); if (!calm) await lbWait(at.cell < 0 ? 380 : 260); if (off()) return; }
+  if (at.cell >= 0 && (LB.level !== 2 || LB.cell !== at.cell)) { lbOpen(at.f, at.cell, at.i); if (!calm) await lbWait(330); if (off()) return; }
+  else if (at.cell >= 0) { LB.cur = at.i; if (!calm) { lbGo(); await lbWait(160); if (off()) return; } }
+  LB.sel = id;
+  const got = await rec;
+  if (!off()) lbPull(id, got, trip);
+}
+/* the folder beside the room: a record's own card in it, to read or to edit */
+const lbTab = e => (e.n ? "nº " + e.n + " · " : "") + (e.name.length > 34 ? e.name.slice(0, 33) + "…" : e.name);
+function lbFolder(tab, cover) {
+  const box = $("#lbdos"), sp = LB.sel && lbSpotOf(LB.sel), y = LB.level === 2 || !sp ? LB.H * 0.55 : lbAt(...sp)[1];
+  box.classList.remove("shut");
+  box.style.setProperty("--oy", Math.min(95, Math.max(5, y / LB.H * 100)).toFixed(1) + "%");
+  box.innerHTML = `<div class="folder"${box.hidden ? "" : ` style="animation:none"`}><div class="ftab">${esc(tab)}</div><div class="lbside" id="lbside"></div>` +
+    `<div class="lbcard" id="lbcard" tabindex="-1"></div>` + (box.hidden ? `<div class="cover" aria-hidden="true"><span>KUSTOS</span><b>${esc(cover)}</b></div>` : "") + `</div>`;
+  box.hidden = false;
+}
+function lbPull(id, rec, trip) {
+  if (trip !== LB.trip || !LB.on) return;
+  LB.going = false;
+  if (rec instanceof Error) { toast(rec.message, 4000); lbHud(); return; }
+  const e = LB.by.get(id);
+  LB.sel = id;
+  lbFolder(lbTab(e), e.name);
+  LB.dos = id;
+  S.rec = rec; S.sel = id; S.edit = null; S.dirty = false;
+  renderRecord(); lbSide();
+  visitSoon(id);
+  setTimeout(() => { if (LB.dos === id) { e.days = 0; lbDid(id); } }, 4200);          // looked at for a while: the dust goes
+  $("#lbtip").hidden = true;
+  if (LB.want) { const k = LB.want; LB.want = null; startEdit(k); }
+  lbHud(); lbGo();
+}
+function lbNew(coll, kind) {                             // a blank file, written at the desk of the office; saved, it goes to its place
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  LB.trip++; LB.going = false; LB.tie = null; LB.dos = "new";
+  lbFolder(T("New") + " · " + (BOOT.kinds[kind] || kind), BOOT.kinds[kind] || kind);
+  startNew(coll, kind); lbSide(); lbHud(); lbGo();
+}
+async function lbAgain() {                               // the open card, read again after a link was written
+  const id = LB.dos;
+  if (!id || id === "new" || S.edit) return;
+  const rec = await api("api/record?id=" + encodeURIComponent(id)).catch(() => null);
+  if (rec && LB.dos === id && !S.edit) { S.rec = rec; renderRecord(); lbSide(); lbGo(); }
+}
+function lbEditFile(k) {                                 // straight to the editor, from the drawer or the shelf
+  if (LB.dos && (LB.dos === LB.sel || !LB.level)) { if (!S.edit) startEdit(k); return; }
+  if (LB.sel) { LB.want = k || "name"; lbTravel(LB.sel, true); }
+}
+function lbShut(quick) {
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  const box = $("#lbdos");
+  clearTimeout(lbFollowJob);
+  LB.dos = LB.tie = LB.threads = null; S.rec = null; S.edit = null; S.dirty = false;
+  if (quick || lbCalm.matches || !DESK.matches) { box.hidden = true; box.innerHTML = ""; }
+  else { box.classList.add("shut"); setTimeout(() => { if (box.classList.contains("shut")) { box.classList.remove("shut"); box.hidden = true; box.innerHTML = ""; } }, 130); }
+  LB.cv.focus({preventScroll: true});
+  lbHud(); lbGo();
+}
+function lbSide() {                                      // over the card: where the file is kept, its dust, and what can be done with it from here
+  const box = $("#lbside"), e = LB.by.get(LB.dos), at = e && LB.at.get(e.id), shut = `<button class="btn" data-act="lb-shut" aria-label="${esc(T("Close"))}">×</button>`;
+  if (!box) return;
+  if (!at) { box.innerHTML = `<span class="grow">${esc(T("a new file: saved, it goes to its place"))}</span>` + shut; return; }
+  const where = [lbName(e.coll), at.cell >= 0 ? T("drawer {n}", {n: at.cell + 1}) : T("shelf {n}", {n: at.f.sp[at.i][4] + 1}),
+                 at.cell >= 0 ? at.f.cells[at.cell].label : at.f.label].filter(Boolean).join(" › "), err = lbErrand(e.id);
+  box.innerHTML = `<span class="where"><button class="at" data-act="lb-where">${esc(where)}</button> · ${esc(lbDust(e))}` +
+    (err ? ` · <span class="warn">${esc(err.say)}</span>` : "") + `</span>` + shut +
+    `<button class="btn" data-act="lb-step" data-by="-1" aria-label="${esc(T("previous"))}">&#8249;</button><button class="btn" data-act="lb-step" data-by="1" aria-label="${esc(T("next"))}">&#8250;</button>` +
+    (e.deg ? `<button class="btn" data-act="lb-threads">${esc(T("threads"))} ${e.deg}</button>` : "") +
+    `<button class="btn" data-act="lb-tie">${esc(T("tie to…"))}</button>`;
+}
+function lbStep(by) {
+  const at = LB.at.get(LB.dos || LB.sel);
+  if (!at) return;
+  const list = at.cell >= 0 ? at.f.cells[at.cell].files : at.f.files;
+  let n = list[at.i + by];
+  while (n && !lbHit(n)) n = list[LB.at.get(n.id).i + by];
+  if (n) lbTravel(n.id, true);
+  else if (LB.f === at.f && LB.level === (at.cell >= 0 ? 2 : 1) && lbNext(by) && LB.level === 2) lbTravel(LB.sel, true);
+}
+
+/* ---- the day's round: a few files that ask for a visit; kept for the day in this browser */
+function lbRound(r) {
+  const key = "kustos.round." + today();
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(key)); } catch (e) { /* a private window */ }
+  if (!saved || !saved.length || !saved.some(x => LB.by.has(x.id))) {
+    saved = r.task.map(([id, t]) => ({id, why: "task", say: T("a late task: {t}", {t})}))
+      .concat(r.fix.map(([id, t]) => ({id, why: "fix", say: T("the doctor: {t}", {t})})), r.dust.map(id => ({id, why: "dust", say: T("dust off")})));
+    saved = saved.filter((x, i) => saved.findIndex(y => y.id === x.id) === i);
+    try {
+      for (const k of Object.keys(localStorage)) if (k.startsWith("kustos.round.") && k !== key) localStorage.removeItem(k);
+      localStorage.setItem(key, JSON.stringify(saved));
+    } catch (e) { /* not kept: the round is made again */ }
+  }
+  LB.round = saved.filter(x => LB.by.has(x.id));
+  // done is what is so: a dusty file visited today, a finding the doctor no longer has, a task no longer late
+  for (const x of LB.round) { const e = LB.by.get(x.id); if (!x.done && (x.why === "dust" ? e.days === 0 : x.why === "fix" ? e.mark !== 1 && e.mark !== 2 : e.mark !== 3)) { x.done = true; } }
+}
+const lbLeft = () => (LB.round || []).filter(x => !x.done);
+const lbErrand = id => (LB.round || []).find(x => x.id === id && !x.done);
+const lbHas = f => lbLeft().some(x => { const at = LB.at.get(x.id); return at && at.f === f; });
+function lbDid(id) {
+  const x = lbErrand(id);
+  if (!x || x.why !== "dust") return;
+  x.done = true;
+  toast(lbLeft().length ? T("dusted off · {n} left in today's round", {n: lbLeft().length}) : T("today's round is done: the lamp is lit"), 3500);
+  lbHud(); lbGo();
+}
+function lbRoundPanel() {
+  const p = $("#lbpanel");
+  p.hidden = !p.hidden;
+  p.innerHTML = `<div class="lbl">${esc(T("Today's round"))}</div>` + (LB.round || []).map(x =>
+    `<button class="go${x.done ? " done" : ""}" data-act="open" data-id="${esc(x.id)}">${x.done ? "☑" : "☐"} ${esc(LB.by.get(x.id).name)}<span class="why">${esc(x.say)}</span></button>`).join("");
+}
+
+/* ---- arrange: the furniture where it could be */
+function lbEdit(on) {
+  if (on && LB.level) lbHome();
+  LB.edit = on; LB.pick = null;
+  $("[data-act=lb-edit]").setAttribute("aria-pressed", String(on));
+  const box = $("#lbedit");
+  box.hidden = !on;
+  if (on) {
+    LB.to = lbRoomCam(LB.to.yaw, 0.95);
+    box.innerHTML = `<span class="small">${esc(T("drag a piece · R turns it · Delete takes a piece you added"))}</span><span class="grow"></span>` +
+      [["plant", T("plant")], ["armchair", T("armchair")], ["table", T("table")], ["rug", T("rug")], ["lamp", T("floor lamp")], ["shelf", T("empty shelf")]].map(([k, l]) => `<button class="btn" data-act="lb-add" data-k="${k}">+ ${esc(l)}</button>`).join("") +
+      [["width", 0], ["depth", 1]].map(([l, k]) => `<span class="small">${esc(T(l))}</span>` + [[-0.5, "−"], [0.5, "+"]].map(([by, t]) =>
+        `<button class="btn" data-act="lb-size" data-k="${k}" data-by="${by}" aria-label="${esc(T(l))} ${t}">${t}</button>`).join("")).join("") + `<span class="small" id="lbroom"></span>` +
+      `<button class="btn quiet" data-act="lb-reset">${esc(T("as it was"))}</button>`;
+  } else LB.to = lbRoomCam(LB.to.yaw, LBP);
+  lbHud(); lbGo();
+}
+let lbSaveJob = null;
+function lbKeep() {                                      // the layout is saved in the base, so every machine has the same office
+  clearTimeout(lbSaveJob);
+  lbSaveJob = setTimeout(async () => { try { const j = await api("api/office/layout", {layout: LB.lay}); LB.v = j.v; } catch (e) { toast(e.message, 4000); } }, 500);
+}
+function lbMoved(f) { LB.lay.at[f.id] = [+f.x.toFixed(2), +f.z.toFixed(2), f.r]; lbKeep(); }
+function lbTurnPiece() {
+  const f = LB.pick;
+  if (!f) return;
+  const was = [f.x, f.z, f.r];
+  f.r = (f.r + 1) % 4; f.a = f.r * Math.PI / 2; lbInside(f);
+  if (lbClash(f)) { [f.x, f.z, f.r] = was; f.a = f.r * Math.PI / 2; toast(T("there is no room to turn it there")); return; }
+  lbMoved(f); lbGo();
+}
+
+/* ---- the hand: pointer, wheel, keys */
+function lbFind(x, y) {
+  const inside = p => { let s = 0; for (let i = 0; i < 4; i++) { const a = p[i], b = p[(i + 1) % 4], c = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]); if (Math.abs(c) < 1e-9) continue; if (!s) s = Math.sign(c); else if (Math.sign(c) !== s) return false; } return s !== 0; };
+  let ghost = null;
+  for (let i = LB.spots.length - 1; i >= 0; i--) { const s = LB.spots[i]; if (inside(s.p)) { if (!s.ghost) return s; ghost = ghost || s; } }
+  return ghost;
+}
+function lbFloor(x, y) {                                 // the point of the floor under the pointer
+  const c = LB.cam, a = (x - LB.W / 2) / c.k, b = ((y - LB.H / 2) / c.k - c.y * Math.cos(c.pitch)) / Math.max(0.05, Math.sin(c.pitch)), cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+  return [c.x + a * cy + b * sy, c.z - a * sy + b * cy];
+}
+function lbWire(cv) {
+  const at = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  cv.addEventListener("contextmenu", e => e.preventDefault());
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    const [x, y] = at(e), px = (Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX) * (e.deltaMode === 1 ? 33 : 1);
+    if (LB.level === 2 && !e.ctrlKey) {                  // through the drawer: a file for every 40 px, whatever the device sends
+      LB.roll = (LB.roll || 0) + px / 40;
+      const n = Math.trunc(LB.roll);
+      if (n) { LB.roll -= n; lbFlip(n); }
+      return;
+    }
+    const f = gWheelZoom(e);
+    lbZoom(x, y, f);
+    // closer and closer to a piece goes to it, and to a drawer opens it; away from it steps back
+    if (LB.edit || performance.now() < (LB.wait || 0)) return;
+    const s = f > 1 && lbFind(x, y), fit = LB.level ? lbSize()[1] * 0.84 / LB.f.h : lbRoomCam(LB.to.yaw, LB.to.pitch).k, was = LB.level;
+    if (f < 1 && LB.level && (LB.level === 2 || LB.to.k < 0.62 * Math.min(fit, lbSize()[0] * 0.9 / LB.f.w))) { LB.level === 2 ? (LB.level = 1, lbAim(), lbHud(), lbGo()) : lbHome(); }
+    else if (s && !LB.level && s.k === "f" && s.f.coll && LB.to.k > 2.1 * fit) lbFocus(s.f);
+    else if (s && LB.level === 1 && s.k === "c" && LB.to.k > 1.7 * Math.min(fit, lbSize()[0] * 0.9 / LB.f.w)) lbOpen(s.f, s.cell);
+    if (LB.level !== was) LB.wait = performance.now() + 650;                       // the rest of the same gesture is not a second step
+  }, {passive: false});
+  cv.addEventListener("pointerdown", e => {
+    cv.setPointerCapture(e.pointerId); cv.focus({preventScroll: true});
+    const [x, y] = at(e);
+    LB.ptr.set(e.pointerId, [x, y]);
+    if (LB.ptr.size === 2) { const [a, b] = [...LB.ptr.values()]; LB.drag = {two: Math.hypot(a[0] - b[0], a[1] - b[1]), mx: (a[0] + b[0]) / 2, my: (a[1] + b[1]) / 2, moved: true}; return; }
+    const s = lbFind(x, y);
+    LB.drag = {x, y, lx: x, ly: y, moved: false, pan: e.button === 2 || e.button === 1 || e.shiftKey, s, roll: 0};
+    if (LB.edit) { const f = s && s.k === "f" && !s.label ? s.f : s && s.k === "i" && !s.o ? LB.deskf : null; LB.pick = f; if (f) { const [fx, fz] = lbFloor(x, y); Object.assign(LB.drag, {f, dx: f.x - fx, dz: f.z - fz, was: [f.x, f.z]}); } lbHud(); lbGo(); }
+  });
+  cv.addEventListener("pointermove", e => {
+    const [x, y] = at(e), d = LB.drag;
+    if (LB.ptr.has(e.pointerId)) LB.ptr.set(e.pointerId, [x, y]);
+    if (!d) { lbHover(x, y); return; }
+    if (d.two) {
+      if (LB.ptr.size < 2) return;
+      const [a, b] = [...LB.ptr.values()], far = Math.hypot(a[0] - b[0], a[1] - b[1]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      lbPan(mx - d.mx, my - d.my); lbZoom(mx, my, far / d.two); LB.cam = {...LB.to};
+      Object.assign(d, {two: far, mx, my});
+      return;
+    }
+    if (!d.moved && Math.abs(x - d.x) + Math.abs(y - d.y) < 5) return;
+    d.moved = true; $("#lbtip").hidden = true;
+    const dx = x - d.lx, dy = y - d.ly;
+    d.lx = x; d.ly = y;
+    if (d.f) {
+      const [fx, fz] = lbFloor(x, y), q = v => Math.round(v * 20) / 20;
+      d.f.x = q(fx + d.dx); d.f.z = q(fz + d.dz); lbInside(d.f); d.bad = lbClash(d.f); lbGo();
+    } else if (LB.level === 2 && !d.pan) { d.roll -= dy / 26; const n = Math.trunc(d.roll); if (n) { d.roll -= n; lbFlip(n); } }
+    else if (d.pan || LB.level === 1) { lbPan(dx, dy); LB.cam = {...LB.to}; lbGo(); }
+    else {                                               // turning the room, about its middle
+      LB.to.yaw -= dx * 0.0062; LB.to.pitch = Math.min(Math.PI / 2, Math.max(0.05, LB.to.pitch + dy * 0.005));
+      LB.cam.yaw = LB.to.yaw; LB.cam.pitch = LB.to.pitch; lbGo();
+    }
+  });
+  const up = e => {
+    const d = LB.drag, [x, y] = at(e);
+    LB.ptr.delete(e.pointerId);
+    if (LB.ptr.size) return;
+    LB.drag = null;
+    if (!d || d.two) return;
+    if (d.f) { if (d.bad) { [d.f.x, d.f.z] = d.was; toast(T("something already stands there")); } else if (d.moved) lbMoved(d.f); lbGo(); return; }
+    if (!d.moved && e.type === "pointerup" && !d.pan) lbClick(lbFind(x, y), x, y);
+  };
+  cv.addEventListener("pointerup", up);
+  cv.addEventListener("pointercancel", up);
+  cv.addEventListener("pointerleave", () => { if (!LB.drag) { LB.hot = null; $("#lbtip").hidden = true; lbGo(); } });
+}
+function lbPan(dx, dy, cam) {
+  const t = cam || LB.to, a = -dx / t.k, b = -dy / t.k, cy = Math.cos(t.yaw), sy = Math.sin(t.yaw), sp = Math.sin(t.pitch), cp = Math.cos(t.pitch);
+  if (sp > 0.35) { t.x += a * cy + b / sp * sy; t.z += -a * sy + b / sp * cy; } else { t.x += a * cy; t.z -= a * sy; t.y -= b / cp; }
+}
+function lbZoom(x, y, f) {
+  const t = LB.to, k = Math.min(4200, Math.max(16, t.k * f)), g = k / t.k;
+  lbPan(-(x - LB.W / 2) * (1 - 1 / g), -(y - LB.H / 2) * (1 - 1 / g));
+  t.k = k; lbGo();
+}
+function lbHover(x, y) {
+  const s = lbFind(x, y), h = LB.hot, tip = $("#lbtip");
+  const same = s === h || (s && h && s.k === h.k && s.f === h.f && s.cell === h.cell && s.e === h.e && s.o === h.o && s.act === h.act && s.id === h.id);
+  let say = "";
+  if (s) {
+    if (s.k === "e") say = s.e.name + (s.e.sub ? " — " + s.e.sub : "");
+    else if (s.k === "c") { const c = s.f.cells[s.cell]; say = c.files.length ? c.label + " · " + T("{n} files", {n: c.files.length}) : T("empty"); }
+    else if (s.k === "i") say = s.name;
+    else if (s.k === "t") say = LB.by.get(s.id).name;
+    else if (s.k === "home") say = T("Office");
+    else if (s.f.act) say = s.f.name;
+    else if (s.f.coll) say = lbName(s.f.coll) + (s.f.label ? " · " + s.f.label : "") + " · " + T("{n} files", {n: s.f.cells ? s.f.cells.reduce((a, c) => a + c.files.length, 0) : s.f.files.length});
+  }
+  tip.hidden = !say;
+  if (say) { tip.textContent = say; tip.style.left = Math.min(LB.W - Math.min(320, tip.offsetWidth) - 8, x + 14) + "px"; tip.style.top = Math.max(4, y - 30) + "px"; }
+  LB.cv.style.cursor = LB.edit && s && s.k === "f" ? "move" : say ? "pointer" : "grab";
+  if (!same) {
+    LB.hot = s; lbGo();
+    $$("#rows .row.hot").forEach(b => b.classList.remove("hot"));
+    const row = s && s.k === "e" && $(`#rows .row[data-id="${CSS.escape(s.e.id)}"]`);
+    if (row) { row.classList.add("hot"); row.scrollIntoView({block: "nearest"}); }
+  }
+}
+// and the other way: a row of the index lights its file, in the drawer, on the shelf or across the room
+document.addEventListener("pointerover", e => {
+  if (!LB.on || !e.target.closest) return;
+  const row = e.target.closest("#rows .row"), id = row ? row.dataset.id : null;
+  if (id === LB.point) return;
+  LB.point = id;
+  if (row || !e.target.closest("#lbcv")) LB.hot = id && LB.by.has(id) ? {k: "e", e: LB.by.get(id)} : null;
+  lbGo();
+});
+function lbClick(s, x, y) {
+  $("#lbpanel").hidden = true;
+  if (LB.edit) return;
+  if (!s) {
+    if (LB.threads) { LB.threads = null; lbGo(); }
+    else if (LB.level) lbUp();
+    else if (LB.next) { LB.next = ""; lbHud(); lbGo(); }
+    return;
+  }
+  if (s.k === "i") return lbAct(s.act);
+  if (s.k === "home") return lbHome();
+  if (s.k === "t") return lbTravel(s.id);
+  if (s.k === "c") return lbOpen(s.f, s.cell);
+  if (s.k === "e") { if (LB.level === 2 && s.i !== LB.cur && !LB.tie) return lbFlip(0, s.i); return lbTravel(s.e.id, true); }
+  if (s.f === LB.f) return;
+  lbFocus(s.f);
+}
+function lbKey(e) {
+  const k = e.key, way = lbArrows[k];
+  if (k === "Escape") { lbUp(); return true; }
+  const on = document.activeElement;                     // the card's keys are the card's, a button's Enter the button's
+  if (on && k.length > 1 && (on.closest("#lbdos") || (k === "Enter" && on.closest("button, a")))) return false;
+  if (LB.edit) {
+    if (k === "r" || k === "R") { lbTurnPiece(); return true; }
+    if ((k === "Delete" || k === "Backspace") && LB.pick && LB.pick.decor) {
+      const id = LB.pick.id; LB.lay.decor = LB.lay.decor.filter(x => x[0] !== id); delete LB.lay.at[id]; LB.pick = null; lbBuild(); lbKeep(); lbGo(); return true;
+    }
+  }
+  if (k === "e" && !LB.edit) { lbEditFile(); return true; }
+  if (k === "q" || k === "w") { if (!LB.level) { LB.to.yaw += (k === "w" ? -1 : 1) * Math.PI / 4; lbGo(); } return true; }
+  if (LB.level && (k === "[" || k === "]" || (LB.level === 1 && (k === "PageUp" || k === "PageDown")))) { lbNext(k === "]" || k === "PageDown" ? 1 : -1); return true; }
+  if (LB.level === 0) {
+    if (way) { lbChoose(way); return true; }
+    const f = k === "Enter" && LB.F.find(x => x.id === LB.next);
+    if (f) { lbFocus(f); return true; }
+    return false;
+  }
+  if (LB.level === 2) {
+    if (way) { lbFlip(way[0] + (way[1] ? -way[1] : 0)); return true; }
+    if (k === "PageDown" || k === "PageUp") { lbFlip(k === "PageDown" ? 8 : -8); return true; }
+    if (k === "Home" || k === "End") { lbFlip(0, k === "Home" ? 0 : 1e9); return true; }
+    if (k === "Enter" && LB.sel) { lbTravel(LB.sel, true); return true; }
+    return false;
+  }
+  const f = LB.f;
+  if (f.cells) {
+    if (way) {                                           // the nearest drawer that way
+      const m = f.cells.map(c => [(c.r[0] + c.r[2]) / 2, -(c.r[1] + c.r[3]) / 2]), best = lbToward(m[LB.cell], m, way);
+      if (best >= 0) { LB.cell = best; lbHud(); lbGo(); }
+      return true;
+    }
+    if (k === "Enter") { lbOpen(f, LB.cell); return true; }
+    return false;
+  }
+  if (way && f.files.length) {
+    let i = f.files.findIndex(x => x.id === LB.sel);
+    if (way[0] && ((way[0] > 0 && i === f.files.length - 1) || (way[0] < 0 && i === 0))) { lbNext(way[0]); return true; }
+    if (i < 0) i = way[0] < 0 ? f.files.length : -1;
+    if (way[0]) i += way[0];
+    else {
+      const s = f.sp[Math.max(0, i)], row = s[4] + way[1];
+      let best = -1, far = 1e9;
+      f.sp.forEach((q, j) => { const d = Math.abs(q[0] - s[0]); if (q[4] === row && d < far) { far = d; best = j; } });
+      if (best >= 0) i = best;
+    }
+    i = Math.min(f.files.length - 1, Math.max(0, i));
+    LB.sel = f.files[i].id; lbFollow(); lbHud(); lbGo();
+    return true;
+  }
+  if (k === "Enter" && LB.sel) { lbTravel(LB.sel, true); return true; }
+  return false;
+}
+function lbNextHit() {                                   // Enter in the search: the next file it found
+  if (!LB.hits || !LB.hits.size) return;
+  const list = LB.F.flatMap(f => f.cells ? f.cells.flatMap(c => c.files) : f.files || []).filter(lbHit), i = list.findIndex(e => e.id === (LB.dos || LB.sel));
+  if (list.length) lbTravel(list[(i + 1) % list.length].id);
+}
+function lbHud() {
+  if (!$("#lbcrumb")) return;
+  const f = LB.f, c = f && f.cells && LB.cell >= 0 ? f.cells[LB.cell] : null, bits = [T("Office")], e = LB.sel && LB.by.get(LB.sel);
+  if (LB.level && f) bits.push(lbName(f.coll) + (f.label ? " " + f.label : ""));
+  if (LB.level === 2 && c) bits.push(c.label || T("empty"));
+  $("#lbcrumb").innerHTML = bits.map((b, i) => i === bits.length - 1 ? `<span>${esc(b)}</span>` : `<button data-act="lb-go" data-k="${i}">${esc(b)}</button>`).join(" › ");
+  $("#lbup").disabled = DESK.matches && !LB.level && !LB.dos && !LB.edit;
+  const nav = $("#lbnav"), b = (act, l, x) => `<button class="btn" data-act="${act}"${x || ""}>${l}</button>`, side = l => esc(T(l));
+  nav.hidden = !LB.level || LB.edit;
+  if (!nav.hidden) nav.innerHTML = LB.level === 2 ? b("lb-next", "« " + side("drawer"), ` data-by="-1"`) + b("lb-flip", "‹", ` data-by="-1" aria-label="${side("previous")}"`) +
+      (e ? b("lb-pull", side("open")) + b("lb-edit-file", side("edit")) : "") + b("lb-flip", "›", ` data-by="1" aria-label="${side("next")}"`) + b("lb-next", side("drawer") + " »", ` data-by="1"`)
+    : b("lb-next", "« " + side("piece"), ` data-by="-1"`) + (f.cells ? b("lb-pull", side("open the drawer")) : e ? b("lb-pull", side("open")) + b("lb-edit-file", side("edit")) : "") + b("lb-next", side("piece") + " »", ` data-by="1"`);
+  const idx = LB.level ? [f.id, LB.cell, LB.order, LB.v, S.q, S.coll].join("|") : "room";
+  if (idx !== LB.idx) { LB.idx = idx; renderRows(); } else markSel();
+  lbSign();
+  const left = lbLeft().length, all = (LB.round || []).length;
+  $("#lbround").hidden = !all; $("#lbround").textContent = T("round") + " " + (all - left) + "/" + all;
+  $("#lbwho").textContent = LB.edit && LB.pick ? LB.pick.name || lbName(LB.pick.coll) || T({lamp: "floor lamp", shelf: "empty shelf"}[LB.pick.type] || LB.pick.type) : LB.level ? (e ? e.name : "") : LB.next ? lbTitle(LB.F.find(f => f.id === LB.next) || {}) + " · Enter" : "";
+  $("#lbinfo").textContent = LB.level === 2 && c ? (c.files.length ? LB.cur + 1 : 0) + " / " + c.files.length
+    : LB.hits ? T("{n} of {total} files", {n: LB.hits.size, total: LB.files.length}) : T("{n} files", {n: LB.files.length});
+  $("#lbhint").textContent = LB.edit ? "" : LB.tie ? T("choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it") : LB.level === 2 ? T("wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back")
+    : LB.level === 1 ? T("click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room") : T("click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one");
+  $("#lbdos").classList.toggle("away", !!LB.tie); $("#lbhint").classList.toggle("now", !!LB.tie); $("#lbcrumb").hidden = !LB.level;
+  const rm = $("#lbroom");
+  if (rm) rm.textContent = LB.room.map(v => v.toFixed(1)).join(" × ") + " m";
+}
+/* the office's buttons (the page's click handler sends them here) */
+function lbDo(act, b) {
+  if (act === "lb-up") return lbUp();
+  if (act === "lb-order") {
+    LB.order = b.dataset.k; $$('[data-act="lb-order"]').forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    lbBuild(); LB.idx = ""; if (LB.dos) lbSide(); lbHud(); lbGo();
+  } else if (act === "lb-view") {
+    const keep = LB.level ? LB.f.a : 0;
+    if (LB.level) lbHome();
+    LB.to = b.dataset.k === "plan" ? lbRoomCam(0, Math.PI / 2) : b.dataset.k === "front" ? lbRoomCam(keep, 0.06) : lbRoomCam(LBY, LBP);
+    lbGo();
+  } else if (act === "lb-round") lbRoundPanel();
+  else if (act === "lb-edit") lbEdit(!LB.edit);
+  else if (act === "lb-step") lbStep(+b.dataset.by);
+  else if (act === "lb-shut") lbShut();
+  else if (act === "lb-index") b.setAttribute("aria-pressed", String(!document.body.classList.toggle("noindex")));
+  else if (act === "lb-go") { if (b.dataset.k === "0") lbHome(); else { LB.level = 1; lbAim(); lbHud(); lbGo(); } }
+  else if (act === "lb-next") lbNext(+b.dataset.by);
+  else if (act === "lb-flip") lbFlip(+b.dataset.by);
+  else if (act === "lb-pull") { if (LB.level === 1 && LB.f.cells) lbOpen(LB.f, LB.cell); else if (LB.sel) lbTravel(LB.sel, true); }
+  else if (act === "lb-edit-file") lbEditFile();
+  else if (act === "lb-where") lbTravel(LB.dos, !!LB.level);
+  else if (act === "lb-tie") { LB.tie = LB.dos; lbHud(); }
+  else if (act === "lb-threads") {
+    const t = lbTies();
+    if (getComputedStyle($("#lbdos")).position === "absolute") lbShut(true);     // a narrow page: the card would hide them
+    lbHome(); LB.threads = t; lbGo();
+  }
+  else if (act === "lb-add") {
+    let n = 1; while (LB.lay.decor.some(x => x[0] === "x" + n)) n++;
+    LB.lay.decor.push(["x" + n, b.dataset.k]); lbBuild();
+    const f = LB.F.find(x => x.id === "x" + n);          // to the first free place, from the middle out
+    for (let r = 0; r < 60 && lbClash(f); r++) { f.x = Math.cos(r * 2.4) * r * 0.12; f.z = Math.sin(r * 2.4) * r * 0.1; lbInside(f); }
+    LB.pick = f; lbMoved(f); lbHud(); lbGo();
+  } else if (act === "lb-size") {
+    const r = LB.room.slice(), i = +b.dataset.k; r[i] = Math.min(60, Math.max(i ? 5 : 6, r[i] + +b.dataset.by));
+    LB.lay.room = r; lbBuild(); LB.to = lbRoomCam(LB.to.yaw, 0.95); lbKeep(); lbHud(); lbGo();
+  } else if (act === "lb-reset") {
+    if (!confirm(T("Put every piece back in its usual place and take away the ones you added?"))) return;
+    LB.lay = {room: null, at: {}, decor: []}; lbBuild(); LB.to = lbRoomCam(LB.to.yaw, 0.95); lbKeep(); lbHud(); lbGo();
+  }
+}
+
 /* ---------------------------------------------------------------- the monads
    What the records share without being linked, as the window's monads: the
    record in the middle, the others at the distance of how clearly it
@@ -15338,7 +18368,7 @@ function closeRecord() {
   showEmpty();
   if (wasOpen) window.scrollTo(0, S.listY);
 }
-function sec(label, html) { return `<div class="sec"><span class="lbl">${esc(label)}</span>${html}</div>`; }
+function sec(label, html, k) { return `<div class="sec"${k ? ` data-f="${k}"` : ""}><span class="lbl">${esc(label)}</span>${html}</div>`; }
 
 function logHtml(items, key) {
   const list = (items || []).slice().reverse().sort((a, b) => String(b.date).localeCompare(String(a.date)));
@@ -15404,6 +18434,7 @@ function goItem(a, relFirst) {
   return `<li><button class="go" data-act="open" data-id="${esc(a.id)}"${a.missing ? " disabled" : ""}>` +
     (relFirst ? rel + label : label + " " + rel) + (why ? `<span class="why">${esc(why)}</span>` : "") + `</button></li>`;
 }
+const recBox = () => LB.on && LB.dos ? $("#lbcard") : $("#rec");
 function renderRecord(changed) {
   const r = S.rec;
   if (!r) return showEmpty();
@@ -15417,7 +18448,8 @@ function renderRecord(changed) {
   const said = r.proposal ? T("proposal since {date}, not signed", {date: r.proposal.since})
              : r.observator ? T("observed by {name}", {name: r.observator_name}) : T("unsigned");
   const obs = `<span class="obsline" title="${esc(r.observator || T("unsigned"))}">${eye} ${esc(said)}</span>`;
-  out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}">${esc(r.title)}</h1>`);
+  out.push(maintBanner(r));
+  out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}" data-f="name">${esc(r.title)}</h1>`);
   if (r.facts && r.facts.length) out.push(`<div class="sub">${esc(r.facts.join(" · "))}</div>`);
   const quick = {person: ["interactions", "Add to the log"], org: ["interactions", "Add to the log"],
                  item: ["log", "Add to the log"], account: ["entries", "Add an entry"],
@@ -15430,7 +18462,7 @@ function renderRecord(changed) {
   for (const fd of BOOT.fields[r.coll]) {
     if (fd.k === "name" || fd.k === "edges" || fd.k === "org" || !visible(fd, r.coll, r.kind, f)) continue;
     const v = f[fd.k], label = short(fd.label), m = ch.has(fd.k);
-    const put = h => out.push(m ? h.replace('class="sec"', 'class="sec changed"') : h);
+    const put = h => out.push(h.replace('class="sec"', `class="sec${m ? " changed" : ""}" data-f="${fd.k}"`));
     if (fd.w === "circles") {
       if (v && v.length) { flush(); put(sec(label, `<div class="chips">${v.map(c => `<span class="chip">${esc(optLabel(fd, c))}</span>`).join("")}</div>`)); }
       continue;
@@ -15439,7 +18471,7 @@ function renderRecord(changed) {
     if (v == null || v === "") continue;
     const linked = fd.k === "source" && r.source && r.source.id;
     if ((fd.w === "line" || fd.w === "choice" || fd.w === "suggest") && !linked && !["tags", "domains"].includes(fd.k) && String(v).length <= 48) {
-      facts.push(`<div${m ? ' class="changed"' : ""}><span class="lbl">${esc(label)}</span><div class="val">${esc(fd.w === "choice" ? optLabel(fd, v) : v)}</div></div>`);
+      facts.push(`<div${m ? ' class="changed"' : ""} data-f="${fd.k}"><span class="lbl">${esc(label)}</span><div class="val">${esc(fd.w === "choice" ? optLabel(fd, v) : v)}</div></div>`);
       continue;
     }
     flush();
@@ -15461,9 +18493,12 @@ function renderRecord(changed) {
     else put(sec(label, `<div class="val${fd.w === "text" ? " mono" : ""}">${esc(v)}</div>`));
   }
   flush();
+  if (r.files && r.files.length) out.push(sec(T("Files"), `<div class="files">` + r.files.map(f =>
+    BOOT.local ? `<button class="go" data-act="file" data-name="${esc(f)}">${esc(f)}</button>`
+               : `<div class="go">${esc(f)}</div>`).join("") + `</div>`));
   if (r.cite) out.push(sec(T("Citation (ABNT)"), `<div class="cite">${esc(r.cite)}</div>` +
     `<button class="btn quiet" data-act="copy">${esc(T("Copy"))}</button>`));
-  if (r.out.length) out.push(sec(T("Links"), `<ul class="links">${r.out.map(a => goItem(a, true)).join("")}</ul>`)
+  if (r.out.length) out.push(sec(T("Links"), `<ul class="links">${r.out.map(a => goItem(a, true)).join("")}</ul>`, "edges")
     .replace('class="sec"', ch.has("edges") ? 'class="sec changed"' : 'class="sec"'));
   if (r.in.length) out.push(sec(T("Cited by"), `<ul class="links">${r.in.map(a => goItem(a, false)).join("")}</ul>`));
   if (r.skills && r.skills.length) out.push(sec(T("Skills"), `<ul class="links">${r.skills.map(k =>
@@ -15474,7 +18509,8 @@ function renderRecord(changed) {
   out.push(`<div class="foot">${foot.filter(Boolean).map(esc).join("<br>")}</div>`);
   const geo = r.form && String(r.form.geo || "").trim();
   const long = Object.keys(r.html || {}).length || (r.log && r.log.length > 3);
-  $("#rec").innerHTML = head((long ? `<button class="btn quiet" data-act="read">${esc(T("Read"))}</button>` : "") +
+  recBox().innerHTML = head(`<button class="btn quiet" data-act="recmore" aria-label="${esc(T("History"))}">⋯</button>` +
+                            (long ? `<button class="btn quiet" data-act="read">${esc(T("Read"))}</button>` : "") +
                             `<button class="btn quiet" data-act="monads">${esc(T("Monads"))}</button>` +
                             `<button class="btn quiet" data-act="graph">${esc(T("Graph"))}</button>` +
                             (geo ? `<button class="btn quiet" data-act="map">${esc(T("Map"))}</button>` : "") +
@@ -15609,7 +18645,7 @@ function renderEdit() {
   const r = S.rec, f = S.edit;
   let h = head(`<button class="btn quiet" data-act="cancel">${esc(T("Cancel"))}</button>` +
                `<button class="btn primary" data-act="save">${esc(T("Save"))}</button>`);
-  h += `<div class="card"><div class="kicker">${esc(r.kind_label)}${r.n ? " · nº " + r.n : ""}</div>` +
+  h += `<div class="card">${maintBanner(r)}<div class="kicker">${esc(r.kind_label)}${r.n ? " · nº " + r.n : ""}</div>` +
        `<form id="editor" autocomplete="off">`;
   for (const fd of BOOT.fields[r.coll]) {
     h += `<div class="field" data-k="${fd.k}"${visible(fd, r.coll, r.kind, f) ? "" : " hidden"}>` +
@@ -15618,7 +18654,7 @@ function renderEdit() {
   }
   h += `</form>`;
   if (r.id) h += `<div class="sec"><button class="btn danger" data-act="delete">${esc(T("Delete"))}</button></div>`;
-  $("#rec").innerHTML = h + `</div>`;
+  recBox().innerHTML = h + `</div>`;
   $$("#editor textarea").forEach(autosize);
   if (!r.id) { const n = $("#f-name"); if (n) n.focus(); }
 }
@@ -15629,13 +18665,15 @@ function revisible() {
     if (box) box.hidden = !visible(fd, r.coll, r.kind, S.edit);
   }
 }
-function toTop() { window.scrollTo(0, 0); $("#recpane").scrollTop = 0; }
-function startEdit() {
+function toTop() { window.scrollTo(0, 0); $("#recpane").scrollTop = 0; if ($("#lbcard")) $("#lbcard").scrollTop = 0; }
+function startEdit(k) {                                  // k: the field it starts at
   if (!S.rec) return;
   S.edit = JSON.parse(JSON.stringify(S.rec.form));
   S.dirty = false;
   renderEdit();
   toTop();
+  const el = k && document.getElementById("f-" + k);
+  if (el) { el.focus({preventScroll: true}); el.closest(".field").scrollIntoView({block: "center"}); }
 }
 function startNew(coll, kind) {
   if (!BOOT.fields[coll]) return go("");
@@ -15670,7 +18708,8 @@ async function save(force) {
                                       opened: r.opened || "", form: S.edit, force: !!force});
     const before = r.id ? r.form : null;
     S.dirty = false; S.edit = null; S.rec = j.record; S.sel = j.record.id;
-    history.replaceState(null, "", "#r/" + encodeURIComponent(j.record.id));
+    if (LB.on) { if (!r.id) LB.file = j.record.id; LB.dos = j.record.id; }      // a new file goes to its place once the office has it
+    history.replaceState(null, "", (LB.on ? "#lib/" : "#r/") + encodeURIComponent(j.record.id));
     here = location.hash;
     const changed = before ? Object.keys(j.record.form).filter(k =>
       JSON.stringify(j.record.form[k]) !== JSON.stringify(before[k])) : [];
@@ -15719,7 +18758,7 @@ async function del() {
   catch (e) { toast(e.message, 4000); return; }
   S.dirty = false; S.edit = null;
   toast(T("Deleted. The previous version is in the log."));
-  go("", true);
+  if (LB.on) { LB.sel = null; lbShut(true); } else go("", true);
   loadList(false, true);
 }
 
@@ -15954,8 +18993,8 @@ function menuSheet() {
     `<button class="btn" data-act="rels">${esc(T("Link types"))}</button>` +
     `<button class="btn" data-act="map0">${esc(T("Map"))}</button>` +
     `<button class="btn" data-act="links">${esc(T("Links"))}</button>` +
-    `<a class="btn" href="health" target="_blank" rel="noopener">${esc(T("Health report"))}</a>` +
-    `<a class="btn" href="corpus" target="_blank" rel="noopener">${esc(T("Body map"))}</a>` +
+    `<button class="btn" data-act="health">${esc(T("Health report"))}</button>` +
+    `<button class="btn" data-act="corpus">${esc(T("Body map"))}</button>` +
     `<a class="btn" href="skills">${esc(T("Skills"))}</a>` +
     (BOOT.auth ? `<button class="btn" data-act="logout">${esc(T("Log out"))}</button>` : "") + `</div>` +
     `<div class="lbl">${esc(T("Theme"))}</div><div class="grid">` + BOOT.themes.map(([k, l]) =>
@@ -16902,6 +19941,7 @@ async function linkDelete(i) {
 function linkChanged(card) {
   if (G.on) graphFetch(G.center);
   if (here === "#links") loadLinks(false);
+  if (LB.on) lbFetch();
   if (S.rec && S.rec.id && [card.a.id, card.b.id].includes(S.rec.id)) showRecord(S.rec.id);
   if (card.edges.length) linkCard(card.a.id, card.b.id, card);
   else { closeSheet(); if (G.on) G.selLink = null; }
@@ -16945,6 +19985,19 @@ function renderLinks() {
     `<span class="s">${r.why ? esc(r.why) : `<span class="warn">${esc(T("no reason or source"))}</span>`}</span></button></li>`).join("")
     : `<li class="empty">${esc(T("Nothing found."))}</li>`;
   $("#lmore").hidden = L.rows.length >= L.total;
+}
+/* the health report and the body map: made by the server on request and framed
+   here, so they live inside Kustos; Print prints the report's view on screen */
+function showFramed(which) {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null; S.sel = null;
+  markSel();
+  const title = which === "health" ? T("Health report") : T("Body map");
+  document.title = title + " · Kustos";
+  $("#rec").innerHTML = `<div class="framed">` + head(
+      (which === "health" ? `<button class="btn" data-act="fr-print">${esc(T("Print"))}</button>` : "") +
+      `<a class="btn quiet" href="${which}" target="_blank" rel="noopener" title="${esc(T("Open in a tab"))}">${esc(T("New tab"))}</a>`) +
+    `<iframe id="frame" src="${which}" title="${esc(title)}"></iframe></div>`;
 }
 function showLinks() {
   document.body.classList.add("open");
@@ -17604,6 +20657,34 @@ document.addEventListener("click", e => {
   }
   else if (act === "tab") { S.coll = b.dataset.coll; loadList(false); }
   else if (act === "rail") railPick(b.dataset.tok, b.dataset.coll);
+  else if (act === "recmore") recMore();
+  else if (act === "maint") { menuShut(); maintain(); }
+  else if (act === "maint-x") { S.maint = null; renderRecord(); }
+  else if (act === "health" || act === "corpus") { menuShut(); closeSheet(); S.fromList = true; go(act); }
+  else if (act === "fr-print") { try { $("#frame").contentWindow.print(); } catch (e) { toast(e.message, 5000); } }
+
+  else if (act === "file") api("api/open-file", {id: S.rec.id, name: b.dataset.name}).catch(e => toast(e.message, 5000));
+  else if (act === "cp-id") copyText(S.rec.id);
+  else if (act === "cp-n") copyText("nº " + S.rec.n);
+  else if (act === "cp-link") copyText("about " + S.rec.id);
+  else if (act === "history") showText("api/history?id=" + encodeURIComponent(S.rec.id));
+  else if (act === "rename") renameRecord();
+  else if (act === "doctor") { menuShut(); showText("api/doctor"); }
+  else if (act === "cell") { menuShut(); cellSheet(); }
+  else if (act === "cell-new") cellBirth();
+  else if (act === "checkpoint") { menuShut(); checkpointGo(); }
+  else if (act === "export") { menuShut(); exportFile(b.dataset.fmt); }
+  else if (act === "import") { menuShut(); $("#importFile").value = ""; $("#importFile").click(); }
+  else if (act === "bulk") { menuShut(); bulkSheet(); }
+  else if (act === "bulk-go") bulkGo();
+  else if (act.startsWith("lb-")) lbDo(act, b);
+  else if (act === "office") { menuShut(); closeSheet(); lbEnter(); }
+  else if (act === "rc-graph") { menuShut(); S.fromList = true; go("rc"); }
+  else if (act === "rc-list") { if (LB.on) lbLeave(); else if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
+  else if (act === "rc-step") { RC.step = !RC.step; b.setAttribute("aria-pressed", String(RC.step)); rcFetch(); }
+  else if (act === "railcoll") { S.coll = S.coll === b.dataset.coll ? "" : b.dataset.coll; loadList(false); if (LB.on) lbColl(S.coll); }
+  else if (act === "mb") menuDrop(b);
+  else if (act === "keys") keysSheet();
   else if (act === "read") readOpen();
   else if (act === "read-x") readClose();
   else if (act === "dust") dustOff();
@@ -17631,7 +20712,7 @@ document.addEventListener("click", e => {
     if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
     api("api/theme", {theme: b.dataset.k}).then(() => location.reload(), e => toast(e.message, 4000));
   }
-  else if (act === "more") loadList(true);
+  else if (act === "more") moreSoon();
   else if (act === "back") back();
   else if (act === "edit") startEdit();
   else if (act === "cancel") { if (!S.rec.id) { S.dirty = false; back(); } else { S.edit = null; S.dirty = false; renderRecord(); } }
@@ -17688,6 +20769,11 @@ document.addEventListener("click", e => {
   else if (act === "sg-pick") { sgPick(+b.dataset.i, true); sgPress(false); }
 });
 document.addEventListener("focusin", e => { if (e.target.id === "ob-crit") obsFillCriteria(); });
+// a field of the card: a click on its name, or two on what it says, edits it there
+for (const [ev, on] of [["click", ".card [data-f] > .lbl"], ["dblclick", ".card [data-f]"]]) document.addEventListener(ev, e => {
+  const el = e.target.closest && e.target.closest(on);
+  if (el && S.rec && S.rec.id && !S.edit && !e.target.closest("button, a, input, textarea, select")) { getSelection().removeAllRanges(); startEdit(el.closest("[data-f]").dataset.f); }
+});
 // the suggestions in LINKS: the keys that move the caret, a click in the field, the field losing
 // the keys; a press on the list keeps the keys in the field (the mouse) or at least the list (a finger)
 document.addEventListener("keyup", e => sgCaret(e.target));
@@ -17741,23 +20827,111 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
     if (!$("#reader").hidden) readClose();
     else if (!$("#sheet").hidden) closeSheet();
+    else if (LB.on && !S.edit) { if (typing) document.activeElement.blur(); else lbUp(); }
     else if (S.edit && S.rec && S.rec.id && (!S.dirty || confirm(T("Discard the changes made here?")))) {
       S.edit = null; S.dirty = false; renderRecord();
     }
     else if (!S.edit && document.body.classList.contains("open")) back();
     return;
   }
+  if (LB.on && e.key === "Enter" && e.target.id === "q") { lbNextHit(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (LB.on && lbKey(e)) { e.preventDefault(); return; }
   if (G.on && gKey(e)) return;
   if (M.on && mKey(e)) return;
   if (TL.on && tlKey(e)) { e.preventDefault(); return; }
   if ($(".book") && bookKey(e)) { e.preventDefault(); return; }
   if (e.key === "d") { dustOff(); return; }
+  if (e.key === "m") { maintain(); return; }
+  if (e.key === "o") { if (LB.on) lbLeave(); else lbEnter(); return; }
+  if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
+  if (e.key === "g") { gotoNumber(); return; }
   if (e.key === "r" && S.rec && S.rec.id && !S.edit) { readOpen(); return; }
   if (e.key === "/") { e.preventDefault(); if (document.body.classList.contains("open") && innerWidth < 900) go(""); $("#q").focus(); }
   else if (e.key === "e" && S.rec && S.rec.id && !S.edit) startEdit();
   else if (e.key === "n") newSheet();
 });
+
+/* ---------------------------------------------------------------- the desk
+   On a desk the page wears the window's clothes: the menu bar (the menu ⋯'s
+   actions, grouped as the window's File, Base, View, Help), the INDEX bar with
+   the search, the status line. The search and the observator move between
+   the phone's header and the desk's bars as the width crosses 900 px. */
+const DESK = matchMedia("(min-width: 900px)");
+/* the list's next rows come by themselves when its end is near (the button
+   stays, for a keyboard); one fetch at a time, and again while the end is
+   still in sight */
+let moreBusy = false, moreSeen = null;
+async function moreSoon() {
+  const b = $("#moreBtn");
+  if (moreBusy || b.hidden) return;
+  moreBusy = true;
+  try { await loadList(true); } finally { moreBusy = false; }
+  requestAnimationFrame(() => {
+    const box = DESK.matches ? $("#listpane").getBoundingClientRect() : {bottom: innerHeight};
+    if (!b.hidden && b.getBoundingClientRect().top < box.bottom + 800) moreSoon();
+  });
+}
+function moreWatch() {
+  if (moreSeen) moreSeen.disconnect();
+  moreSeen = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) moreSoon(); },
+    {root: DESK.matches ? $("#listpane") : null, rootMargin: "0px 0px 800px 0px"});
+  moreSeen.observe($("#moreBtn"));
+}
+function deskPlace() {
+  moreWatch();
+  const q = $("#q"), o = $("#observator");
+  if (DESK.matches) { $("#qslot").appendChild(q); if (o) $("#obsslot").appendChild(o); }
+  else { $(".top .bar").after(q); if (o) $(".top .brand").after(o); }
+}
+const MENUS = () => [
+  [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
+               ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
+  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
+               ...(BOOT.local ? [["checkpoint", T("Checkpoint…")]] : []), ["-"],
+               ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
+               ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
+               ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
+               ["health", T("Health report")], ["corpus", T("Body map")], ["@skills", T("Skills")]]],
+  [T("View"), [["office", T("Office")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
+               ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
+               ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
+  [T("Help"), [["keys", T("Shortcuts")]]],
+];
+function menuBar() {
+  $("#menubar").innerHTML = MENUS().map(([h], i) =>
+    `<button data-act="mb" data-i="${i}" aria-expanded="false">${esc(h)}</button>`).join("");
+}
+function menuDrop(b) {
+  const d = $("#menudrop"), open = b.getAttribute("aria-expanded") === "true";
+  menuShut();
+  if (open) return;
+  const [, items] = MENUS()[+b.dataset.i];
+  d.innerHTML = items.map(([act, label, x]) => act === "-" ? "<hr>" :
+    act[0] === "@" ? `<a href="${act.slice(1)}">${esc(label)}</a>` :
+    `<button data-act="${act}"${x ? ` data-k="${esc(x.k)}" data-fmt="${esc(x.k)}"${x.on !== undefined ? ` aria-pressed="${x.on}"` : ""}` : ""}>${esc(label)}</button>`).join("");
+  const r = b.getBoundingClientRect();
+  d.style.left = r.left + "px"; d.style.top = r.bottom + "px";
+  d.hidden = false;
+  b.setAttribute("aria-expanded", "true");
+}
+function menuShut() {
+  $("#menudrop").hidden = true;
+  $$('[data-act="mb"]').forEach(x => x.setAttribute("aria-expanded", "false"));
+}
+document.addEventListener("click", e => { if (!e.target.closest('[data-act="mb"]')) menuShut(); }, true);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menudrop").hidden) { menuShut(); e.stopImmediatePropagation(); } }, true);
+function keysSheet() {
+  const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
+             ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
+             ["m", T("Maintenance")], ["o", T("the office, or back to the list")],
+             ["← → ↑ ↓ q w", T("in the office: choose, turn the room")], ["[ ]", T("in the office: the drawer or the piece beside")],
+             ["d", T("Dust off")], ["Esc", T("close, or back")], ["Ctrl+S", T("Save")],
+             ["← → ↑ ↓ Enter", T("turn the pages, choose a line, open it")], ["1–7", T("the logbook's chapters")],
+             ["t r Home", T("the timeline: today, when registered, everything")]];
+  openSheet(`<div class="lbl">${esc(T("Keys of the page"))}</div><table class="rels">` +
+    k.map(([a, b]) => `<tr><td class="m">${esc(a)}</td><td>${esc(b)}</td></tr>`).join("") + `</table>`);
+}
 
 /* ---------------------------------------------------------------- start */
 $("#q").placeholder = T("Search");
@@ -17772,6 +20946,18 @@ $("#menuBtn").setAttribute("aria-label", T("More"));
   else { el.className = "observator none"; el.innerHTML = o.svg_unsigned + `<span>${esc(T("no observator"))}</span>`; }
 })();
 renderTabs();
+$("#ixlabel").textContent = T("INDEX");
+if (BOOT.notices && BOOT.notices.length) setTimeout(() => toast(BOOT.notices.join(" · "), 9000), 900);
+$("#rcList").textContent = T("list");
+$("#rcGraph").textContent = T("graph");
+$("#rcOffice").textContent = T("office");
+$("#rcList").setAttribute("aria-pressed", "true");
+$("#dustBtn").textContent = T("dust off");
+$("#maintBtn").textContent = T("maintenance");
+$("#newBox").textContent = T("+ new");
+menuBar();
+deskPlace();
+DESK.addEventListener("change", deskPlace);
 loadList(false);
 route();
 setInterval(() => { api("api/ping").catch(() => {}); }, 20000);
@@ -25962,16 +29148,10 @@ class App:
         """Every draft in one markdown file beside the program, by title, each
         under its heading with its number and tags."""
         self.commit_if_dirty()
-        notes = sorted(self.data["notes"], key=lambda n: sort_key(n.get("name", "")))
-        out = [f"# {tr('Drafts')}", ""]
-        for n in notes:
-            if n["id"].startswith("__"):
-                continue
-            meta = [f"nº {n['reg_n']}" if n.get("reg_n") else "", ", ".join(n.get("tags", []))]
-            out += [f"## {n.get('name', '')}", "", "*" + " · ".join(x for x in meta if x) + "*"
-                    if any(meta) else "", "", note_body(n).strip(), "", ""]
+        text, count = drafts_markdown(self.data)
+        notes = [None] * count
         path = BASE / f"_kustos_drafts_{TODAY()}.md"
-        path.write_text("\n".join(out), encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         self.say(tr("{n} drafts written to {file}", n=len(notes), file=path.name))
 
     def take_in_notes(self):
@@ -26593,7 +29773,6 @@ class App:
             try:
                 snapshot = marshal.loads(blob)
                 write_mirror(snapshot)
-                write_corpus_html(snapshot)
             except SystemExit as exc:
                 self._mirror_error = str(exc)
             except OSError as exc:
@@ -26632,26 +29811,29 @@ class App:
             write_mirror(data)
         except SystemExit as exc:
             self.notify(tr("Mirror not rebuilt"), str(exc))
-        try:
-            write_corpus_html(data)
-        except OSError:
-            pass
 
     def do_corpus(self):
         self.commit_if_dirty()
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            cmd_corpus(open_it=True)
-        self.say(tr("Body map rebuilt and opened: {name}", name=CORPUS_HTML_FILE.name))
+        self.open_view("corpus")
 
     def do_health(self):
         self.commit_if_dirty()
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            cmd_health(open_it=True)
-        self.say(tr("Health report made and opened: {name}", name=HEALTH_HTML_FILE.name))
+        self.open_view("health")
+
+    def open_view(self, word):
+        """The body map or the health report, in the web app (a process of
+        its own, as Peritia's), so both live in one place."""
+        import subprocess
+        exe = Path(sys.executable)
+        quiet = exe.with_name("pythonw.exe")
+        if sys.platform == "win32" and quiet.exists():
+            exe = quiet
+        try:
+            subprocess.Popen([str(exe), str(Path(__file__).resolve()), word], cwd=str(BASE))
+        except OSError as exc:
+            self.say(tr("The web version did not start: {why}", why=exc))
+            return
+        self.say(tr("It opens in the browser."))
 
     def do_mirror(self):
         self.commit_if_dirty()
@@ -26733,7 +29915,7 @@ class App:
         from tkinter import filedialog
         path = filedialog.askopenfilename(
             title=tr("Zotero export (CSL-JSON or BibTeX)"),
-            filetypes=[("CSL-JSON / BibTeX", "*.json *.bib"), (tr("All files"), "*.*")])
+            filetypes=[("CSL-JSON / BibTeX / RIS", "*.json *.bib *.ris"), (tr("All files"), "*.*")])
         if not path:
             return
         import io
@@ -33737,7 +36919,7 @@ def main():
     if not args:
         return cmd_app()
     cmd, rest = args[0], args[1:]
-    if cmd == "app":
+    if cmd in ("app", "tk"):              # "tk": what _kustos.cmd tk opens
         return cmd_app(rest[0] if rest else None)
     if cmd in ("logbook", "livro"):       # "livro" kept for older shortcuts
         return cmd_book()
@@ -33767,6 +36949,10 @@ def main():
         return cmd_merge()
     if cmd == "doctor":
         return cmd_doctor_observe(rest) if "--observe" in rest else cmd_doctor()
+    if cmd in ("checkpoint", "bloco"):
+        return cmd_checkpoint(rest)
+    if cmd == "cell":
+        return cmd_cell(rest)
     if cmd == "rename":
         return cmd_rename(rest)
     if cmd == "domains":
@@ -33781,12 +36967,13 @@ def main():
         return cmd_real_dates(rest)
     if cmd == "mirror":
         cmd_mirror()
-        write_corpus_html(load_json())
         return 0
     if cmd == "corpus":
-        return cmd_corpus(open_it="--no-open" not in rest)
+        return cmd_corpus(rest)
     if cmd == "health":
-        return cmd_health(open_it="--no-open" not in rest)
+        return cmd_health(rest)
+    if cmd == "office":
+        return cmd_web(list(rest) + ["--page", "office"])
     if cmd == "search" and rest:
         return cmd_search(" ".join(rest))
     if cmd == "history" and rest:
@@ -33800,7 +36987,7 @@ def main():
     if cmd == "import" and rest:
         if rest[0] == "zotero" and len(rest) > 1:
             return cmd_import_zotero(rest[1])
-        if rest[0].lower().endswith((".bib", ".json")):     # CSL-JSON or BibTeX: sources
+        if rest[0].lower().endswith((".bib", ".json", ".ris")):     # CSL-JSON, BibTeX or RIS: sources
             return cmd_import_zotero(rest[0])
         return cmd_import(rest[0])
     if cmd == "normalize":
@@ -33839,6 +37026,154 @@ def main():
 # must match on both sides.
 
 PT = {
+    "Office": "Gabinete",
+    "office": "gabinete",
+    "plan": "planta",
+    "room": "sala",
+    "front": "frente",
+    "arrange": "arrumar",
+    "round": "ronda",
+    "Today's round": "Ronda de hoje",
+    "a late task: {t}": "tarefa atrasada: {t}",
+    "the doctor: {t}": "o doctor: {t}",
+    "dusted off · {n} left in today's round": "sem pó · faltam {n} na ronda de hoje",
+    "today's round is done: the lamp is lit": "ronda de hoje feita, a lâmpada está acesa",
+    "drag a piece · R turns it · Delete takes a piece you added": "arraste um móvel · R gira · Delete tira uma peça sua",
+    "plant": "planta (vaso)",
+    "armchair": "poltrona",
+    "table": "mesa",
+    "rug": "tapete",
+    "floor lamp": "luminária",
+    "empty shelf": "estante vazia",
+    "width": "largura",
+    "depth": "fundo",
+    "as it was": "como era",
+    "there is no room to turn it there": "não há espaço para girar ali",
+    "something already stands there": "já há algo ali",
+    "Put every piece back in its usual place and take away the ones you added?": "Devolver cada móvel ao lugar de costume e tirar as peças que você pôs?",
+    "{n} files": "{n} fichas",
+    "{n} of {total} files": "{n} de {total} fichas",
+    "no domain": "sem domínio",
+    "no links": "sem ligações",
+    "never visited": "nunca visitada",
+    "visited today": "visitada hoje",
+    "{n} days without a visit": "{n} dias sem visita",
+    "drawer {n}": "gaveta {n}",
+    "shelf {n}": "prateleira {n}",
+    "threads": "fios",
+    "tie to…": "ligar a…",
+    "index": "índice",
+    "drawer": "gaveta",
+    "piece": "móvel",
+    "edit": "editar",
+    "open the drawer": "abrir a gaveta",
+    "a new file: saved, it goes to its place": "ficha nova: ao salvar, vai para o seu lugar",
+    "choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it": "escolha a ficha a que ligar: numa gaveta, numa prateleira, no índice ou pela busca · Esc: desistir",
+    "previous": "anterior",
+    "wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back": "roda ou setas: folhear · Enter: abrir · e: editar · [ ]: a gaveta ao lado · Esc: voltar",
+    "click: open · e: edit · wheel: closer, or back · [ ]: the piece beside · Esc: the room": "clique: abrir · e: editar · roda: aproximar ou voltar · [ ]: o móvel ao lado · Esc: a sala",
+    "click a piece, or wheel up to it · drag: turn the room · arrows, Enter: choose one": "clique num móvel, ou aproxime com a roda · arrastar: girar a sala · setas, Enter: escolher um",
+    "the office, or back to the list": "o gabinete, ou de volta à lista",
+    "in the office: choose, turn the room": "no gabinete: escolher, girar a sala",
+    "in the office: the drawer or the piece beside": "no gabinete: a gaveta ou o móvel ao lado",
+    "Print": "Imprimir",
+    "New tab": "Nova aba",
+    "Open in a tab": "Abrir numa aba",
+    "It opens in the browser.": "Abre no navegador.",
+    "Made by _kustos.py from the corpus on request; edit the records in Kustos, not here.":
+        "Feito pelo _kustos.py a partir do corpus, quando pedido; edite os registros no Kustos, não aqui.",
+    "Cellula": "Célula",
+    "Give birth": "Fazer nascer",
+    "Checkpoint": "Ponto de partida",
+    "Checkpoint…": "Ponto de partida…",
+    "Name of the checkpoint (what the change is):": "Nome do ponto de partida (o que vai mudar):",
+    "A checkpoint of that name was taken this very second; try again.":
+        "Um ponto de partida com esse nome foi feito neste mesmo segundo; tente de novo.",
+    "The base could not be read whole; nothing was copied.": "A base não pôde ser lida inteira; nada foi copiado.",
+    "Copies in {folder}:": "Cópias em {folder}:",
+    "The doctor to start from: {e} errors, {w} warnings.": "O doctor de partida: {e} erros, {w} avisos.",
+    "To undo the program: copy {copy} back over {stem}.py (Kustos closed).":
+        "Para desfazer o programa: copie {copy} de volta sobre o {stem}.py (Kustos fechado).",
+    "A checkpoint is taken only on the computer that serves Kustos.":
+        "O ponto de partida só se faz no computador que serve o Kustos.",
+    "A cell already lives on this base. There is one per base.": "Já vive uma célula nesta base. Há uma por base.",
+    "Born today, seed {seed}. It lives on what the base already holds.":
+        "Nasceu hoje, semente {seed}. Vive do que a base já tem.",
+    "No cell lives on this base yet: `_kustos.cmd cell new` (or Base › Cellula on the page) gives birth.":
+        "Ainda não vive célula nesta base: `_kustos.cmd cell new` (ou Base › Célula na página) a faz nascer.",
+    "cellula · {day} · day {age} since {born} · {state} · catalyst {cat}":
+        "célula · {day} · dia {age} desde {born} · {state} · catalisador {cat}",
+    "thriving": "viçosa", "steady": "estável", "dormant": "dormente", "recovering": "se recuperando",
+    "withering": "murchando",
+    "no arc yet": "ainda sem arco",
+    "fed {fed}  orphans {o}  cold {c}  loose {n}": "alimento {fed}  órfãos {o}  frios {c}  soltos {n}",
+    "It asks for nothing now.": "Ela não pede nada agora.",
+    "{coll} {when}. It asks for {want}:": "{coll} {when}. Ela pede {want}:",
+    "is below its limit": "está abaixo do limite",
+    "reaches its limit in {n} days": "chega ao limite em {n} dias",
+    "a link or a source": "uma ligação ou uma fonte",
+    "a new reading": "uma leitura nova",
+    "a visit": "uma visita",
+    "a reason, or a typed link": "um motivo, ou uma ligação de tipo",
+    "--at takes a day: YYYY-MM-DD.": "--at leva um dia: AAAA-MM-DD.",
+    "Maintenance": "Manutenção",
+    "maintenance": "manutenção",
+    "next": "próximo",
+    "stop": "parar",
+    "error": "erro",
+    "warning": "aviso",
+    "{pos} of {total} · {e} with errors, {w} with warnings": "{pos} de {total} · {e} com erros, {w} com avisos",
+    "Nothing to fix in this list.": "Nada a corrigir nesta lista.",
+    "{n} issue(s) name no record: Base › Check structure.":
+        "{n} problema(s) não apontam um registro: Base › Verificar estrutura.",
+    "Files": "Arquivos",
+    "Open": "Abrir",
+    "History": "Histórico",
+    "Change id…": "Trocar id…",
+    "New id (it keeps its prefix):": "Novo id (mantém o prefixo):",
+    "Bulk entries…": "Entradas em lote…",
+    "Add": "Adicionar",
+    "Go to register number:": "Ir ao número de registro:",
+    "Files open only on the computer that serves Kustos.":
+        "Os arquivos só abrem no computador que serve o Kustos.",
+    "A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file.":
+        "Uma exportação do Zotero: um arquivo .json (CSL-JSON), .bib (BibTeX, BibLaTeX) ou .ris.",
+    "Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…":
+        "Importar fontes (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…",
+    "The file is empty or too large.": "O arquivo está vazio ou é grande demais.",
+    "The file could not be read.": "Não foi possível ler o arquivo.",
+    "nº {n} was cancelled.": "o nº {n} foi cancelado.",
+    "No record with nº {n}.": "Nenhum registro com o nº {n}.",
+    "A register number.": "Um número de registro.",
+    "list": "lista",
+    "graph": "grafo",
+    "Graph of the cut": "Grafo do recorte",
+    "The larger domains": "Os domínios maiores",
+    "Cut": "Recorte",
+    "{n} records · {m} links among them": "{n} registros · {m} ligações entre eles",
+    "{n} loose": "{n} soltos",
+    "one step out": "um passo fora",
+    "{n} more not drawn: narrow the cut": "mais {n} não desenhados: estreite o recorte",
+    "click: choose · double-click: open · a domain: cut by it":
+        "clique: escolher · duplo clique: abrir · num domínio: recortar por ele",
+    "DATES": "DATAS",
+    "birthday": "aniversário",
+    "deathday": "morte",
+    "death": "morte",
+    "funeral": "funeral",
+    "born": "nascimento",
+    "INDEX": "ÍNDICE",
+    "+ new": "+ novo",
+    "Keys of the page": "Teclas da página",
+    "search": "buscar",
+    "the next or the previous record": "o registro seguinte ou o anterior",
+    "new record": "novo registro",
+    "edit the card": "editar o cartão",
+    "read the long texts": "ler os textos longos",
+    "close, or back": "fechar, ou voltar",
+    "turn the pages, choose a line, open it": "virar as páginas, escolher a linha, abri-la",
+    "the logbook's chapters": "os capítulos do livro",
+    "the timeline: today, when registered, everything": "a cronologia: hoje, quando registrado, tudo",
     'Dust off': 'Tirar o pó',
     'Everything': 'Tudo',
     'Link types': 'Tipos de ligação',
@@ -35482,8 +38817,8 @@ PT = {
         "{n} prova",
     "{n} proofs":
         "{n} provas",
-    "snapshot of {built} · read-only · to edit, open _kustos_peritia.cmd":
-        "instantâneo de {built} · somente leitura · para editar, abra _kustos_peritia.cmd",
+    "snapshot of {built} · read-only · to edit, open _kustos.cmd peritia":
+        "instantâneo de {built} · somente leitura · para editar, abra _kustos.cmd peritia",
     "Kustos is not answering: nothing will be saved. Open the panel again from Kustos.":
         "Kustos não responde: nada será gravado. Abra o painel de novo pelo Kustos.",
     "also open on {hosts}: avoid editing on both machines":
@@ -35728,8 +39063,7 @@ PT = {
         "Este não é um arquivo do Peritia (schema peritia/…).",
     "{added} skill(s) added, {replaced} replaced by a newer version, {kept} kept as they were.":
         "{added} habilidade(s) adicionada(s), {replaced} substituída(s) por versão mais nova, {kept} mantida(s) como estavam.",
-    "Mirror rebuilt ({mirror}); snapshot in {snapshot}.":
-        "Espelho refeito ({mirror}); instantâneo em {snapshot}.",
+    "Mirror rebuilt ({mirror}).": "Espelho refeito ({mirror}).",
     "Not found.":
         "Não encontrado.",
     "This page is not the one Kustos opened: open the panel again from Kustos.":
@@ -36078,8 +39412,8 @@ PT = {
         "nenhuma base na cópia restaurada",
     "the doctor found errors in the restored copy":
         "o doctor achou erros na cópia restaurada",
-    "No backup set up: run _kustos_backup.cmd.":
-        "Nenhum backup configurado: rode o _kustos_backup.cmd.",
+    "No backup set up: run _kustos.cmd backup.":
+        "Nenhum backup configurado: rode o _kustos.cmd backup.",
     "restic not found (winget install restic.restic)":
         "restic não encontrado (winget install restic.restic)",
     "backup failed: {why}":
@@ -36100,12 +39434,12 @@ PT = {
         "Teste de restauração: a última versão restaurada, {n} registros, o doctor não achou erros; a cópia foi apagada.",
     "Backup: {why}":
         "Backup: {why}",
-    "The last backup failed: {why} (_kustos_backup.cmd status).":
-        "O último backup falhou: {why} (_kustos_backup.cmd status).",
-    "No backup has worked yet (_kustos_backup.cmd status).":
-        "Nenhum backup funcionou ainda (_kustos_backup.cmd status).",
-    "The last good backup is {n} days old (_kustos_backup.cmd status).":
-        "O último backup bom tem {n} dias (_kustos_backup.cmd status).",
+    "The last backup failed: {why} (_kustos.cmd backup status).":
+        "O último backup falhou: {why} (_kustos.cmd backup status).",
+    "No backup has worked yet (_kustos.cmd backup status).":
+        "Nenhum backup funcionou ainda (_kustos.cmd backup status).",
+    "The last good backup is {n} days old (_kustos.cmd backup status).":
+        "O último backup bom tem {n} dias (_kustos.cmd backup status).",
     "Backup in: {repo}":
         "Backup em: {repo}",
     "Last good backup: {when}; last try: {last}.":
@@ -36182,24 +39516,24 @@ PT = {
         "Isto configura o Windows. Em outro sistema, inicie `python _kustos.py web --serve --allow-host <nome>` pelo gerenciador de serviços do sistema e rode `tailscale serve --bg {port}`.",
     "Starts with Windows: yes (task “{task}”, {state}; last run {last}, result {result}).":
         "Inicia com o Windows: sim (tarefa “{task}”, {state}; última execução {last}, resultado {result}).",
-    "Starts with Windows: no (`_kustos_serve.cmd` sets it up).":
-        "Inicia com o Windows: não (o `_kustos_serve.cmd` configura).",
+    "Starts with Windows: no (`_kustos.cmd service` sets it up).":
+        "Inicia com o Windows: não (o `_kustos.cmd service` configura).",
     "Answering on 127.0.0.1:{port}: {yes}.":
         "Respondendo em 127.0.0.1:{port}: {yes}.",
     "tailscale serve:":
         "tailscale serve:",
     "Tailscale: not found on this machine.":
         "Tailscale: não encontrado nesta máquina.",
-    "Stopped ({n} process(es)). It starts again at the next login, or with `_kustos_serve.cmd start`.":
-        "Parado ({n} processo(s)). Ele volta no próximo login, ou com `_kustos_serve.cmd start`.",
-    "Not set up to start with Windows: run `_kustos_serve.cmd` first.":
-        "Não está configurado para iniciar com o Windows: rode o `_kustos_serve.cmd` antes.",
+    "Stopped ({n} process(es)). It starts again at the next login, or with `_kustos.cmd service start`.":
+        "Parado ({n} processo(s)). Ele volta no próximo login, ou com `_kustos.cmd service start`.",
+    "Not set up to start with Windows: run `_kustos.cmd service` first.":
+        "Não está configurado para iniciar com o Windows: rode o `_kustos.cmd service` antes.",
     "It did not start: {why}":
         "Não iniciou: {why}",
     "Kustos web is running again (127.0.0.1:{port}).":
         "O Kustos web está rodando de novo (127.0.0.1:{port}).",
-    "Started, but not answering yet: see `_kustos_serve.cmd status`.":
-        "Iniciado, mas ainda sem responder: veja `_kustos_serve.cmd status`.",
+    "Started, but not answering yet: see `_kustos.cmd service status`.":
+        "Iniciado, mas ainda sem responder: veja `_kustos.cmd service status`.",
     "Removed: Kustos no longer starts with Windows, and `tailscale serve` is off. The password stays (`passwd --remove` deletes it).":
         "Removido: o Kustos não inicia mais com o Windows, e o `tailscale serve` está desligado. A senha fica (`passwd --remove` a apaga).",
     "1/5  Password":
@@ -36222,8 +39556,8 @@ PT = {
         "     feito: ele inicia a cada login, em segundo plano.",
     "4/5  Kustos answering":
         "4/5  Kustos respondendo",
-    "     It does not answer on 127.0.0.1:{port}. Is another program using that port? `_kustos_serve.cmd status` says more.":
-        "     Ele não responde em 127.0.0.1:{port}. Outro programa usa essa porta? O `_kustos_serve.cmd status` diz mais.",
+    "     It does not answer on 127.0.0.1:{port}. Is another program using that port? `_kustos.cmd service status` says more.":
+        "     Ele não responde em 127.0.0.1:{port}. Outro programa usa essa porta? O `_kustos.cmd service status` diz mais.",
     "     yes, on 127.0.0.1:{port}, behind the login.":
         "     sim, em 127.0.0.1:{port}, atrás da entrada com senha.",
     "5/5  tailscale serve":
