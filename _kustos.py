@@ -36862,10 +36862,14 @@ def site_slug(title):
     return slug[:70].rstrip("-") or "texto"
 
 
-def cite_md(s, data):
+def cite_md(s, data, full=False):
     """A source in ABNT, as markdown: what the norm stresses in italics, the
-    DOI and the address alive."""
+    DOI and the address alive; `full`, also its ISBN, on the page of works."""
     text, t = cite(s, "abnt", data), (s.get("type") or "").lower()
+    if full and (s.get("isbn") or "").strip():
+        at = text.find("DOI: ")
+        text = (text[:at] if at >= 0 else text + " ") + f"ISBN {s['isbn'].strip()}. " + (text[at:] if at >= 0 else "")
+        text = text.strip()
     if t == "capítulo":
         m = re.search(r"\b(Anais|Proceedings)\b", s.get("container") or "")
         stress = m.group(0) if m else s.get("container")
@@ -37031,7 +37035,7 @@ def publish_works(data, idx, site, items):
         t = "evento" if t in ("capítulo", "artigo") and SITE_EVENT.search(r.get("container") or "") else t
         groups.setdefault(t if t in dict(SITE_HEADS) else "", []).append(r)
     lists = "\n\n".join(
-        f"## {name}\n\n" + "\n".join(f"{i}. {cite_md(r, data)}" for i, r in enumerate(
+        f"## {name}\n\n" + "\n".join(f"{i}. {cite_md(r, data, True)}" for i, r in enumerate(
             sorted(groups[t], key=lambda r: (-int(year_of_source(r) or 0), sort_key(cite(r, "abnt", data)))), 1))
         for t, name in SITE_HEADS if groups.get(t))
     top = old if old is not None else SITE_PAGE_HEAD
