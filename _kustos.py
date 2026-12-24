@@ -72,6 +72,8 @@ USAGE
                                       Obsidian to search, link and list; off: no more
     python _kustos.py exe [--look]    Windows: builds Kustos.exe, a window of its own, from
                                       _kustos_window/Kustos.cs; --look: only what it needs
+    python _kustos.py mens            what you want to know by heart, asked back from your
+                                      records, farther apart each time (the page's key a)
     python _kustos.py publish [--write | --site <folder>]
                                       what is marked PUBLIC, against the site's folder;
                                       --write puts it there (sending it is the site's)
@@ -8675,6 +8677,7 @@ def cmd_mirror():
 #      is:proposed      a proposal not signed yet (# ---- proposals)
 #      is:loose         no link either way (is:solto; loose_ids): people,
 #                       verba, sources, drafts and items, never health or accounts
+#      is:heart         to know by heart (is:cor; # ==== mens)
 #      crit:kinship     observed by a criterion with that text (or that c_ id,
 #                       or a concept whose name has it)
 # The rest are literal terms, all required, looked up in each record's search
@@ -8956,6 +8959,8 @@ def search_field_ok(r, fields, data=None):
             if v.startswith("propos") and (data is None or r.get("id") not in obs_proposed(data)):
                 return False
             if v.startswith(("loose", "solt")) and (data is None or r.get("id") not in loose_ids(data)):
+                return False
+            if v.startswith(("heart", "cor")) and (data is None or not mens_state(data)[0].get(r.get("id"), {}).get("on")):
                 return False
             # the window's rail: WORK, and THINGS' need attention
             for key in ("todo", "doing", "wait"):
@@ -11852,12 +11857,21 @@ def drill_items(data):
     return items, cannot
 
 
-def drill_rows():
-    """Every machine's answers, oldest first (a torn line, mid-sync, is skipped)."""
+_ROWS = {}                  # what: (the files' times and sizes, their lines)
+
+
+def machine_rows(what):
+    """The lines of every machine's log of one kind, oldest first (a torn line,
+    mid-sync, is skipped); read again only when a file changed."""
+    paths = sorted(p for p in BASE.glob(f"{STEM}.{what}.*.jsonl") if ".sync-conflict-" not in p.name)
+    try:
+        key = tuple((p.name, (st := p.stat()).st_mtime_ns, st.st_size) for p in paths)
+    except OSError:
+        key = None
+    if key is not None and _ROWS.get(what, (None,))[0] == key:
+        return _ROWS[what][1]
     rows = []
-    for path in BASE.glob(f"{STEM}.drill.*.jsonl"):
-        if ".sync-conflict-" in path.name:
-            continue
+    for path in paths:
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -11867,11 +11881,16 @@ def drill_rows():
                 r = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(r, dict) and isinstance(r.get("key"), str) and r.get("box") in DRILL_BOXES \
-                    and isinstance(r.get("t"), str):
+            if isinstance(r, dict) and isinstance(r.get("t"), str):
                 rows.append(r)
     rows.sort(key=lambda r: r["t"])
+    _ROWS[what] = (key, rows)
     return rows
+
+
+def drill_rows():
+    """Every machine's answers, oldest first."""
+    return [r for r in machine_rows("drill") if isinstance(r.get("key"), str) and r.get("box") in DRILL_BOXES]
 
 
 def drill_state(rows):
@@ -12146,6 +12165,7 @@ def drill_overview(data, today=None):
         out.append(dict(L, name=name, speech=speech))
     new_today = sum(1 for d in first.values() if d == today.isoformat())
     return {"langs": out, "cannot": len(cannot), "new_left": max(0, DRILL_NEW_PER_DAY - new_today),
+            "answered": len(last),
             "answered_today": sum(1 for r in drill_rows() if r["t"][:10] == today.isoformat())}
 
 
@@ -12188,6 +12208,276 @@ def drill_answer(data, key, answer=None, grade=None):
             "answers": drill_public(it, {})["answers"]}
 
 
+# ================================================================ mens
+#
+# Mens (the page's keys a and h): what the observator wants to know by heart,
+# asked back from the records themselves. Nothing is copied: a question is a
+# record and a part of it (mens_parts), and the answer is read from the record
+# when it is asked. The parts: what it means; which one it is, from the
+# meaning; who wrote it and when; what it ties to and why; and the passages
+# between ==…== of its long text (Obsidian's highlight), a short one as a gap
+# in its line, a whole one from its first words.
+#
+# Only what is marked by hand is asked. The records the ties lean on most are
+# offered, never marked by themselves. Health and the things of the house
+# cannot be. Spaced in boxes as Practice is, but farther apart: knew it moves
+# up one, almost stays, not yet goes back to the first. Each wait is about 2.6
+# times the one before, near the 2.5 the SM-2 algorithm starts from. A record
+# is asked one thing a day, since one part of it often tells another.
+#
+# Marks, answers and printed sheets are lines of MENS_LOG, one file per
+# machine, append-only, read all together: as a visit, what one knows by heart
+# is not the record's, so nothing of it is saved into the base.
+
+MENS_COLLS = ("people", "entries", "sources", "notes")
+MENS_BOXES = {1: 1, 2: 3, 3: 8, 4: 21, 5: 55, 6: 144}       # days until asked again
+MENS_NEW = 9                # never asked before: at most these a day
+MENS_SIZE = 20              # questions of a day
+MENS_GAP = 12               # a highlight of more words is a passage, not a gap
+MENS_LOG = BASE / f"{STEM}.mens.{HOST}.jsonl"
+MENS_LABEL = {"gloss": "meaning", "name": "name", "by": "author and year", "ties": "ties", "mark": "highlights"}
+MARK_RE = re.compile(r"==(?=\S)((?:(?!==)[^\n])+?)(?<=\S)==")
+
+
+def mens_plain(text, idx):
+    """The words of a line of markdown, without its signs."""
+    text = WIKI_RE.sub(lambda m: (m.group(2) or "").strip() or label_any(idx.get(m.group(1).strip()) or
+                                                                        {"id": "", "name": m.group(1).strip()}), text)
+    text = re.sub(r"!?\[([^\]]*)\]\([^)\s]*\)", r"\1", text)
+    text = re.sub(r"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)|==|\*\*|__|`|(?<![\w*])\*|\*(?![\w*])", "", text)
+    return " ".join(text.split())
+
+
+def mens_marks(rec, idx):
+    """{key: (before, the words asked, after)} of the ==highlights== of a record's long text."""
+    out, code = {}, False
+    for line in record_text(rec).split("\n"):
+        if line.lstrip().startswith("```"):
+            code = not code
+        if code or "==" not in line:
+            continue
+        for m in MARK_RE.finditer(line):
+            said = mens_plain(m.group(1), idx)
+            words, before, after = said.split(), mens_plain(line[:m.start()], idx), mens_plain(line[m.end():], idx)
+            if len(words) > MENS_GAP or (len(words) > 3 and len((before + " " + after).split()) < 3):
+                n = min(4, len(words) // 2)                     # a whole passage: its first words, and how does it go on
+                before, asked, after = " ".join(words[:n]) + " ", " ".join(words[n:]), ""
+            elif len((before + " " + after).split()) < 3:
+                continue                                        # a word alone in its line: nothing to go by
+            else:
+                a, b = before.split(), after.split()            # of a long paragraph, what is around it
+                before, asked = ("… " if len(a) > 45 else "") + " ".join(a[-45:]), said
+                after = " ".join(b[:45]) + (" …" if len(b) > 45 else "")
+                before += " " * (before != "" and line[:m.start()][-1:].isspace())
+                after = " " * line[m.end():][:1].isspace() + after
+            out.setdefault(hashlib.sha1(_drill_norm(said).encode("utf-8")).hexdigest()[:10], (before, asked, after))
+    return out
+
+
+def mens_ties(data, rid, idx):
+    """What a record ties to, both ways, each with the reason given for it."""
+    rows = []
+    for a in data["edges"]:
+        out = a["from"] == rid
+        other = idx.get(a["to"] if out else a["from"]) if out or a["to"] == rid else None
+        if other is not None and other["id"] != rid and coll_of(other["id"]) in MENS_COLLS:
+            rows.append({"id": other["id"], "title": label_any(other, data), "rel": link_rel_text(a), "out": out, "k": a["rel"],
+                         "when": a.get("when", ""), "why": a.get("why", "")})
+    return sorted(rows, key=lambda x: (not x["out"], x["rel"], sort_key(x["title"])))
+
+
+def mens_parts(data, rec, idx):
+    """{part: its answer as text} of all a record can be asked."""
+    kind, out = kind_of(rec), {}
+    if (rec.get("gloss") or "").strip():
+        out["gloss"] = mens_plain(rec["gloss"], idx)
+        if kind == "concept":
+            out["name"] = rec.get("name", "")
+    if kind == "source" and rec.get("authors"):
+        out["by"] = " · ".join(filter(None, ("; ".join(rec["authors"]), str(rec.get("date") or ""))))
+    ties = mens_ties(data, rec["id"], idx)
+    if ties:
+        out["ties"] = "\n".join(sorted(f"{t['k']} {t['out']} {t['id']}" for t in ties))     # the key, not its name in a language
+    for key, (_a, said, _b) in mens_marks(rec, idx).items():
+        out["mark:" + key] = said
+    return out
+
+
+def mens_hash(text):
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+
+
+def mens_state(data):
+    """({id: its mark}, {(id, part): the last answer}, {(id, part): the day of
+    the first}, the last sheet printed), from every machine's log. A record
+    renamed since keeps its answers."""
+    marks, last, met, sheet = {}, {}, {}, None
+    for r in machine_rows("mens"):
+        if isinstance(r.get("sheet"), list):
+            sheet = r
+        elif isinstance(r.get("id"), str):
+            rid = canon(data, r["id"])
+            if isinstance(r.get("on"), bool):
+                marks[rid] = r
+            elif isinstance(r.get("part"), str) and r.get("box") in MENS_BOXES:
+                last[rid, r["part"]] = r
+                met.setdefault((rid, r["part"]), r["t"][:10])
+    return marks, last, met, sheet
+
+
+def mens_today(data, state=None, day=None):
+    """The day's questions, [(id, part)]: of each record marked and not asked
+    yet that day, what is most overdue, or what was never asked, within
+    MENS_NEW; one whose answer changed is asked again. In an order of the day's
+    own, so that the paper and the screen agree."""
+    marks, last, met, _sheet = state or mens_state(data)
+    day, idx = day or date.today(), by_id(data)
+    iso, due, new = day.isoformat(), [], []
+    asked = {rid for (rid, _part), r in last.items() if r["t"][:10] == iso}
+    for rid, m in marks.items():
+        if not m["on"] or rid not in idx or rid in asked:
+            continue
+        best = None
+        for part, text in mens_parts(data, idx[rid], idx).items():
+            if part.split(":")[0] in (m.get("off") or ()):
+                continue
+            r, late = last.get((rid, part)), -1
+            if r is not None:
+                late = (day - date.fromisoformat(r["t"][:10])).days - MENS_BOXES[r["box"]]
+                late = max(late, 0) if r.get("h") != mens_hash(text) else late
+                if late < 0:
+                    continue
+            if best is None or late > best[0]:
+                best = (late, rid, part)
+        if best is not None:
+            (new if best[0] < 0 else due).append(best)
+    due.sort(key=lambda x: -x[0])
+    room = MENS_NEW - sum(1 for d in met.values() if d == iso)
+    take = due[:MENS_SIZE] + new[:max(0, min(room, MENS_SIZE - len(due)))]
+    return [x[1:] for x in sorted(take, key=lambda x: hashlib.sha1((iso + x[1]).encode()).digest())]
+
+
+def mens_question(data, rid, part, state, idx):
+    """One question as the page gets it, with its answer; None when the record
+    no longer has it."""
+    rec = idx.get(rid)
+    text = mens_parts(data, rec, idx).get(part) if rec is not None and coll_of(rid) in MENS_COLLS else None
+    if text is None:
+        return None
+    r, kind, name = state[1].get((rid, part)), web_kind(rec), rec.get("name") or label_any(rec, data)
+    box = r["box"] if r else 1
+    q = {"id": rid, "part": part, "kind": tr(WEB_KIND_LABEL[kind]), "title": label_any(rec, data),
+         "new": r is None, "since": r["t"][:10] if r else "", "changed": bool(r) and r.get("h") != mens_hash(text),
+         "days": [MENS_BOXES[1], MENS_BOXES[box], MENS_BOXES[min(box + 1, max(MENS_BOXES))]]}
+    if part == "gloss":
+        q.update(ask=tr("What does {name} mean?", name=name) if kind == "form" else tr("What is {name}?", name=name), answer=text)
+    elif part == "name":
+        body = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "___", mens_plain(rec["gloss"], idx), flags=re.I) if name else ""
+        also = [a.get("name") for a in rec.get("aliases") or [] if isinstance(a, dict) and a.get("name")]
+        q.update(ask=tr("Which concept is this?"), body=body, answer=" · ".join([text] + also))
+    elif part == "by":
+        q.update(ask=tr("Who wrote {name}, and when?", name=name), answer=text)
+    elif part == "ties":
+        q.update(ask=tr("What does {name} tie to, and why?", name=name), ties=mens_ties(data, rid, idx))
+    else:
+        gap = mens_marks(rec, idx)[part[5:]]
+        q.update(ask=tr("What goes in the gap?") if gap[2] or len(gap[1].split()) <= MENS_GAP
+                 else tr("How does this passage go on?"), gap=gap, n=len(gap[1].split()), where=label_any(rec, data))
+    return q
+
+
+def mens_session(data, sheet=False):
+    """The questions of the day, or, to check what was written on paper, those
+    of the last sheet not answered since, in the order they were printed."""
+    state = mens_state(data)
+    idx, take = by_id(data), mens_today(data, state) if not sheet else mens_sheet_left(data, state)
+    return [q for q in (mens_question(data, rid, part, state, idx) for rid, part in take) if q]
+
+
+def mens_sheet_left(data, state):
+    if state[3] is None:
+        return []
+    out = [(canon(data, x[0]), x[1]) for x in state[3]["sheet"]
+           if isinstance(x, list) and len(x) == 2 and all(isinstance(v, str) for v in x)]
+    return [k for k in out if state[1].get(k, {"t": ""})["t"] < state[3]["t"]]
+
+
+def mens_write(line):
+    with MENS_LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(dict({"t": NOW(), "host": HOST}, **line), ensure_ascii=False) + "\n")
+
+
+def mens_answer(data, body):
+    """How well one question went, as whoever answered says. `again` corrects
+    the last answer to it, as if that one had not been given."""
+    rid, part, result = canon(data, str(body.get("id") or "")), str(body.get("part") or ""), body.get("result")
+    idx, state = by_id(data), mens_state(data)
+    text = mens_parts(data, idx[rid], idx).get(part) if rid in idx and coll_of(rid) in MENS_COLLS else None
+    if text is None or result not in ("right", "almost", "wrong"):
+        raise ValueError(tr("This question is no longer there: its record changed."))
+    r = state[1].get((rid, part))
+    was = 1 if r is None else r.get("was") if body.get("again") is True and r.get("was") in MENS_BOXES else r["box"]
+    box = {"right": min(was + 1, max(MENS_BOXES)), "almost": was, "wrong": 1}[result]
+    mens_write({"id": rid, "part": part, "result": result, "box": box, "was": was, "h": mens_hash(text)})
+    return {"days": MENS_BOXES[box], "left": len(mens_today(data))}
+
+
+def mens_mark(data, body):
+    """A record to know by heart (`on`), all of it but the parts in `off`; or
+    no longer. What was answered stays in the log, and counts if it returns."""
+    rid = canon(data, str(body.get("id") or ""))
+    idx = by_id(data)
+    if rid not in idx or rid.startswith("__") or coll_of(rid) not in MENS_COLLS:
+        raise ValueError(tr("Only people, verba, sources and drafts can be asked."))
+    on, off = body.get("on") is True, body.get("off") if isinstance(body.get("off"), list) else []
+    if on and not mens_parts(data, idx[rid], idx):
+        raise ValueError(tr("Nothing to ask of it yet: it needs a meaning, a tie or a ==highlight==."))
+    mens_write({"id": rid, "on": on, "off": [k for k in MENS_LABEL if k in off]})
+    return {"mens": mens_card(data, idx[rid]), "left": len(mens_today(data))}
+
+
+def mens_card(data, rec):
+    """What a record's card says of it: {on, parts: [[part, label, asked, how
+    many, when it comes back]]}, or None where nothing is asked."""
+    if coll_of(rec["id"]) not in MENS_COLLS:
+        return None
+    marks, last, _met, _sheet = mens_state(data)
+    m, today, rows = marks.get(rec["id"]) or {}, date.today(), {}
+    for part, text in mens_parts(data, rec, by_id(data)).items():
+        r = last.get((rec["id"], part))
+        rows.setdefault(part.split(":")[0], []).append(
+            None if r is None else MENS_BOXES[r["box"]] - (today - date.fromisoformat(r["t"][:10])).days)
+    return {"on": bool(m.get("on")), "parts": [
+        [k, tr(MENS_LABEL[k]), k not in (m.get("off") or ()), len(v), min((x for x in v if x is not None), default=None)]
+        for k, v in rows.items()]}
+
+
+def mens_overview(data):
+    """What the page's Mens opens on: the day, the boxes, and what the ties
+    lean on most and is not marked."""
+    state = mens_state(data)
+    marks, last, _met, sheet = state
+    idx, boxes, records, asked = by_id(data), dict.fromkeys(MENS_BOXES, 0), 0, 0
+    for rid, m in marks.items():
+        if m["on"] and rid in idx:
+            records += 1
+            for part in mens_parts(data, idx[rid], idx):
+                if part.split(":")[0] not in (m.get("off") or ()):
+                    asked += 1
+                    if (rid, part) in last:
+                        boxes[last[rid, part]["box"]] += 1
+    adj, left = graph_adjacency(data), mens_sheet_left(data, state)
+    offer = sorted((r for r in data["entries"] + data["sources"] if r["id"] not in marks and kind_of(r) != "form"
+                    and len(adj.get(r["id"], ())) > 1), key=lambda r: (-len(adj[r["id"]]), r.get("reg_n") or 0))[:9]
+    words = drill_overview(data)
+    return {"today": len(mens_today(data, state)), "tomorrow": len(mens_today(data, state, date.today() + timedelta(days=1))),
+            "records": records, "questions": asked, "boxes": [[MENS_BOXES[b], n] for b, n in boxes.items()],
+            "sheet": [sheet["t"][:10], len(left)] if left else None,
+            "words": sum(l["due"] for l in words["langs"]) if words["answered"] else 0,
+            "offer": [{"id": r["id"], "title": label_any(r, data), "sub": one_liner(mens_plain(
+                r.get("gloss") or "; ".join(r.get("authors") or []), idx), 110), "ties": len(adj[r["id"]])} for r in offer]}
+
+
 # ================================================================ web
 #
 # The web version: the whole base in a browser page, laid out for a phone as
@@ -12216,11 +12506,19 @@ WEB_KIND_LABEL = {"person": "person", "org": "organization", "concept": "concept
                   "item": "item", "account": "account"}
 # the strings the page's script shows, translated when the page is built
 WEB_STRINGS = (
+    "by heart", "By heart", "By heart (Mens)", "today", "tomorrow", "in {n} days", "One question today", "{n} questions today", "Nothing more today", "Nothing by heart yet",
+    "Answer before you look: in your head, on paper, or typed, which is not kept.", "Tomorrow: {n}.", "{n} ties", "What your ties lean on most",
+    "Choose what you want to know without looking, and Kustos asks it back, farther apart each time. Here is what your ties lean on most, or press h on any record.",
+    "{a} known, {b} almost, {c} not yet", "Check the sheet of {date} ({n})", "Begin", "On paper", "{r} records, {q} questions", "Words", "1 word", "{n} words",
+    "once more", "changed since {date}", "last asked {date}", "Your answer", "write it here, or on paper", "What you wrote", "not yet", "almost", "knew it", "open the record",
+    "Written: check it", "back one", "every day", "every {n} days", "Kustos will ask you about it.", "No longer asked. Your answers are kept.", "by heart: the day's questions", "the open record by heart, or no longer",
+    "by heart: not yet, almost, knew it, back one", "in a text: highlight what is selected, to be asked as a gap",
     "on", "off", "still deciding", "not known", "C# compiler", "comes with this Windows", "not found", "not built yet", "built",
     "older than Kustos.cs", "Building…", "Build it again", "Build it", "Open it", "keep it with this record", "to be sorted later",
     "{i} of {n}: {name}", "it did not go: a folder, or a file in use?",
     "Smart App Control is on, and it refuses programs built at home. Leave it on: Kustos goes on in the browser, as it is now.",
     "A window of Kustos's own, with its place in the taskbar. It is built here, in a second, from one text file, Kustos.cs; change it and build it again.",
+    "Kustos.exe is in Kustos's folder and opens by itself, without the browser. While it is open, right-click its icon on the taskbar and pin it there: from then on, one click.",
     "Publish", "Publish…", "changed", "the same", "to remove", "changed by hand", "to confirm", "refused",
     "remove it all the same", "write Kustos's over it", "publish it all the same", "the page", "what changes",
     "See the site", "Write to the site ({n})", "{n} written.", "The site's check passed.", "The site's check did not pass:",
@@ -13148,7 +13446,7 @@ def web_record(data, rid):
            "files": [p.name for p in record_files(data, rid)],
            "skills": record_skills(data, rid),
            "observations": record_observations(data, rid),
-           "observed": obs_summary_line(data, rid),
+           "observed": obs_summary_line(data, rid), "mens": mens_card(data, rec),
            "html": {}}
     for k in ("notes_raw", "notes", "body"):
         if out["form"].get(k):
@@ -13434,6 +13732,7 @@ def web_boot(token, auth=False, data=None):
             "themes": [[k, tr(t["label"])] for k, t in THEMES.items()],
             "theme": ((data or {}).get("ui") or {}).get("theme") or "paper",
             "observator": web_observator(data if data is not None else load_json()),
+            "mens": len(mens_today(data if data is not None else load_json())),
             "T": {s: tr(s) for s in WEB_STRINGS}}
 
 
@@ -13507,7 +13806,7 @@ def web_look():
     new, moved = index_notes()
     data = load_json()
     out = {"stamp": hashlib.md5(repr((_disk_stamp(), [note_mtime(n) for n in data["notes"]]))
-                                .encode()).hexdigest()[:12]}
+                                .encode()).hexdigest()[:12], "mens": len(mens_today(data))}
     return dict(out, data=data) if new or moved else out
 
 
@@ -14171,6 +14470,10 @@ def web_api(method, path, query, body):
             return 200, {"items": drill_session(data, langs)}
         if method == "POST" and path == "/api/drill/answer":
             return 200, drill_answer(load_json(), body.get("key"), body.get("answer"), body.get("grade"))
+        if method == "GET" and path == "/api/mens":
+            return 200, mens_overview(load_json())
+        if method == "GET" and path == "/api/mens/session":
+            return 200, {"items": mens_session(load_json(), arg("sheet") == "1")}
         if method == "GET" and path == "/api/graph":
             try:
                 depth = int(arg("depth", "2"))
@@ -14277,6 +14580,13 @@ def web_api(method, path, query, body):
             return 200, web_checkpoint(str(body.get("name") or ""))
         if path == "/api/open-file":
             return 200, web_open_file(str(body.get("id") or ""), str(body.get("name") or ""))
+        if path == "/api/mens/answer":
+            return 200, mens_answer(load_json(), body)
+        if path == "/api/mens/mark":           # to know by heart, or no longer
+            return 200, mens_mark(load_json(), body)
+        if path == "/api/mens/sheet":          # printed: what is on the paper, to be checked later
+            mens_write({"sheet": [[q["id"], q["part"]] for q in mens_session(load_json())]})
+            return 200, {"ok": True}
         if path == "/api/seen":                # a record looked at for a while: a visit (dust off)
             rid = str(body.get("id") or "")
             if rid and not rid.startswith("__") and by_id(load_json()).get(rid) is not None:
@@ -15296,7 +15606,7 @@ def cmd_web(rest=()):
                     raise SystemExit(tr("--port needs a number"))
             elif a == "--page":
                 first_page = {"skills": "skills", "practice": "#practice", "corpus": "#corpus",
-                              "health": "#health", "office": "#lib"}.get(
+                              "health": "#health", "office": "#lib", "mens": "#mens"}.get(
                     rest[i + 1].strip().lower(), "")
             else:
                 extra_hosts.add(rest[i + 1].strip().lower())
@@ -15799,6 +16109,34 @@ pre.out { white-space: pre-wrap; font: 13px/1.5 var(--mono); max-height: 64vh; o
 #reader .md { font-size: 20px; line-height: 1.6; }
 #reader .rbar { position: sticky; top: 0; display: flex; justify-content: flex-end; padding: 10px 14px;
   background: var(--paper); border-bottom: 1px solid var(--rule); }
+/* Mens: one question at a time, over the page */
+mark { background: var(--selbg); color: inherit; padding: 0 .12em; }
+#reader .rbar .ix { margin-right: auto; font: 13px/2 var(--mono); color: var(--soft); }
+#reader .mens { max-width: 44em; padding-top: 9vh; }
+.mens .ask { font: 400 clamp(24px, 3.4vw, 38px)/1.2 var(--serif); margin: 8px 0 14px; overflow-wrap: anywhere; }
+.mens .said { font: 20px/1.6 var(--serif); margin: 0 0 16px; overflow-wrap: anywhere; }
+.mens .said mark { background: none; padding: 0; border-bottom: 2px solid var(--accent); }
+.mens .gap { display: inline-block; min-width: 7em; border-bottom: 1px solid var(--ink); text-align: center; font: 12px/1.4 var(--mono); color: var(--soft); }
+.mens textarea { width: 100%; padding: 8px 0; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; background: transparent; color: var(--ink); font: 19px/1.6 var(--serif); resize: vertical; }
+.mens textarea:focus { outline: 0; border-color: var(--accent); }
+.mens .go-on { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.mens .mine { margin: 0 0 16px; font: 17px/1.5 var(--serif); color: var(--soft); white-space: pre-wrap; }
+.mnties { list-style: none; margin: 0 0 16px; padding: 0; } .mnties li { display: grid; grid-template-columns: 11em minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 6px 0; border-bottom: 1px dotted var(--rule); }
+.mnties li:has(.gap) { border: 0; padding: 3px 0; }
+.mnties .rel { text-align: right; font: 13px var(--mono); color: var(--soft); } .mnties .go { padding: 0; min-height: 0; text-align: left; font: 19px/1.35 var(--serif); } .mnties .why { display: block; font: 14px/1.45 var(--mono); color: var(--soft); }
+.grade { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; } .grade .btn { padding: 8px 12px; text-align: left; } .grade kbd, .mens .lo kbd { font: 12px/1.3 var(--mono); }
+.grade i { display: block; font: 12px/1.5 var(--mono); color: var(--soft); }
+.mens .lo .m { font: 12px var(--mono); color: var(--soft); white-space: nowrap; }
+.mnbox { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: baseline; font: 13px var(--mono); color: var(--soft); } .mnbox .go { padding: 0; min-height: 0; width: auto; } .mnbox b { margin-right: 6px; color: var(--ink); }
+.chip i { font-size: 12px; color: var(--soft); } .chip[aria-pressed="false"] { color: var(--soft); }
+.sheet-q { padding-left: 1.6em; } .sheet-q li { break-inside: avoid; margin: 0 0 20px; font: 17px/1.5 "Times New Roman", "Liberation Serif", serif; } .sheet-q p { margin: 4px 0; } .sheet-q small { color: var(--soft); }
+.sheet-q .rule { display: block; height: 30px; border-bottom: 1px solid var(--rule); } .sheet-q .tie { display: grid; grid-template-columns: 9em 1fr; gap: 10px; align-items: end; }
+@media (max-width: 600px) { .mnties li { grid-template-columns: 1fr; gap: 0; } .mnties .rel { text-align: left; } }
+@page { margin: 18mm; }
+@media print {
+  body.paper { height: auto; overflow: visible; background: #fff; } body.paper > *:not(#reader), body.paper .rbar, .noprint { display: none !important; }
+  body.paper #reader { position: static; overflow: visible; background: #fff; color: #000; --rule: #999; --ink: #000; --soft: #444; } body.paper #reader .mens { max-width: none; padding: 0; }
+}
 /* the logbook */
 .book { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; background: var(--paper); }
 .book .spread { flex: 1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0; }
@@ -16227,7 +16565,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
     <span class="cnt" id="topcount"></span>
     <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button></span>
-    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="loose" id="looseBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
+    <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="loose" id="looseBtn"></button><button class="bx" data-act="mens" id="mensBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
 </header>
 <div id="app">
   <nav id="rail" class="rail" aria-label="filters"></nav>
@@ -16424,6 +16762,7 @@ function route() {
   if (h === "publish") return showPublish();
   if (h === "health" || h === "corpus") return showFramed(h);
   if (h === "practice") return showPractice();
+  if (h === "mens") { history.replaceState(null, "", location.pathname); here = ""; closeRecord(); mensOpen(); return; }
   if (h.startsWith("r/")) return showRecord(h.slice(2));
   if (h.startsWith("new/")) { const p = h.split("/"); return startNew(p[1], p[2]); }
   closeRecord();
@@ -16480,6 +16819,8 @@ async function showRecord(id) {
   window.scrollTo(0, 0);
   $("#recpane").scrollTop = 0;
   visitSoon(id);
+  if (S.nearNext === id) nearOpen();
+  S.nearNext = "";
 }
 // a record looked at for a while is a visit, as in the window (dust off)
 let visitJob = null;
@@ -16512,7 +16853,148 @@ function readOpen() {
   el.scrollTop = 0;
   el.focus();
 }
-function readClose() { $("#reader").hidden = true; $("#reader").innerHTML = ""; }
+function readClose() { $("#reader").hidden = true; $("#reader").innerHTML = ""; MN.on = false; document.body.classList.remove("paper"); }
+
+/* ---------------------------------------------------------------- mens
+   What is to be known by heart (# ==== mens on the server): one question at a
+   time over the page, answered before it is looked at -- in the head, on paper
+   or typed, which is not kept -- and graded by whoever answered. a opens the
+   day's; h marks the open record. Closed halfway, it goes on where it was. */
+const MN = {on: false, home: null, items: [], i: 0, shown: false, typed: "", tally: null, busy: false};
+const mensDays = n => n <= 0 ? T("today") : n === 1 ? T("tomorrow") : T("in {n} days", {n});
+function mensCount(n) { $("#mensBtn").textContent = T("by heart") + (n ? " " + n : ""); }
+function mensPage(html) {
+  const el = $("#reader");
+  el.innerHTML = `<div class="rbar"><span class="ix">Mens</span><button class="btn" data-act="read-x">${esc(T("Close"))}</button></div><div class="page mens">${html}</div>`;
+  el.hidden = false; el.scrollTop = 0; MN.on = true;
+  document.body.classList.remove("paper");
+}
+async function mensOpen() {
+  closeSheet();
+  if (MN.items[MN.i]) return mensDraw();
+  try { MN.home = await api("api/mens"); } catch (e) { toast(e.message, 5000); return; }
+  MN.items = []; MN.picked = {};
+  mensHome();
+}
+function mensHome() {
+  const j = MN.home, t = MN.tally, n = j.today, more = n > (j.sheet ? j.sheet[1] : 0);
+  const title = n ? (n === 1 ? T("One question today") : T("{n} questions today", {n})) : j.records ? T("Nothing more today") : T("Nothing by heart yet");
+  const offer = j.offer.map((o, i) => `<div class="lo${MN.picked[o.id] ? " done" : ""}"><kbd>${i + 1}</kbd><button class="go" data-act="mn-pick" data-i="${i}">${esc(o.title)} <i>${esc(o.sub)}</i></button>` +
+    `<span class="m">${esc(T("{n} ties", {n: o.ties}))}</span></div>`).join("");
+  mensPage((t ? `<div class="kicker">${esc(T("{a} known, {b} almost, {c} not yet", {a: t.right, b: t.almost, c: t.wrong}))}</div>` : `<div class="kicker">${esc(BOOT.today)}</div>`) +
+    `<h1 class="ask">${esc(title)}</h1>` +
+    `<p class="sub">${esc(n ? T("Answer before you look: in your head, on paper, or typed, which is not kept.") : j.records ? T("Tomorrow: {n}.", {n: j.tomorrow})
+        : T("Choose what you want to know without looking, and Kustos asks it back, farther apart each time. Here is what your ties lean on most, or press h on any record."))}</p>` +
+    `<div class="go-on">` + (j.sheet ? `<button class="btn primary" data-act="mn-sheet">${esc(T("Check the sheet of {date} ({n})", {date: j.sheet[0], n: j.sheet[1]}))} (Enter)</button>` : "") +
+    (more ? `<button class="btn${j.sheet ? "" : " primary"}" data-act="mn-go">${esc(T("Begin"))}${j.sheet ? "" : " (Enter)"}</button><button class="btn" data-act="mn-paper">${esc(T("On paper"))} (p)</button>` : "") + `</div>` +
+    (offer ? sec(T("What your ties lean on most"), offer) : "") +
+    (j.records ? sec(T("By heart"), `<div class="mnbox"><button class="go" data-act="q" data-q="is:heart">${esc(T("{r} records, {q} questions", {r: j.records, q: j.questions}))}</button>` +
+      j.boxes.filter(b => b[1]).map(([d, k]) => `<span><b>${k}</b>${esc(d === 1 ? T("every day") : T("every {n} days", {n: d}))}</span>`).join("") + `</div>`) : "") +
+    (j.words ? sec(T("Words"), `<button class="btn" data-act="practice">${esc(T("Practice"))} · ${esc(T("{n} due", {n: j.words}))}</button>`) : ""));
+}
+async function mensStart(sheet) {
+  try { MN.items = (await api("api/mens/session" + (sheet ? "?sheet=1" : ""))).items; } catch (e) { toast(e.message, 5000); return; }
+  Object.assign(MN, {i: 0, shown: false, typed: "", tally: {right: 0, almost: 0, wrong: 0}});
+  mensDraw();
+}
+async function mensDraw() {
+  const q = MN.items[MN.i];
+  if (!q) { MN.items = []; mensCount(0); await mensOpen(); if (MN.home) mensCount(MN.home.today); return; }
+  const gap = n => `<span class="gap">${n ? esc(n === 1 ? T("1 word") : T("{n} words", {n})) : ""}</span>`, on = MN.shown;
+  const when = q.redo ? T("once more") : q.new ? T("new") : q.changed ? T("changed since {date}", {date: q.since}) : T("last asked {date}", {date: q.since});
+  const ties = (q.ties || []).map(t => `<li><span class="rel">${esc(t.out ? t.rel + " →" : "← " + t.rel)}</span>` + (on ? `<span><button class="go" data-act="open" data-id="${esc(t.id)}">${esc(t.title)}</button>` +
+    ([t.when, t.why].some(Boolean) ? `<span class="why">${esc([t.when, t.why].filter(Boolean).join(" — "))}</span>` : "") + `</span>` : gap()) + `</li>`).join("");
+  mensPage(`<div class="kicker">${esc([MN.i + 1 + " / " + MN.items.length, q.where || q.kind, when].join(" · "))}</div><h1 class="ask">${esc(q.ask)}</h1>` +
+    (q.body ? `<p class="said">${esc(q.body)}</p>` : "") +
+    (q.gap ? `<p class="said">${esc(q.gap[0])}${on ? `<mark>${esc(q.gap[1])}</mark>` : gap(q.n)}${esc(q.gap[2])}</p>` : "") + (ties ? `<ul class="mnties">${ties}</ul>` : "") +
+    (!on ? `<textarea id="mnIn" rows="3" aria-label="${esc(T("Your answer"))}" placeholder="${esc(T("write it here, or on paper"))}"></textarea><div class="go-on"><button class="btn primary" data-act="mn-show">${esc(T("Show"))} (Enter)</button>` +
+        (MN.i ? `<button class="btn quiet" data-act="mn-back">${esc(T("back one"))} (Ctrl+Z)</button>` : "") + `</div>`
+     : (q.answer ? `<p class="said"><mark>${esc(q.answer)}</mark></p>` : "") + (MN.typed ? `<div class="mine"><span class="lbl">${esc(T("What you wrote"))}</span>${esc(MN.typed)}</div>` : "") +
+       `<div class="grade">` + [["wrong", T("not yet")], ["almost", T("almost")], ["right", T("knew it")]].map(([g, l], i) =>
+         `<button class="btn" data-act="mn-grade" data-g="${g}"><kbd>${i + 1}</kbd> ${esc(l)}<i>${q.redo ? "" : esc(mensDays(q.days[i]))}</i></button>`).join("") + `</div>` +
+       `<div class="go-on"><button class="btn quiet" data-act="mn-tie">${esc(T("What it may be tied to"))} (t)</button><button class="btn quiet" data-act="open" data-id="${esc(q.id)}">${esc(T("open the record"))} (o)</button></div>`));
+  if (!on) $("#mnIn").focus();
+}
+function mensShow() { MN.typed = $("#mnIn") ? $("#mnIn").value.trim() : ""; MN.shown = true; mensDraw(); }
+async function mensGrade(g) {
+  const q = MN.items[MN.i], same = x => x.redo && x.id === q.id && x.part === q.part;
+  if (!q || !MN.shown || MN.busy) return;
+  if (!q.redo) {
+    MN.busy = true;
+    try { mensCount((await api("api/mens/answer", {id: q.id, part: q.part, result: g, again: !!q.was})).left); }
+    catch (e) { toast(e.message, 5000); return; }
+    finally { MN.busy = false; }
+    if (q.was) { MN.tally[q.was]--; const k = MN.items.findIndex(same); if (k > MN.i) MN.items.splice(k, 1); }
+    MN.tally[g]++; q.was = g;
+  }
+  if (g === "wrong") MN.items.push(Object.assign({}, q, {redo: true}));       // asked once more before the end; only the first answer counts
+  Object.assign(MN, {i: MN.i + 1, shown: false, typed: ""});
+  mensDraw();
+}
+function mensBack() { Object.assign(MN, {i: MN.i - 1, shown: true, typed: ""}); mensDraw(); }     // to grade the last one again
+async function mensPaper() {
+  try { MN.items = (await api("api/mens/session")).items; await api("api/mens/sheet", {}); } catch (e) { toast(e.message, 5000); return; }
+  const items = MN.items, rule = n => `<i class="rule"></i>`.repeat(n);
+  MN.items = []; MN.home.sheet = [BOOT.today, items.length];
+  mensPage(`<div class="kicker">Mens · ${esc(BOOT.today)}</div><ol class="sheet-q">` + items.map(q => `<li><b>${esc(q.ask)}</b>` + (q.where ? ` <small>${esc(q.where)}</small>` : "") + (q.body ? `<p>${esc(q.body)}</p>` : "") +
+    (q.gap ? `<p>${esc(q.gap[0])}<span class="gap"></span>${esc(q.gap[2])}</p>` : "") +
+    (q.ties ? q.ties.map(t => `<div class="tie"><span>${esc(t.out ? t.rel + " →" : "← " + t.rel)}</span>${rule(1)}</div>`).join("") : rule(q.part === "gloss" ? 3 : q.gap ? Math.min(5, 1 + Math.floor(q.n / 8)) : 1)) + `</li>`).join("") +
+    `</ol><div class="go-on noprint"><button class="btn primary" data-act="mn-sheet">${esc(T("Written: check it"))} (Enter)</button></div>`);
+  document.body.classList.add("paper");
+  window.print();
+}
+async function mensPick(i) {                                    // a number: what is offered, by heart or no longer
+  const o = MN.home.offer[i];
+  if (!o || MN.busy) return;
+  MN.busy = true;
+  try {
+    const on = !MN.picked[o.id], j = await api("api/mens/mark", {id: o.id, on});
+    MN.picked[o.id] = on; MN.home.today = j.left; MN.home.records += on ? 1 : -1; MN.home.questions += (on ? 1 : -1) * j.mens.parts.reduce((s, p) => s + p[3], 0);
+    mensCount(j.left);
+    const y = $("#reader").scrollTop; mensHome(); $("#reader").scrollTop = y;
+  } catch (e) { toast(e.message, 5000); }
+  finally { MN.busy = false; }
+}
+async function mensMark(on, off) {
+  const r = S.rec;
+  if (!r || !r.id || S.edit) return;
+  try {
+    const j = await api("api/mens/mark", {id: r.id, on, off: off || []});
+    r.mens = j.mens; mensCount(j.left); renderRecord();
+    if (!off) toast(on ? T("Kustos will ask you about it.") : T("No longer asked. Your answers are kept."));
+  } catch (e) { toast(e.message, 5000); }
+}
+function mensCard(r) {
+  const m = r.mens;
+  if (!m || !m.on) return "";
+  return sec(T("By heart") + " (h)", `<div class="chips">` + m.parts.map(([k, l, on, n, d]) =>
+    `<button class="chip" data-act="mn-part" data-k="${k}" aria-pressed="${on}">${on ? "☑" : "☐"} ${esc(l)}${n > 1 ? " " + n : ""} <i>${on ? esc(d === null ? T("new") : mensDays(d)) : ""}</i></button>`).join("") + `</div>`);
+}
+/* true: the key was Mens's; nothing behind the page hears any */
+function mensKey(e, typing) {
+  const q = MN.items[MN.i], k = e.key, on = document.activeElement;
+  if ((e.ctrlKey || e.metaKey) && k === "z" && q && MN.i && !(typing && on.value)) { mensBack(); return true; }
+  if (e.ctrlKey || e.metaKey || e.altKey || (k === "Enter" && on && on.closest("button"))) return false;
+  if (document.body.classList.contains("paper")) { if (k === "Enter") mensStart(true); return k === "Enter"; }
+  if (q && !MN.shown) { if (k === "Enter" && !e.shiftKey) { mensShow(); return true; } return false; }
+  if (q) {
+    if (/^[1-3]$/.test(k)) mensGrade(["wrong", "almost", "right"][k - 1]);
+    else if (k === "t" || k === "o") mensLeave(k === "t");
+    else return false;
+    return true;
+  }
+  if (/^[1-9]$/.test(k)) mensPick(k - 1);
+  else if (k === "Enter" && (MN.home.today || MN.home.sheet)) mensStart(!!MN.home.sheet);
+  else if (k === "p" && MN.home.today) mensPaper();
+  else return false;
+  return true;
+}
+async function mensLeave(tie) {                                 // to the record; a comes back to the question
+  const id = MN.items[MN.i].id;
+  readClose(); S.fromList = true;
+  if (tie) S.nearNext = id;
+  go("r/" + id);
+}
 
 /* ---------------------------------------------------------------- the logbook
    The base as a book, read-only, as the window's: the register page by page,
@@ -18903,8 +19385,10 @@ function renderRecord(changed) {
     .replace('class="sec"', ch.has("edges") ? 'class="sec changed"' : 'class="sec"'));
   if (r.in.length) out.push(sec(T("Cited by"), `<ul class="links">${r.in.map(a => goItem(a, false)).join("")}</ul>`));
   if (r.mentions && r.mentions.length) out.push(sec(T("Mentioned in"), `<ul class="links">${r.mentions.map(a => goItem(a, false)).join("")}</ul>`));
+  out.push(mensCard(r));
   if (r.coll !== "corpus" && r.coll !== "res" && !(S.loose && S.loose.id === r.id))
-    out.push(`<div class="sec"><button class="btn quiet" data-act="near">${esc(T("What it may be tied to"))} (t)</button></div>`);
+    out.push(`<div class="sec"><button class="btn quiet" data-act="near">${esc(T("What it may be tied to"))} (t)</button>` +
+      (r.mens && !r.mens.on ? ` <button class="btn quiet" data-act="mn-heart">${esc(T("By heart"))} (h)</button>` : "") + `</div>`);
   if (r.skills && r.skills.length) out.push(sec(T("Skills"), `<ul class="links">${r.skills.map(k =>
     `<li><a class="go" href="skills#${encodeURIComponent(k.id)}"><span class="rel">${esc(k.level)}</span>${esc(k.name)}</a></li>`).join("")}</ul>`));
   out.push(sec(T("Observations") + (r.observed ? " · " + r.observed : ""), obsHtml(r)));
@@ -19472,6 +19956,7 @@ async function exeSheet() {
 function exeDraw() {
   const f = EX.f, guard = {on: T("on"), off: T("off"), watching: T("still deciding"), "": T("not known")}[f.guard];
   const why = f.guard === "on" ? T("Smart App Control is on, and it refuses programs built at home. Leave it on: Kustos goes on in the browser, as it is now.")
+    : f.current ? T("Kustos.exe is in Kustos's folder and opens by itself, without the browser. While it is open, right-click its icon on the taskbar and pin it there: from then on, one click.")
     : T("A window of Kustos's own, with its place in the taskbar. It is built here, in a second, from one text file, Kustos.cs; change it and build it again.");
   openSheet(`<div class="lbl">Kustos.exe</div><p class="pbnote">${esc(why)}</p><table class="rels">` +
     [["Smart App Control", guard], [T("C# compiler"), f.compiler ? T("comes with this Windows") : T("not found")], ["WebView2", f.engine || T("not found")],
@@ -19609,6 +20094,7 @@ async function look() {
   try {
     const j = await api("api/look"), was = lookAt;
     lookAt = j.stamp;
+    mensCount(j.mens);
     if (!was || was === j.stamp) return;
     loadList(false, true);
     if (S.rec && S.rec.id && !S.edit) {
@@ -19635,6 +20121,7 @@ function menuSheet() {
     `<button class="btn" data-act="book0">${esc(T("Logbook"))}</button>` +
     `<button class="btn" data-act="dust">${esc(T("Dust off"))}</button>` +
     `<button class="btn" data-act="loose">${esc(T("Loose ends"))}</button>` +
+    `<button class="btn" data-act="mens">${esc(T("By heart (Mens)"))}</button>` +
     `<button class="btn" data-act="rels">${esc(T("Link types"))}</button>` +
     `<button class="btn" data-act="map0">${esc(T("Map"))}</button>` +
     `<button class="btn" data-act="links">${esc(T("Links"))}</button>` +
@@ -21304,6 +21791,7 @@ document.addEventListener("click", e => {
   if (!b) return;
   const act = b.dataset.act;
   if (act === "close") { if (e.target === b) closeSheet(); return; }
+  if (MN.on && ["open", "q", "practice"].includes(act)) readClose();
   if (act === "open") {
     if (!S.rec || !S.rec.id || b.classList.contains("row")) S.listY = window.scrollY;
     S.fromList = true;
@@ -21314,6 +21802,17 @@ document.addEventListener("click", e => {
   else if (act === "recmore") recMore();
   else if (act === "maint") { menuShut(); maintain(); }
   else if (act === "loose") { menuShut(); looseNext(); }
+  else if (act === "mens") { menuShut(); mensOpen(); }
+  else if (act === "mn-go") mensStart(false);
+  else if (act === "mn-sheet") mensStart(true);
+  else if (act === "mn-paper") mensPaper();
+  else if (act === "mn-show") mensShow();
+  else if (act === "mn-grade") mensGrade(b.dataset.g);
+  else if (act === "mn-tie") mensLeave(true);
+  else if (act === "mn-back") mensBack();
+  else if (act === "mn-pick") mensPick(+b.dataset.i);
+  else if (act === "mn-heart") mensMark(true);
+  else if (act === "mn-part") { const p = S.rec.mens.parts, off = p.filter(x => (x[0] === b.dataset.k) === x[2]).map(x => x[0]); mensMark(off.length < p.length, off); }
   else if (act === "lo-x") looseStop();
   else if (act === "lo-tie") looseTie(+b.dataset.i);
   else if (act === "lo-undo") looseUndo(+b.dataset.i);
@@ -21491,9 +21990,9 @@ document.addEventListener("change", e => {
 document.addEventListener("keydown", e => {
   if (sgKey(e)) return;                 // the list of suggestions, while it is shown
   const ta = e.target;
-  if (e.key === "[" && ta.classList && ta.classList.contains("prose") && ta.selectionEnd > ta.selectionStart) {
-    // [ around what is selected, as in Obsidian: twice, and it is a [[link]]
-    const a = ta.selectionStart, b = ta.selectionEnd, t = "[" + ta.value.slice(a, b) + "]";
+  if ((e.key === "[" || e.key === "=") && ta.classList && ta.classList.contains("prose") && ta.selectionEnd > ta.selectionStart) {
+    // [ or = around what is selected, as in Obsidian: twice, and it is a [[link]], or a ==highlight==
+    const a = ta.selectionStart, b = ta.selectionEnd, t = e.key + ta.value.slice(a, b) + (e.key === "[" ? "]" : "=");
     e.preventDefault();
     if (!document.execCommand("insertText", false, t)) { ta.setRangeText(t, a, b, "end"); ta.dispatchEvent(new Event("input", {bubbles: true})); }
     ta.setSelectionRange(a + 1, b + 1);
@@ -21516,6 +22015,7 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (LB.on && e.key === "Enter" && e.target.id === "q") { lbNextHit(); return; }
+  if (MN.on) { if (mensKey(e, typing)) e.preventDefault(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (looseKey(e)) { e.preventDefault(); return; }
   if (LB.on && lbKey(e)) { e.preventDefault(); return; }
@@ -21526,6 +22026,8 @@ document.addEventListener("keydown", e => {
   if (e.key === "d") { dustOff(); return; }
   if (e.key === "m") { maintain(); return; }
   if (e.key === "l") { looseNext(); return; }
+  if (e.key === "a") { mensOpen(); return; }
+  if (e.key === "h" && S.rec && S.rec.mens && !S.edit) { mensMark(!S.rec.mens.on); return; }
   if (e.key === "t" && S.rec && S.rec.id && !S.edit) { nearOpen(); return; }
   if (e.key === "o") { if (LB.on) lbLeave(); else lbEnter(); return; }
   if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
@@ -21571,7 +22073,7 @@ function deskPlace() {
 const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
-  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["loose", T("Loose ends")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
+  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["loose", T("Loose ends")], ["mens", T("By heart (Mens)")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
                ...(BOOT.local ? [["checkpoint", T("Checkpoint…")], ["-"], ["publish", T("Publish…")], ["cards", T("Cards for Obsidian…")], ...(BOOT.windows ? [["exe", "Kustos.exe…"]] : [])] : []), ["-"],
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
@@ -21606,7 +22108,8 @@ function menuShut() {
 document.addEventListener("click", e => { if (!e.target.closest('[data-act="mb"]')) menuShut(); }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menudrop").hidden) { menuShut(); e.stopImmediatePropagation(); } }, true);
 function keysSheet() {
-  const k = [["Ctrl+O", T("go to any record, or make a draft")], ["[[", T("in a text: link a record as you write")], ["t", T("what the open record may be tied to")], ["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
+  const k = [["Ctrl+O", T("go to any record, or make a draft")], ["[[", T("in a text: link a record as you write")], ["t", T("what the open record may be tied to")],
+             ["a", T("by heart: the day's questions")], ["h", T("the open record by heart, or no longer")], ["1 2 3 Ctrl+Z", T("by heart: not yet, almost, knew it, back one")], ["= =", T("in a text: highlight what is selected, to be asked as a gap")], ["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
              ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
              ["m", T("Maintenance")], ["l", T("Loose ends")], ["1–9 u", T("loose ends: tie that row, undo the last")], ["o", T("the office, or back to the list")],
              ["← → ↑ ↓ q w", T("in the office: choose, turn the room")], ["[ ]", T("in the office: the drawer or the piece beside")],
@@ -21639,6 +22142,7 @@ $("#rcList").setAttribute("aria-pressed", "true");
 $("#dustBtn").textContent = T("dust off");
 $("#maintBtn").textContent = T("maintenance");
 $("#looseBtn").textContent = T("loose ends");
+mensCount(BOOT.mens);
 $("#newBox").textContent = T("+ new");
 menuBar();
 deskPlace();
@@ -25104,6 +25608,7 @@ def md_inline(text):
             out.append("<code>" + html.escape(part[1:-1]) + "</code>")
             continue
         s_ = html.escape(WIKI_RE.sub(wiki, part.replace("\x00", "")))
+        s_ = MARK_RE.sub(r"<mark>\1</mark>", s_)
         s_ = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: "<strong>" + (m.group(1) or m.group(2)) + "</strong>", s_)
         s_ = re.sub(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?!\*)", r"<em>\1</em>", s_)
         s_ = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r'<a href="\2">\1</a>', s_)
@@ -37095,7 +37600,7 @@ def publish_gate(text, idx):
 
 def publish_body(rec, data, idx, find, urls, site):
     """A draft's text as the site takes it: (text, first sentence)."""
-    body = re.sub(r"%%.*?%%|<!--.*?-->", "", note_body(rec), flags=re.S)
+    body = MARK_RE.sub(r"\1", re.sub(r"%%.*?%%|<!--.*?-->", "", note_body(rec), flags=re.S))   # what to learn is his, not the site's
     refs = []
     if "%%" in body or "<!--" in body:
         raise Refused(tr("a remark is left open: %% or <!-- without its end"))
@@ -38991,6 +39496,8 @@ def main():
         return cmd_cards(rest)
     if cmd == "publish":
         return cmd_publish(rest)
+    if cmd == "mens":
+        return cmd_web(list(rest) + ["--page", "mens"])
     if cmd == "office":
         return cmd_web(list(rest) + ["--page", "office"])
     if cmd == "search" and rest:
@@ -42552,6 +43059,25 @@ PT = {
         "O arquivo do rascunho tem o novo id no cabeçalho.",
     "{id} was before: {ids}": "{id} antes era: {ids}",
     "mentions": "menciona",
+    "by heart": "de cor", "By heart": "De cor", "By heart (Mens)": "De cor (Mens)", "today": "hoje", "tomorrow": "amanhã", "in {n} days": "em {n} dias",
+    "One question today": "Uma pergunta hoje", "{n} questions today": "{n} perguntas hoje", "Nothing more today": "Por hoje é só", "Nothing by heart yet": "Nada de cor ainda",
+    "Answer before you look: in your head, on paper, or typed, which is not kept.": "Responda antes de olhar: de cabeça, no papel ou digitando, o que não fica guardado.",
+    "Tomorrow: {n}.": "Amanhã: {n}.", "{n} ties": "{n} ligações", "What your ties lean on most": "Onde as suas ligações mais se apoiam",
+    "Choose what you want to know without looking, and Kustos asks it back, farther apart each time. Here is what your ties lean on most, or press h on any record.":
+        "Escolha o que quer saber sem olhar, e o Kustos pergunta de volta, cada vez mais espaçado. Aqui está onde as suas ligações mais se apoiam, ou tecle h em qualquer registro.",
+    "{a} known, {b} almost, {c} not yet": "{a} sabidas, {b} quase, {c} ainda não", "Check the sheet of {date} ({n})": "Conferir a folha de {date} ({n})",
+    "Begin": "Começar", "On paper": "No papel", "{r} records, {q} questions": "{r} registros, {q} perguntas", "Words": "Palavras", "1 word": "1 palavra",
+    "once more": "mais uma vez", "changed since {date}": "mudou desde {date}", "last asked {date}": "perguntado em {date}", "Your answer": "A sua resposta",
+    "write it here, or on paper": "escreva aqui, ou no papel", "What you wrote": "O que você escreveu", "not yet": "ainda não", "almost": "quase", "knew it": "sabia",
+    "open the record": "abrir o registro", "Written: check it": "Escrito: conferir", "back one": "voltar uma", "every day": "todo dia", "every {n} days": "a cada {n} dias", "Kustos will ask you about it.": "O Kustos vai perguntar sobre ele.",
+    "No longer asked. Your answers are kept.": "Não é mais perguntado. As suas respostas ficam guardadas.",
+    "by heart: the day's questions": "de cor: as perguntas do dia", "the open record by heart, or no longer": "o registro aberto de cor, ou não mais",
+    "by heart: not yet, almost, knew it, back one": "de cor: ainda não, quase, sabia, voltar uma", "in a text: highlight what is selected, to be asked as a gap": "num texto: destaca o que está selecionado, para ser perguntado como lacuna",
+    "meaning": "significado", "author and year": "autor e ano", "ties": "ligações", "highlights": "destaques",
+    "What does {name} mean?": "O que significa {name}?", "What is {name}?": "O que é {name}?", "Which concept is this?": "Que conceito é este?", "Who wrote {name}, and when?": "Quem escreveu {name}, e quando?",
+    "What does {name} tie to, and why?": "A que {name} se liga, e por quê?", "What goes in the gap?": "O que falta aqui?", "How does this passage go on?": "Como esta passagem continua?",
+    "This question is no longer there: its record changed.": "Esta pergunta não existe mais: o registro mudou.", "Only people, verba, sources and drafts can be asked.": "Só pessoas, verba, fontes e rascunhos podem ser perguntados.",
+    "Nothing to ask of it yet: it needs a meaning, a tie or a ==highlight==.": "Ainda não há o que perguntar: falta um significado, uma ligação ou um ==destaque==.",
     "on": "ligado", "off": "desligado", "still deciding": "ainda avaliando", "not known": "não se sabe",
     "C# compiler": "Compilador C#", "comes with this Windows": "vem com este Windows",
     "not built yet": "ainda não criado", "built": "criado", "older than Kustos.cs": "mais antigo que o Kustos.cs",
@@ -42562,6 +43088,8 @@ PT = {
         "O Controle Inteligente de Aplicativos está ligado e recusa programas feitos em casa. Deixe-o ligado: o Kustos segue no navegador, como está.",
     "A window of Kustos's own, with its place in the taskbar. It is built here, in a second, from one text file, Kustos.cs; change it and build it again.":
         "Uma janela própria do Kustos, com lugar na barra de tarefas. É criada aqui, em um segundo, de um só arquivo de texto, o Kustos.cs; mude-o e crie de novo.",
+    "Kustos.exe is in Kustos's folder and opens by itself, without the browser. While it is open, right-click its icon on the taskbar and pin it there: from then on, one click.":
+        "O Kustos.exe está na pasta do Kustos e abre sozinho, sem o navegador. Com ele aberto, clique com o botão direito no ícone dele na barra de tarefas e fixe-o ali: daí em diante, um clique.",
     "{name}: this kind of file is not kept here.": "{name}: este tipo de arquivo não é guardado aqui.",
     "{name}: empty, or over {n} MB.": "{name}: vazio, ou com mais de {n} MB.", "{name}: it did not come whole.": "{name}: não chegou inteiro.",
     "{name} is already here, as {there}.": "{name} já está aqui, como {there}.", "{name} kept as {there}.": "{name} guardado como {there}.",

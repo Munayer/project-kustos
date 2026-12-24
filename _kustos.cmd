@@ -10,6 +10,7 @@ rem   _kustos.cmd logbook          the window's logbook (also graph,
 rem                                timeline, monads, map, peritia)
 rem   _kustos.cmd office           the base as a room of files (also
 rem                                corpus, health), in the web page
+rem   _kustos.cmd mens             what to know by heart, asked back (Mens)
 rem   _kustos.cmd service [...]    the web app for your devices, behind
 rem                                its login (status, stop, start, remove)
 rem   _kustos.cmd backup [...]     the daily encrypted backup (status,
@@ -30,7 +31,7 @@ if not defined ARGS set "ARGS=web --browser firefox"
 set "WORD=%~1"
 if not defined WORD set "WORD=web"
 set "WINDOW="
-for %%W in (web office corpus health tk app logbook graph timeline monads map peritia) do if /i "%WORD%"=="%%W" set "WINDOW=1"
+for %%W in (web office mens corpus health tk app logbook graph timeline monads map peritia) do if /i "%WORD%"=="%%W" set "WINDOW=1"
 
 set "PYDIR=%LOCALAPPDATA%\Python\pythoncore-3.14-64"
 set "PY=python"

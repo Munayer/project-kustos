@@ -47,3 +47,6 @@ wheel_probe.txt
 
 # Practice: the answers, one log per machine
 _kustos.drill.*.jsonl
+
+# Mens: what is known by heart, one log per machine
+_kustos.mens.*.jsonl
