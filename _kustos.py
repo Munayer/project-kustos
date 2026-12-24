@@ -13009,6 +13009,9 @@ def web_md(text, data=None):
     def wiki(m):
         to, said = html.unescape(m.group(1)), m.group(3)
         rid = find(to)
+        if not rid and obsidian_note(to):
+            return (f'<a class="wl away" data-to="{m.group(1)}" title="'
+                    f'{html.escape(tr("a note in Obsidian, outside Kustos: a click opens it there"))}">{said}</a>')
         if not rid:
             return (f'<a class="wl ghost" data-to="{m.group(1)}" title="'
                     f'{html.escape(tr("no record of this name yet: a click makes the draft"))}">{said}</a>')
@@ -13354,7 +13357,7 @@ def web_boot(token, auth=False, data=None):
     (web --serve), so the page offers to log out and goes to the login when
     its session ends."""
     return {"token": token, "auth": auth, "lang": LANG, "today": TODAY(), "fields": web_fields(),
-            "local": not auth, "notices": [x for x in (backup_notice(),) if x],
+            "local": not auth, "obsidian": not auth and obsidian_vault() is not None, "notices": [x for x in (backup_notice(),) if x],
             "sfields": SOURCE_FIELDS,
             "colls": [[c, tr(x)] for c, x in zip(COLLS, ("People", "Verba", "Sources",
                                                          "Corpus", "Drafts", "Res"))],
@@ -14185,6 +14188,8 @@ def web_api(method, path, query, body):
             return 200, dict(web_publish(load_json()), wrote=got)
         if path == "/api/publish/preview":
             return 200, {"ok": open_page(site_preview(load_json()))}
+        if path == "/api/obsidian":
+            return 200, web_obsidian(body)
         if path == "/api/cards":
             return 200, {"message": cards_set(body.get("on") is True), "on": cards_on()}
         if path == "/api/save":
@@ -15783,6 +15788,7 @@ button.chip:hover { border-color: var(--soft); }
 .md code { font: 14px var(--mono); }
 .md blockquote { margin: .5em 0; padding-left: 12px; border-left: 3px solid var(--rule); color: var(--soft); }
 .md a, .md .wl { color: var(--accent); } .md .wl { border-bottom: 1px solid; text-decoration: none; cursor: pointer; }
+.md .wl.away::after { content: " \2197"; }
 .md .wl.ghost { color: var(--soft); border-bottom-style: dashed; }
 .log, .tasks, .links { list-style: none; margin: 0; padding: 0; }
 .log li { display: grid; grid-template-columns: 6.6em 1fr; gap: 10px; padding: 6px 0;
@@ -18792,6 +18798,7 @@ function renderRecord(changed) {
                             `<button class="btn quiet" data-act="monads">${esc(T("Monads"))}</button>` +
                             `<button class="btn quiet" data-act="graph">${esc(T("Graph"))}</button>` +
                             (geo ? `<button class="btn quiet" data-act="map">${esc(T("Map"))}</button>` : "") +
+                            (r.coll === "notes" && BOOT.obsidian ? `<button class="btn quiet" data-act="obsidian">Obsidian</button>` : "") +
                             (f.public && BOOT.local ? `<button class="btn quiet" data-act="publish">${esc(T("Publish"))}</button>` : "") +
                             (r.proposal ? `<button class="btn primary" data-act="sign">${esc(T("Sign"))}</button>` : "") +
                             `<button class="btn" data-act="edit">${esc(T("Edit"))}</button>`) +
@@ -19334,6 +19341,7 @@ document.addEventListener("change", e => {
   const id = e.target.dataset && e.target.dataset.pb;
   if (id) { if (e.target.checked) PB.agreed.add(id); else PB.agreed.delete(id); pbRender(); }
 });
+async function obsidianOpen(what) { try { await api("api/obsidian", what); } catch (e) { toast(e.message, 5000); } }
 async function cardsSheet() {
   let j;
   try { j = await api("api/cards"); } catch (e) { toast(e.message, 5000); return; }
@@ -21102,7 +21110,9 @@ document.addEventListener("click", e => {
     e.preventDefault();
     if (!$("#reader").hidden) readClose();
     S.fromList = true;
-    if (wl.dataset.id) go("r/" + wl.dataset.id); else newDraft(wl.dataset.to);
+    if (wl.dataset.id) go("r/" + wl.dataset.id);
+    else if (wl.classList.contains("away")) obsidianOpen({name: wl.dataset.to});
+    else newDraft(wl.dataset.to);
     return;
   }
   const b = e.target.closest("[data-act]");
@@ -21238,6 +21248,7 @@ document.addEventListener("click", e => {
   else if (act === "pb-go") pbGo(b);
   else if (act === "pb-see") pbSee();
   else if (act === "cards") { menuShut(); cardsSheet(); }
+  else if (act === "obsidian") obsidianOpen({id: S.rec.id});
   else if (act === "cards-go") cardsGo(b);
 });
 document.addEventListener("focusin", e => { if (e.target.id === "ob-crit") obsFillCriteria(); });
@@ -36532,6 +36543,49 @@ def mention_suggestions(rid, q, limit=8):
                        "hint": one_liner(list_row_text(idx[r[0]], data)[1], 40)} for r in got]}
 
 
+# ---- Obsidian: the vault Kustos's folder is in, if it is in one. A [[link]] to
+# a note of the vault that is no draft of Kustos's opens there, as a draft does.
+
+def obsidian_vault():
+    """The nearest folder up that Obsidian opens as a vault, or None."""
+    return next((p for p in (BASE, *BASE.parents) if (p / ".obsidian").is_dir()), None)
+
+
+def obsidian_note(name):
+    """The note a [[link]] names at the vault's root, or by its path from it."""
+    root, name = obsidian_vault(), re.split(r"[#^]", str(name))[0].strip()
+    if root is None or not name or re.search(r'[\\:*?"<>\x00-\x1f]', name):
+        return None
+    try:
+        root, path = root.resolve(), (root / (re.sub(r"\.md$", "", name) + ".md")).resolve()
+        return path if root in path.parents and path.is_file() \
+            and not any(x.startswith(".") for x in path.relative_to(root).parts) else None
+    except (OSError, ValueError):
+        return None
+
+
+def web_obsidian(body):
+    """A draft, or a note of the vault, opened in Obsidian: only markdown of the
+    vault, only from the page on this computer."""
+    from urllib.parse import quote
+    if WEB_REMOTE:
+        raise ValueError(tr("Only on the computer that serves Kustos."))
+    rec = by_id(load_json()).get(str(body.get("id") or ""))
+    path = note_path(rec) if rec is not None and kind_of(rec) == "note" else obsidian_note(body.get("name") or "")
+    if path is None or not path.is_file() or obsidian_vault() is None:
+        raise ValueError(tr("Not found."))
+    url = "obsidian://open?path=" + quote(str(path.resolve()), safe="")
+    try:
+        if hasattr(os, "startfile"):
+            os.startfile(url)
+        else:
+            import subprocess
+            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        raise ValueError(tr("Obsidian did not open."))
+    return {"ok": True}
+
+
 # ================================================================ cards
 #
 # The records as Obsidian reads them: one small markdown file each, in
@@ -36864,8 +36918,8 @@ def publish_body(rec, data, idx, find, urls, site):
         to, said = " ".join(m.group(1).split()), (m.group(2) or "").strip()
         rid = find(to)
         o = idx.get(rid)
-        if o is None:
-            return said or to
+        if o is None:                                   # a note's name, not its path nor a heading in it
+            return said or re.split(r"[#^]", to)[0].rsplit("/", 1)[-1].strip() or to
         kind = kind_of(o)
         if kind == "source":
             refs.append(rid)
@@ -42177,6 +42231,8 @@ PT = {
     "Go to…": "Ir para…", "Go to: a few letters of any record": "Ir para: algumas letras de qualquer registro",
     "Enter opens it · Shift+Enter makes a draft with this title": "Enter abre · Shift+Enter cria um rascunho com este título",
     "Looking through the texts…": "Lendo os textos…",
+    "a note in Obsidian, outside Kustos: a click opens it there": "uma nota do Obsidian, fora do Kustos: um clique a abre lá",
+    "Obsidian did not open.": "O Obsidian não abriu.",
     "Mentioned in": "Mencionado em", "What it may be tied to": "A que pode ser ligado",
     "go to any record, or make a draft": "ir a qualquer registro, ou criar um rascunho",
     "in a text: link a record as you write": "num texto: ligar um registro enquanto escreve",

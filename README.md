@@ -141,7 +141,8 @@ It refuses any folder it did not make, so it never touches a real base.
   page, `[[` and a few letters bring the records they may name; `Enter` writes
   the link. A source is written as ABNT cites it, `(WIENER, 1948)`; `[[` over
   selected words links them. Read, the link opens its record and says on hover
-  what it is; one that names nothing yet makes the draft when clicked. The
+  what it is; one to a note of the Obsidian vault outside Kustos opens it there,
+  and one that names nothing yet makes the draft when clicked. The
   record at the other end lists it under *Mentioned in*, and the graph, the
   path finder and the office draw it as a line. The link lives in the text
   alone: delete the words and it is gone. `Ctrl+O` goes to any record from a
@@ -149,7 +150,7 @@ It refuses any folder it did not make, so it never touches a real base.
   record may be tied to, one digit each.
 - **Side by side with Obsidian**: drafts are the same files in both, and what
   is written in Obsidian shows when you look at the page again, tags and
-  properties included. **Base › Cards for Obsidian…** (or `python _kustos.py
+  properties included; *Obsidian* on a draft opens it there. **Base › Cards for Obsidian…** (or `python _kustos.py
   cards`) also writes one markdown card for each person, word and source into
   `_kustos_cards/`, with its fields as properties and its links as links, and
   `Kustos.base`, tables of them in Obsidian's own format; no plugin is needed.
