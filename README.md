@@ -137,6 +137,37 @@ It refuses any folder it did not make, so it never touches a real base.
   in one markdown file. On Windows the drafts' text is cached in
   `%LOCALAPPDATA%\Kustos` (opening files is slow there), so only changed files
   are read again.
+- **Linking as you write**, as in Obsidian: in a draft or any NOTES, on the
+  page, `[[` and a few letters bring the records they may name; `Enter` writes
+  the link. A source is written as ABNT cites it, `(WIENER, 1948)`; `[[` over
+  selected words links them. Read, the link opens its record and says on hover
+  what it is; one that names nothing yet makes the draft when clicked. The
+  record at the other end lists it under *Mentioned in*, and the graph, the
+  path finder and the office draw it as a line. The link lives in the text
+  alone: delete the words and it is gone. `Ctrl+O` goes to any record from a
+  few letters (`Shift+Enter` makes a draft of them); `t` shows what the open
+  record may be tied to, one digit each.
+- **Side by side with Obsidian**: drafts are the same files in both, and what
+  is written in Obsidian shows when you look at the page again, tags and
+  properties included. **Base › Cards for Obsidian…** (or `python _kustos.py
+  cards`) also writes one markdown card for each person, word and source into
+  `_kustos_cards/`, with its fields as properties and its links as links, and
+  `Kustos.base`, tables of them in Obsidian's own format; no plugin is needed.
+  Health and the things of the house never go there. The cards are copies to
+  read, kept current as you save; each computer makes its own, and Syncthing is
+  told to leave them alone. `cards off` takes them away.
+- **Publishing to a site** (**Base › Publish…**, or `python _kustos.py publish`):
+  Kustos builds, the site disseminates, one way and one item at a time. PUBLIC
+  on a draft makes it a text of the site's column; on a source of your own, an
+  entry of its page of publications. The page shows what is new, changed or to
+  be removed before anything is written, the sources a text links to become its
+  references in ABNT, and the site then checks itself. Kustos never sends it:
+  that is yours to do. A page made or changed by hand is left alone unless you
+  say so. People, health and the things of the house cannot be marked; remarks
+  between `%%` stay home; and a text that still shows a record's code, or a path
+  of this computer, is refused. The site is a folder `_situs` beside Kustos's,
+  with its own `montar.py` and `conteudo/`, or the one given by
+  `publish --site <folder>`.
 - **Linked entries** between any registers (`author_of`, `cites`,
   `attested_in`, `defined_in`, `translates`, `measured_in`…). Labels outside of the table are accepted and marked as atypical.
   Every card, a person's included, has a LINKS field, one link per line:
@@ -821,6 +852,8 @@ python _kustos.py upgrade | migrate        an older base brought up to date; the
 python _kustos.py reobserve <id>           a record's observations: who, when, what changed
 python _kustos.py observe                  how much is observed again; criteria without a concept
 python _kustos.py logbook                  the base as a logbook (read-only)
+python _kustos.py cards [off]   one markdown card per person, word and source, for Obsidian
+python _kustos.py publish [--write | --site <folder>]   what is marked PUBLIC, against the site's folder
 python _kustos.py peritia [--no-open] [--port N]   the web version, opened on its Skills page
 python _kustos.py web [--stay] [--no-open] [--port N] [--browser firefox|edge]   the whole base, in the browser
 python _kustos.py web --serve [--port N] [--allow-host NAME]   the same, behind a login
@@ -838,6 +871,7 @@ Suggestion for the `.stignore` of folder, if synced with Syncthing:
 *.tmp
 _kustos.replay.json
 _kustos_fontes.*
+_kustos_cards
 __pycache__
 ```
 
@@ -1310,6 +1344,36 @@ Ideas that span several sections:
   (`seen_read("loose")`). On the page: `S.loose`, `looseNext`, `looseBanner`
   (in the card, so the list and the office share it), `lbSeat` and the `rows`
   of `LB.threads` in the office. Links are written by `/api/link`, as any other.
+- **Mentions** (`# ==== mentions`, after the loose ends): a `[[link]]` in a text
+  is found when it is needed, never stored. `mention_finder(data)` resolves what
+  stands before the `|` (an id, an old id, a name or alias, Obsidian's heading
+  or path); of several records of one name `MENTION_RANK` decides, and two of a
+  kind leave it open. `mentions_of` ({id: [ids]}) is cached by the base's stamp
+  and the drafts' times, and `graph_adjacency` adds what no typed link says, as
+  `MENTIONS`. `md_inline` leaves each link as a span with its target, which
+  `web_md(text, data)` makes live: keep the escaping there. The page's list is
+  the one of LINKS (`SG`), with `sgWiki` finding the word and `/api/find` (also
+  the switcher's, `SW`) answering. `/api/look`, asked when the page is looked at
+  again, runs `index_notes`, which also takes the tags of a file newer than its
+  record -- never of an older one, which Syncthing has not brought yet.
+- **Cards** (`# ==== cards`): `card_text` is one record as Obsidian reads it;
+  `cards_refresh` compares hashes (`CARDS_STATE`, per machine) and touches only
+  what changed, 1.5 s after a save with the mirror (`rebuild_cards`), on start
+  and once a minute. The folder is the switch. `CARD_FOLDERS` is what leaves
+  for it: never `corpus`, never `res`, and a link to one keeps its words only.
+  It deletes only what it wrote. `syncthing_ignore` writes one line, first, in
+  the synced folder's `.stignore`, before the first card. Test it in the real
+  Obsidian, with an invented vault.
+- **Publishing** (`# ==== publishing`): `publish_plan` compares, reads only;
+  `publish_write` writes that plan and runs `montar.py conferir`. A draft's mark
+  is `publicar` in its header (`resumo` its summary), a source's is `public`.
+  What Kustos wrote carries `origem` (the draft's id) and `selo` (a hash): a
+  page whose seal does not hold was changed by hand (`hand`) and waits for a
+  yes, as a source by others does (`ask`). `publish_body` turns links into
+  words, addresses and references; `publish_gate` looks at the finished text and
+  refuses ids, paths and local addresses. Add to them, never around them. Only
+  the page on the computer that serves may publish (`WEB_REMOTE`), and nothing
+  here ever pushes.
 - **The wide card's search** (F11, then Ctrl+F): `quick_*` methods show the
   index's results (`self.view` after `refresh_list`) in a frame placed over
   the card under the search; the search entry's keys go to it while it is

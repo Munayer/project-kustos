@@ -19,6 +19,8 @@ FILES (all side by side, same prefix)
                                   made by `sign` (optional).
     _kustos.lock.<machine>.json   "Open over there" notice. Removed on close.
     _kustos_mirror.md             Readable mirror (Obsidian, phone).
+    _kustos_cards/                One markdown card per person, word and source, for
+                                  Obsidian (`cards`). Copies: written again at will.
     _kustos.geojson               Every GEO, made by `geojson` on request only.
     _kustos_conflicts/            *.sync-conflict-* already merged. Nothing is deleted.
     _kustos_files/                A record's files, named by its id: s_3f9a2c1e.pdf,
@@ -66,6 +68,11 @@ USAGE
                                       restic (_kustos.cmd backup)
     python _kustos.py voices [list LANG | get LANG [VOICE] | make [LANG] | remove LANG]
                                       Piper's voices for Practice (pip install piper-tts)
+    python _kustos.py cards [off]     one markdown card per person, word and source, for
+                                      Obsidian to search, link and list; off: no more
+    python _kustos.py publish [--write | --site <folder>]
+                                      what is marked PUBLIC, against the site's folder;
+                                      --write puts it there (sending it is the site's)
     python _kustos.py doctor          check the structure, change nothing
     python _kustos.py checkpoint [name]
                                       before a round of changes to the program: a dated
@@ -1053,6 +1060,7 @@ RELS = {
     "paid_from":     ("item", "account"),
 }
 REL_LABEL = {
+    "mentions": "mentions",     # a [[link]] in a text (# ==== mentions), never stored
     "expresses": "expresses", "derives_from": "derives from",
     "cognate_of": "cognate of", "borrows_from": "borrows from",
     "calques": "calques", "specializes": "specializes", "in_domain": "in domain",
@@ -1874,7 +1882,7 @@ SOURCE_FIELDS = {
     "livro": ["authors", "date", "publisher", "place", "edition", "volume",
               "pages", "isbn", "url", "lang", "extra"],
     "capítulo": ["authors", "date", "container", "publisher", "place",
-                 "edition", "pages", "isbn", "url", "lang", "extra"],
+                 "edition", "pages", "doi", "isbn", "url", "lang", "extra"],
     "artigo": ["authors", "date", "container", "place", "volume", "issue",
                "pages", "doi", "url", "lang", "extra"],
     "tese": ["authors", "date", "publisher", "place", "pages", "url", "extra"],
@@ -2100,6 +2108,8 @@ def cite(s, style="abnt", data=None):
         add(dot(", ".join(x for x in (pubblock, year) if x)))
         if s.get("pages"):
             add(f"p. {s['pages']}.")
+        if s.get("doi"):
+            add(f"DOI: {s['doi']}.")
     elif t in ("tese", "dissertação", "monografia"):
         add(dot(au))
         add(dot(title))
@@ -2807,13 +2817,14 @@ def note_aliases_typed(text, shown):
     return _KEEP if typed == lines(shown) else typed
 
 
-def note_header(rec, old="", when=_KEEP, aliases=_KEEP):
+def note_header(rec, old="", when=_KEEP, aliases=_KEEP, fields=None):
     """The header of a note file: the index's own fields first, then whatever
     else the file had (Obsidian's properties, say), untouched. `when`, if
     given, is the note's date or period ('' takes it away); `aliases`, if
-    given, its ALSO KNOWN AS lines ([] takes them away)."""
+    given, its ALSO KNOWN AS lines ([] takes them away); `fields`, other
+    lines to write by name ('' takes one away)."""
     mine = NOTE_KEYS + (("date", "period") if when is not _KEEP else ()) \
-        + (("aliases",) if aliases is not _KEEP else ())
+        + (("aliases",) if aliases is not _KEEP else ()) + tuple(fields or ())
     keep, skip = [], False
     for line in old.splitlines():
         if line.strip() and line[:1] not in (" ", "\t", "-"):
@@ -2834,6 +2845,8 @@ def note_header(rec, old="", when=_KEEP, aliases=_KEEP):
     if when is not _KEEP and when:
         sp = span_of(when)
         own.append(("period: " if sp and sp[1] is not None else "date: ") + when)
+    own += [f"{k}: {v if re.fullmatch(r'[a-z]+', v) else json.dumps(v, ensure_ascii=False)}"
+            for k, v in (fields or {}).items() if v]
     return "---\n" + "\n".join(own + keep) + "\n---\n"
 
 
@@ -2881,12 +2894,12 @@ def notes_waiting(data):
     return [x for x in note_files() if x.relative_to(BASE).as_posix() not in known]
 
 
-def write_note_file(rec, body, when=_KEEP, aliases=_KEEP):
+def write_note_file(rec, body, when=_KEEP, aliases=_KEEP, fields=None):
     """Writes a note's file: header and text, atomically."""
     path = note_path(rec)
     path.parent.mkdir(parents=True, exist_ok=True)
     got = read_note_file(path) if path.exists() else None
-    text = note_header(rec, got[0] if got else "", when, aliases) + body
+    text = note_header(rec, got[0] if got else "", when, aliases, fields) + body
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -2958,11 +2971,24 @@ def index_notes():
     the index knows is followed (renamed or moved inside the folder: its title
     is its file name); a file without one, or with an id the index does not
     know, comes in as a new note -- keeping that id and number when it had
-    them. Returns (how many came in, how many were followed)."""
+    them. Tags changed in the file since the record
+    was saved become the record's. Returns (how many came in, how many were
+    followed or retagged)."""
     files = note_files()
     if not files:
         return 0, 0
     data = load_json()
+
+    def retagged(rec, path):
+        """The tags of a file changed outside since the record was saved (in Obsidian, say), or
+        None. A file older than the record is one Syncthing has not brought yet."""
+        got = read_note_file(path)
+        tags = note_tags(got[1]) if got else None
+        if tags is None or sorted(tags) == sorted(rec.get("tags") or []):
+            return None
+        newer = datetime.fromtimestamp((note_mtime(rec) or 0) / 1e9).isoformat(timespec="seconds")
+        return tags if newer > (rec.get("updated_at") or "") else None
+
     by = {n["id"]: n for n in data["notes"]}
     by_file = {n.get("file"): n for n in data["notes"] if n.get("file")}
     taken = set(by_id(data))
@@ -2971,7 +2997,14 @@ def index_notes():
         rel = path.relative_to(BASE).as_posix()
         if rel in by_file and by_file[rel]["id"] not in seen \
                 and by_file[rel].get("name") == path.stem:
-            seen.add(by_file[rel]["id"])          # known and where it was: nothing to read
+            seen.add(by_file[rel]["id"])          # known and where it was: only its tags may differ
+            rec = by_file[rel]
+            tags = retagged(rec, path)
+            if tags is not None:
+                was = dict(rec)
+                rec["tags"] = tags
+                touch(rec)
+                moved.append((rec, was))
             continue
         got = read_note_file(path)
         if got is None:
@@ -12129,6 +12162,16 @@ WEB_KIND_LABEL = {"person": "person", "org": "organization", "concept": "concept
                   "item": "item", "account": "account"}
 # the strings the page's script shows, translated when the page is built
 WEB_STRINGS = (
+    "Publish", "Publish…", "changed", "the same", "to remove", "changed by hand", "to confirm", "refused",
+    "remove it all the same", "write Kustos's over it", "publish it all the same", "the page", "what changes",
+    "See the site", "Write to the site ({n})", "{n} written.", "The site's check passed.", "The site's check did not pass:",
+    "Look at it, then send it yourself, in the site's folder:", "Nothing is marked PUBLIC.",
+    "Mark a draft or one of your works, on its card, and it shows here.", "Building the site…",
+    "Cards for Obsidian", "Cards for Obsidian…", "Write them again", "Make the cards", "Take them away",
+    "One markdown file for each person, word and source, in {folder}, for Obsidian to search, link and list. Health and the things of the house stay out. They are copies to read: write in Kustos, or in the drafts.",
+    "Go to", "Go to…", "Go to: a few letters of any record", "Enter opens it · Shift+Enter makes a draft with this title",
+    "Mentioned in", "What it may be tied to", "Looking through the texts…", "go to any record, or make a draft", "in a text: link a record as you write",
+    "what the open record may be tied to",
     "People", "Verba", "Sources", "Corpus", "Drafts", "Res", "All", "Theme",
     "File", "Base", "View", "Help", "INDEX", "{n} records", "+ new", "dust off", "COLLECTIONS",
     "Shortcuts", "Keys of the page", "search", "new record", "edit the card", "read the long texts",
@@ -12344,6 +12387,8 @@ def web_fields():
             f("name", "TITLE"),
         ] + [f(k, SOURCE_FIELD_LABEL[k], "text" if k in ("authors", "extra") else "line")
              for k in SOURCE_FIELDS["*"]] + [
+            f("public", "PUBLIC", "choice", opts=[["", tr("no")], ["yes", tr("on the site, among the publications")]],
+              hint="your own works: Kustos asks before it takes another's"),
             tags, f("notes", "NOTES", "md"), geo, edges, aka, links,
         ],
         "corpus": [
@@ -12381,6 +12426,8 @@ def web_fields():
               hint="one per line"),
             f("body", "TEXT  (markdown)", "md"),
             edges,
+            f("public", "PUBLIC", "choice", opts=[["", tr("no")], ["yes", tr("on the site, in the column")]]),
+            f("summary", "SUMMARY  (one line, for the site)", hint="empty: the text's first sentence"),
         ],
         "res": [
             f("name", "NAME"),
@@ -12443,6 +12490,7 @@ def web_form(rec, data):
             v = rec.get(k, "")
             out[k] = lines(v) if isinstance(v, list) else (v or "")
         out["notes"] = rec.get("notes", "")
+        out["public"] = rec.get("public") or ""
     elif coll == "corpus":
         out.update(ctype=htype(rec), system=rec.get("system", ""), source=rec.get("source", ""),
                    notes=rec.get("notes", ""), readings=format_readings(rec.get("readings")),
@@ -12470,6 +12518,8 @@ def web_form(rec, data):
         when = meta.get("period") or meta.get("date") or ""
         out["when"] = when if isinstance(when, str) else ""
         out["aliases"] = "\n".join(note_aliases(meta))
+        out["public"] = "yes" if site_yes(meta.get("publicar")) else ""
+        out["summary"] = meta["resumo"] if isinstance(meta.get("resumo"), str) else ""
         out["body"] = got[2] if got else ""
     return out
 
@@ -12554,6 +12604,10 @@ def web_gather(coll, old, form):
         for k in SOURCE_FIELDS["*"]:
             put(k, rows(k) if k in ("authors", "extra") else text(k).strip())
         put("notes", text("notes").strip())
+        if has("public"):               # kept only when it is marked
+            out.pop("public", None)
+            if text("public") == "yes":
+                out["public"] = "yes"
     elif coll == "corpus":
         if text("ctype") in HEALTH_TYPES:
             out["ctype"] = text("ctype")
@@ -12686,6 +12740,10 @@ def web_save(body):
             text = before
         aliases = note_aliases_typed(form["aliases"], "\n".join(note_aliases_of(out))) \
             if isinstance(form.get("aliases"), str) else _KEEP
+        was = web_form(out, data) if not fresh else {}      # its header is written only where it changed
+        fields = {key: form[k].strip() if k == "summary" else ("sim" if form[k] == "yes" else "")
+                  for k, key in (("public", "publicar"), ("summary", "resumo"))
+                  if isinstance(form.get(k), str) and form[k].strip() != was.get(k, "")}
         place_note(out)
         links, unparsed = web_links(form, out["id"], out, inverse)
         if links is not None:
@@ -12693,7 +12751,7 @@ def web_save(body):
         touch(out)
         out["_text"] = (before, text)       # for the observation: the text lives in the file
         data = save_record("notes", out, edges=links)
-        write_note_file(by_id(data)[out["id"]], text, when, aliases)
+        write_note_file(by_id(data)[out["id"]], text, when, aliases, fields)
         if text != before:
             log_append("text", "notes", {"id": out["id"], "text": text})
         save_note_cache()
@@ -12934,13 +12992,33 @@ def web_rail(data, base, searching):
     return groups
 
 
-def web_md(text):
+def web_md(text, data=None):
     """Markdown as HTML for the page: md_to_html escapes the text; links keep
-    only web and mail addresses."""
+    only web and mail addresses. With the vault, a [[link]] opens its record,
+    says on hover what it is, and one that names no record offers to make it."""
+    import html
+
     def link(m):
         href = m.group(1) if re.match(r"(https?:|mailto:)", m.group(1), re.I) else "#"
         return f'<a target="_blank" rel="noopener noreferrer" href="{href}"'
-    return re.sub(r'<a href="([^"]*)"', link, md_to_html(text or ""))
+    out = re.sub(r'<a href="([^"]*)"', link, md_to_html(text or ""))
+    if data is None or 'class="wl"' not in out:
+        return out
+    find, idx = mention_finder(data), by_id(data)
+
+    def wiki(m):
+        to, said = html.unescape(m.group(1)), m.group(3)
+        rid = find(to)
+        if not rid:
+            return (f'<a class="wl ghost" data-to="{m.group(1)}" title="'
+                    f'{html.escape(tr("no record of this name yet: a click makes the draft"))}">{said}</a>')
+        rec = idx[rid]
+        about = " · ".join(dict.fromkeys(filter(None, [tr(WEB_KIND_LABEL[web_kind(rec)])] + one_liner(
+            list_row_text(rec, data)[1], 140).split(" · "))))
+        said = html.escape(label_any(rec, data)) if m.group(2) and to == rid else said
+        return (f'<a class="wl" href="#r/{html.escape(rid)}" data-id="{html.escape(rid)}" '
+                f'title="{html.escape(about)}">{said}</a>')
+    return re.sub(r'<span class="wl" data-to="([^"]*)"( data-bare)?>(.*?)</span>', wiki, out)
 
 
 def record_skills(data, rid):
@@ -13003,6 +13081,7 @@ def web_record(data, rid):
                    for a in edges_from(data, rid)],
            "in": [dict(end(a["from"]), rel=link_rel_text(a))
                   for a in edges_to(data, rid)],
+           "mentions": [dict(end(o), rel="") for o in mentioned_in(data, rid)],
            "contacts": contact_lines(rec.get("links", [])),
            "files": [p.name for p in record_files(data, rid)],
            "skills": record_skills(data, rid),
@@ -13011,7 +13090,7 @@ def web_record(data, rid):
            "html": {}}
     for k in ("notes_raw", "notes", "body"):
         if out["form"].get(k):
-            out["html"][k] = web_md(out["form"][k])
+            out["html"][k] = web_md(out["form"][k], data)
     src = (rec.get("source") or "").strip()
     if src:
         s, label = resolve_source(src, data)
@@ -13348,10 +13427,26 @@ def web_suggest(rid, line, col):
     same data object while the file is unchanged (its stamp, as load_json
     checks it), so the folded names are worked out once per version of the
     base. Reads only."""
+    return link_suggestions(_web_suggest_data(), rid, line, col)
+
+
+def _web_suggest_data():
+    """The base as it is on disk, the same object while the file is unchanged."""
     stamp = _disk_stamp()
     if stamp is None or stamp != _WEB_SUGGEST["stamp"] or _WEB_SUGGEST["data"] is None:
         _WEB_SUGGEST["data"], _WEB_SUGGEST["stamp"] = load_json(), stamp
-    return link_suggestions(_WEB_SUGGEST["data"], rid, line, col)
+    return _WEB_SUGGEST["data"]
+
+
+def web_look():
+    """GET /api/look, when the page is looked at again: what changed outside
+    meanwhile -- a draft written in Obsidian, a save Syncthing brought. New and
+    changed files of notes/ come in first; `stamp` says which version it is."""
+    new, moved = index_notes()
+    data = load_json()
+    out = {"stamp": hashlib.md5(repr((_disk_stamp(), [note_mtime(n) for n in data["notes"]]))
+                                .encode()).hexdigest()[:12]}
+    return dict(out, data=data) if new or moved else out
 
 
 WEB_TIMELINE_MAX = 20000      # events sent at most; the rest are counted
@@ -14029,6 +14124,10 @@ def web_api(method, path, query, body):
             except ValueError:
                 col = 0
             return 200, web_suggest(arg("id"), arg("line"), col)
+        if method == "GET" and path == "/api/find":        # what a text's [[ offers, and the switcher
+            return 200, mention_suggestions(arg("id"), arg("q"))
+        if method == "GET" and path == "/api/look":
+            return 200, web_look()
         if method == "GET" and path == "/api/history":
             return 200, web_history(arg("id"))
         if method == "GET" and path == "/api/cell":
@@ -14066,15 +14165,28 @@ def web_api(method, path, query, body):
         if method == "GET" and path == "/api/maintenance":
             return 200, web_maintenance(load_json(), arg("q"), arg("coll"), arg("after"))
         if method == "GET" and path == "/api/loose":
-            return 200, web_loose(load_json(), arg("q"), arg("coll"))
+            return 200, web_near(load_json(), arg("id")) if arg("id") else web_loose(load_json(), arg("q"), arg("coll"))
         if method == "GET" and path == "/api/dust":
             return 200, web_dust(load_json(), arg("q"), arg("coll"), arg("skip"))
         if method == "GET" and path == "/api/basemap":      # the outline of the Earth, from beside the program
             got = load_basemap()
             return (200, got) if got else (404, {"error": tr(
                 "No basemap (kustos_basemap.json): only the records are drawn.")})
+        if path in ("/api/publish", "/api/publish/preview", "/api/cards") and WEB_REMOTE:
+            raise ValueError(tr("Only on the computer that serves Kustos."))
+        if method == "GET" and path == "/api/publish":
+            return 200, web_publish(load_json())
+        if method == "GET" and path == "/api/cards":
+            return 200, {"on": cards_on(), "folder": CARDS_DIR.name}
         if method != "POST":
             return 404, {"error": tr("Not found.")}
+        if path == "/api/publish":             # into the site's folder, never out of this computer
+            got = publish_write(load_json(), {x for x in body.get("agreed") or [] if isinstance(x, str)})
+            return 200, dict(web_publish(load_json()), wrote=got)
+        if path == "/api/publish/preview":
+            return 200, {"ok": open_page(site_preview(load_json()))}
+        if path == "/api/cards":
+            return 200, {"message": cards_set(body.get("on") is True), "on": cards_on()}
         if path == "/api/save":
             data, rid, message = web_save(body)
             return 200, {"record": web_record(data, rid), "message": message, "data": data}
@@ -15151,6 +15263,7 @@ def cmd_web(rest=()):
     door = threading.Lock()         # one login at a time
     lock = {"fails": [], "until": 0.0, "count": 0, "step": -1}
     mirror = {"timer": None, "blob": None}
+    cards = {"stamp": None}         # the base the cards were last written from
     mirroring = threading.Lock()    # one rebuild at a time
 
     def rebuild_mirror():
@@ -15163,9 +15276,26 @@ def cmd_web(rest=()):
                 write_mirror(snapshot)
             except (SystemExit, OSError, ValueError):
                 pass                # the mirror is a readable copy; it never blocks a save
+        rebuild_cards(marshal.loads(blob))
+
+    def rebuild_cards(snapshot=None):
+        """The cards for Obsidian, where there are any, up to the base as it is."""
+        if not cards_on():
+            return
+        with mirroring:
+            try:
+                stamp = _disk_stamp()
+                if stamp != cards["stamp"]:
+                    if snapshot is None:
+                        with guard:
+                            snapshot = load_json()
+                    cards_refresh(snapshot)
+                    cards["stamp"] = stamp
+            except (SystemExit, OSError, ValueError):
+                pass                # copies to read: the next save writes them
 
     def mirror_soon(data):
-        """The mirror, 1.5 s after the last save, in a thread,
+        """The mirror and the cards, 1.5 s after the last save, in a thread,
         from a snapshot of the data."""
         try:
             mirror["blob"] = marshal.dumps(data)
@@ -15440,9 +15570,11 @@ def cmd_web(rest=()):
                             mirror_soon(load_json())
                     except (OSError, SystemExit):
                         pass
+                rebuild_cards()
         server.shutdown()
 
     threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=rebuild_cards, daemon=True).start()
     if serve:
         print(tr("Kustos on the web at {url}, behind the login: it stays up until stopped "
                  "(Ctrl+C).", url=url), flush=True)
@@ -15650,7 +15782,8 @@ button.chip:hover { border-color: var(--soft); }
 .md pre { background: var(--wash); padding: 10px; overflow: auto; border-radius: 6px; }
 .md code { font: 14px var(--mono); }
 .md blockquote { margin: .5em 0; padding-left: 12px; border-left: 3px solid var(--rule); color: var(--soft); }
-.md a, .md .wl { color: var(--accent); } .md .wl { border-bottom: 1px dotted; cursor: pointer; }
+.md a, .md .wl { color: var(--accent); } .md .wl { border-bottom: 1px solid; text-decoration: none; cursor: pointer; }
+.md .wl.ghost { color: var(--soft); border-bottom-style: dashed; }
 .log, .tasks, .links { list-style: none; margin: 0; padding: 0; }
 .log li { display: grid; grid-template-columns: 6.6em 1fr; gap: 10px; padding: 6px 0;
   border-bottom: 1px dashed var(--rule); }
@@ -15682,12 +15815,23 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 .field { margin-top: 16px; }
 .hint { font-size: 12px; color: var(--faint); margin-top: 4px; }
 /* the suggestions under LINKS: right under the field and as wide as it, over what follows */
-.field[data-k="edges"] { position: relative; }
+.field { position: relative; }
 .sugg { position: absolute; left: 0; right: 0; z-index: 1; list-style: none; margin: 2px 0 0; padding: 3px 0;
   background: var(--paper); border: 1px solid var(--accent); border-radius: 8px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, .16); }
 .sugg li { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 12px; cursor: pointer;
   font-size: 15px; user-select: none; -webkit-user-select: none; }
+.pb { list-style: none; margin: 14px 0 0; padding: 0; } .pb li { padding: 10px 0; border-top: 1px solid var(--rule); }
+.pbhead { display: grid; grid-template-columns: 9em minmax(0, 1fr) auto; gap: 12px; align-items: baseline; }
+.pbhead b { font: 700 12px var(--mono); color: var(--accent); } .pb .same b { color: var(--faint); } .pb .refused b, .pb .hand b, .pb .ask b { color: var(--warn); }
+.pbhead .go { padding: 0; min-height: 0; font: 17px var(--serif); } .pbhead .pbf { font: 12px var(--mono); color: var(--faint); }
+.pb .why, .pb .yes, .pb details { margin: 4px 0 0 calc(9em + 12px); font-size: 14px; color: var(--soft); } .pb .yes { display: block; color: var(--ink); }
+.pb summary { cursor: pointer; font: 12px var(--mono); } .pb pre, .maint pre { font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--wash); padding: 10px; margin: 6px 0 0; }
+.pb pre .in { color: var(--ink); font-weight: 700; } .pb pre .out { color: var(--faint); text-decoration: line-through; }
+.pbnote { font: 16px/1.5 var(--serif); }
+@media (max-width: 700px) { .pbhead { grid-template-columns: 1fr; gap: 2px; } .pb .why, .pb .yes, .pb details { margin-left: 0; } }
+.sugg.at { right: auto; margin: 0; } .sugg.flat { position: static; margin: 8px 0; box-shadow: none; border: 0; max-height: none; }
+.sugg li.none { cursor: default; color: var(--soft); }
 .sugg li[aria-selected="true"] { background: var(--selbg); color: var(--selfg); }
 .sugg .g { flex: none; width: 1.1em; font: 700 15px var(--mono); color: var(--k, var(--faint)); }
 .sugg .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -16151,6 +16295,7 @@ function route() {
   if (h === "map" || h.startsWith("map/")) return showMap(h.slice(4));
   stopMap();
   if (h === "links") return showLinks();
+  if (h === "publish") return showPublish();
   if (h === "health" || h === "corpus") return showFramed(h);
   if (h === "practice") return showPractice();
   if (h.startsWith("r/")) return showRecord(h.slice(2));
@@ -16175,7 +16320,7 @@ function back() {
 /* ---------------------------------------------------------------- a record */
 function visible(f, coll, kind, form) {
   if (coll === "sources") {
-    if (["type", "name", "tags", "notes", "edges", "links"].includes(f.k)) return true;
+    if (["type", "name", "public", "tags", "notes", "edges", "links"].includes(f.k)) return true;
     const t = String(form.type || "outro").toLowerCase();
     return (BOOT.sfields[t] || BOOT.sfields["*"]).includes(f.k);
   }
@@ -16623,7 +16768,7 @@ async function looseNext() {
   S.looseBusy = true;
   try {
     const now = looseOn();
-    if (now && !now.rows.some(r => r.done)) await api("api/loose", {id: now.id});
+    if (now && !now.near && !now.rows.some(r => r.done)) await api("api/loose", {id: now.id});
     const j = await api("api/loose?" + new URLSearchParams({q: S.q, coll: S.coll}));
     S.dirty = false;
     if (!j.id) { S.loose = null; if (S.rec && !S.edit) renderRecord(); toast(j.message, 5000); return; }
@@ -16651,10 +16796,11 @@ function looseBanner(r) {
       x.rels.map(([k, l, out]) => `<option value="${esc(k + " " + (out ? 1 : 0))}"${x.rel === k && x.out === out ? " selected" : ""}>${esc(out ? l + " →" : "← " + l)}</option>`).join("") + `</select>` +
       `<input type="text" data-lo="why" data-i="${i}" value="${esc(x.why)}" aria-label="${esc(T("Reason"))}"><button class="btn" data-act="lo-tie" data-i="${i}">${esc(T("tie"))}</button></div></div>`;
   };
-  return `<div class="maint loose"><div class="lbl">${esc(T("Loose ends"))} · ${esc(T("{n} with something to go by, of {total} loose", {n: d.left, total: d.loose}))}` +
-    (S.tied ? " · " + esc(T("{n} tied now", {n: S.tied})) : "") + `</div>` +
+  return `<div class="maint loose"><div class="lbl">` + (d.near ? esc(T("What it may be tied to")) :
+      `${esc(T("Loose ends"))} · ${esc(T("{n} with something to go by, of {total} loose", {n: d.left, total: d.loose}))}`) +
+    (S.tied && !d.near ? " · " + esc(T("{n} tied now", {n: S.tied})) : "") + `</div>` +
     (d.rows.length ? d.rows.map(row).join("") : `<div class="lo"><span></span><span>${esc(T("Nothing else to go by here."))}</span></div>`) +
-    `<button class="btn" data-act="loose">${esc(d.rows.some(x => x.done) ? T("next") : T("later"))} (l)</button> <button class="btn quiet" data-act="lo-x">${esc(T("stop"))}</button></div>`;
+    (d.near ? "" : `<button class="btn" data-act="loose">${esc(d.rows.some(x => x.done) ? T("next") : T("later"))} (l)</button> `) + `<button class="btn quiet" data-act="lo-x">${esc(T("stop"))}</button></div>`;
 }
 function looseShow() { if (LB.on) lbFetch(); showRecord(S.rec.id); }
 async function looseTie(i) {
@@ -18630,6 +18776,9 @@ function renderRecord(changed) {
   if (r.out.length) out.push(sec(T("Links"), `<ul class="links">${r.out.map(a => goItem(a, true)).join("")}</ul>`, "edges")
     .replace('class="sec"', ch.has("edges") ? 'class="sec changed"' : 'class="sec"'));
   if (r.in.length) out.push(sec(T("Cited by"), `<ul class="links">${r.in.map(a => goItem(a, false)).join("")}</ul>`));
+  if (r.mentions && r.mentions.length) out.push(sec(T("Mentioned in"), `<ul class="links">${r.mentions.map(a => goItem(a, false)).join("")}</ul>`));
+  if (r.coll !== "corpus" && r.coll !== "res" && !(S.loose && S.loose.id === r.id))
+    out.push(`<div class="sec"><button class="btn quiet" data-act="near">${esc(T("What it may be tied to"))} (t)</button></div>`);
   if (r.skills && r.skills.length) out.push(sec(T("Skills"), `<ul class="links">${r.skills.map(k =>
     `<li><a class="go" href="skills#${encodeURIComponent(k.id)}"><span class="rel">${esc(k.level)}</span>${esc(k.name)}</a></li>`).join("")}</ul>`));
   out.push(sec(T("Observations") + (r.observed ? " · " + r.observed : ""), obsHtml(r)));
@@ -18643,6 +18792,7 @@ function renderRecord(changed) {
                             `<button class="btn quiet" data-act="monads">${esc(T("Monads"))}</button>` +
                             `<button class="btn quiet" data-act="graph">${esc(T("Graph"))}</button>` +
                             (geo ? `<button class="btn quiet" data-act="map">${esc(T("Map"))}</button>` : "") +
+                            (f.public && BOOT.local ? `<button class="btn quiet" data-act="publish">${esc(T("Publish"))}</button>` : "") +
                             (r.proposal ? `<button class="btn primary" data-act="sign">${esc(T("Sign"))}</button>` : "") +
                             `<button class="btn" data-act="edit">${esc(T("Edit"))}</button>`) +
     `<div class="card">${out.join("")}</div>`;
@@ -18765,9 +18915,10 @@ function inputHtml(fd, v) {
   const cls = fd.w === "md" ? "prose" : "code";
   const box = `<textarea class="f ${cls}" id="${id}" name="${fd.k}" rows="${fd.w === "md" ? 8 : 2}" ` +
               `spellcheck="${fd.w === "md"}">${esc(v)}</textarea>`;
-  // LINKS: the list of suggestions right under it (sgLook), empty and hidden until a word is typed
-  return fd.k !== "edges" ? box : box +
-    `<ul class="sugg" id="sg-edges" role="listbox" aria-label="${esc(T("Suggestions"))}" hidden></ul>`;
+  // the list of suggestions (sgLook), empty and hidden until it is wanted: right under LINKS, and
+  // at the caret in a long text, where [[ asks for it
+  return fd.k !== "edges" && fd.w !== "md" ? box : box +
+    `<ul class="sugg${fd.w === "md" ? " at" : ""}" id="sg-${fd.k}" role="listbox" aria-label="${esc(T("Suggestions"))}" hidden></ul>`;
 }
 function autosize(t) { t.style.height = "auto"; t.style.height = (t.scrollHeight + 2) + "px"; }
 function renderEdit() {
@@ -18821,7 +18972,9 @@ function startNew(coll, kind) {
   if (coll === "entries") form.status = "attested";
   if (coll === "people") form.org = kind === "org" ? "org" : "";
   const q = S.q.trim();
-  if (q && !/[:^]/.test(q)) form.name = q;
+  if (S.newName) form.name = S.newName;
+  else if (q && !/[:^]/.test(q)) form.name = q;
+  S.newName = "";
   S.edit = form; S.dirty = false; S.sel = null;
   markSel();
   renderEdit();
@@ -18935,6 +19088,25 @@ function sgWord(line, col) {
   while (i < n && wc(line[i])) i++;
   return s2 < col && col <= i ? ["to", s2, i] : null;
 }
+function sgWiki(line, col) {
+  // in a long text: what was typed after the last [[ before the caret, until it is closed or a | says the words
+  const a = line.lastIndexOf("[[", col - 1);
+  if (a < 0 || a + 2 > col) return null;
+  const t = line.slice(a + 2, col);
+  return /[\]|]/.test(t) || t.length > 80 ? null : ["wiki", a + 2, col];
+}
+function sgCaretBox(ta, at) {
+  // where a place of a textarea's text is drawn, inside it: the same text, set the same way, measured
+  const st = getComputedStyle(ta), d = document.createElement("div"), m = document.createElement("span");
+  for (const k of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "paddingTop", "paddingLeft",
+                   "paddingRight", "borderTopWidth", "borderLeftWidth", "borderRightWidth", "tabSize", "textIndent"]) d.style[k] = st[k];
+  Object.assign(d.style, {position: "absolute", visibility: "hidden", whiteSpace: "pre-wrap", overflowWrap: "break-word", borderStyle: "solid",
+                          borderBottomWidth: 0, boxSizing: "border-box", width: ta.offsetWidth + "px", top: 0, left: 0});
+  d.textContent = ta.value.slice(0, at); m.textContent = "\u200b"; d.appendChild(m); ta.parentNode.appendChild(d);
+  const got = {x: m.offsetLeft, y: m.offsetTop + m.offsetHeight};
+  d.remove();
+  return got;
+}
 // the server counts characters (code points), the page UTF-16 units: the same but past U+FFFF
 function sgCp(s, i) { return Array.from(s.slice(0, i)).length; }
 function sgU16(s, n) { return Array.from(s).slice(0, n).join("").length; }
@@ -18946,7 +19118,7 @@ function sgAt(ta) {
   if (pos == null) return null;
   const ls = pos ? v.lastIndexOf("\n", pos - 1) + 1 : 0, le = v.indexOf("\n", pos);
   const line = v.slice(ls, le < 0 ? v.length : le), col = pos - ls;
-  let w = sgWord(line, col);
+  let w = ta.classList.contains("prose") ? sgWiki(line, col) : sgWord(line, col);
   if (w && a < ls + w[1]) w = null;
   return {v, pos, ls, line, col, w};
 }
@@ -18969,8 +19141,8 @@ function sgSoon(ta) {
   clearTimeout(SG.job);
   SG.job = null;
   SG.held = false;
-  const at = sgAt(ta), w = at && at.w;
-  if (!w || w[1] === w[2]) { sgClose(); return; }    // no word under the caret, or an empty one
+  const at = sgAt(ta), w = at && at.w, wiki = w && w[0] === "wiki";
+  if (!w || (w[1] === w[2] && !wiki)) { sgClose(); return; }    // no word under the caret, or an empty one
   if (sgShown() && !sgSame(at)) sgClose();           // another word: its list comes with its answer
   SG.ta = ta;
   SG.job = setTimeout(() => sgLook(ta), SG_WAIT);
@@ -18978,11 +19150,15 @@ function sgSoon(ta) {
 async function sgLook(ta) {
   SG.job = null;
   const at = sgAt(ta), w = at && at.w;
-  if (!ta.isConnected || document.activeElement !== ta || !w || w[1] === w[2]) { sgClose(); return; }
+  const wiki = w && w[0] === "wiki";
+  if (!ta.isConnected || document.activeElement !== ta || !w || (w[1] === w[2] && !wiki)) { sgClose(); return; }
   const seq = ++SG.seq;
   let j;
   try {
-    j = await api("api/suggest?" + new URLSearchParams({id: (S.rec && S.rec.id) || "", line: at.line,
+    if (wiki) {
+      j = await api("api/find?" + new URLSearchParams({id: (S.rec && S.rec.id) || "", q: at.line.slice(w[1], w[2])}));
+      Object.assign(j, {part: "wiki", start: sgCp(at.line, w[1]), end: sgCp(at.line, w[2])});
+    } else j = await api("api/suggest?" + new URLSearchParams({id: (S.rec && S.rec.id) || "", line: at.line,
                                                          col: sgCp(at.line, at.col)}));
   } catch (e) { if (seq === SG.seq) sgClose(); return; }
   // dropped: another look began, or the text changed meanwhile
@@ -19009,7 +19185,12 @@ function sgRender() {
   if (!ul || !ul.classList.contains("sugg")) return;
   SG.ul = ul;
   ul.textContent = "";
-  const letters = SG.word.part === "to";
+  if (ul.classList.contains("at")) {              // at the line being written, kept inside the field
+    const p = sgCaretBox(ta, SG.word.ls + SG.word.s), w = Math.min(460, ta.offsetWidth);
+    ul.style.top = ta.offsetTop + p.y + "px"; ul.style.width = w + "px";
+    ul.style.left = ta.offsetLeft + Math.max(0, Math.min(p.x - 12, ta.offsetWidth - w)) + "px";
+  }
+  const letters = SG.word.part !== "rel";
   SG.items.forEach((it, i) => {
     const li = document.createElement("li");
     li.setAttribute("role", "option");
@@ -19034,6 +19215,7 @@ function sgRender() {
   ul.onmousemove = sgHover;
   sgMark();
   ul.hidden = false;
+  if (ul.classList.contains("at")) ul.scrollIntoView({block: "nearest"});
 }
 function sgMark() {
   if (SG.ul) Array.from(SG.ul.children).forEach((li, i) => li.setAttribute("aria-selected", String(i === SG.cur)));
@@ -19061,7 +19243,8 @@ function sgPick(i, tap) {
     sgClose();
     return false;
   }
-  const s = at.ls + w[1], e = at.ls + w[2], text = it.value + " ";
+  const wiki = w[0] === "wiki", shut = wiki && at.v.startsWith("]]", at.ls + w[2]);
+  const s = at.ls + w[1], e = at.ls + w[2] + (shut ? 2 : 0), text = it.value + (wiki ? "]]" : " ");
   const want = at.v.slice(0, s) + text + at.v.slice(e);
   sgClose();
   ta.focus();
@@ -19107,6 +19290,145 @@ function sgPress(on) {
 /* ---------------------------------------------------------------- sheets */
 function openSheet(html) { $("#sheetPanel").innerHTML = html; $("#sheet").hidden = false; }
 function closeSheet() { $("#sheet").hidden = true; if (G.on) G.selLink = null; }
+/* publishing: what is marked PUBLIC against what the site has. Nothing is
+   written before the button, nothing leaves this computer after it. */
+const PB = {site: "", items: [], agreed: new Set(), wrote: null};
+async function showPublish() {
+  document.body.classList.add("open");
+  S.rec = null; S.edit = null;
+  document.title = T("Publish") + " · Kustos";
+  PB.wrote = null; PB.agreed.clear();
+  try { Object.assign(PB, await api("api/publish")); pbRender(); toTop(); }
+  catch (e) { $("#rec").innerHTML = head() + `<div class="card"><h1 class="title">${esc(T("Publish"))}</h1><p class="pbnote">${esc(e.message)}</p></div>`; }
+}
+const pbGoes = it => ["new", "changed", "remove"].includes(it.what) || (["hand", "ask"].includes(it.what) && PB.agreed.has(it.id));
+function pbRender() {
+  const what = {new: T("new"), changed: T("changed"), same: T("the same"), remove: T("to remove"), hand: T("changed by hand"),
+                ask: T("to confirm"), refused: T("refused")}, n = PB.items.filter(pbGoes).length, w = PB.wrote;
+  const order = it => ["new", "changed", "remove", "hand", "ask", "refused", "same"].indexOf(it.what);
+  const row = it => `<li class="${it.what}"><div class="pbhead"><b>${esc(what[it.what])}</b>` +
+    (/^[ns]_/.test(it.id) && !it.gone ? `<button class="go" data-act="open" data-id="${esc(it.id)}">${esc(it.title)}</button>` : `<span class="go">${esc(it.title)}</span>`) +
+    `<span class="pbf">${esc(it.file)}</span></div>` + (it.why ? `<div class="why">${esc(it.why)}</div>` : "") +
+    (["hand", "ask"].includes(it.what) ? `<label class="yes"><input type="checkbox" data-pb="${esc(it.id)}"${PB.agreed.has(it.id) ? " checked" : ""}> ` +
+      `${esc(it.gone ? T("remove it all the same") : it.what === "hand" ? T("write Kustos's over it") : T("publish it all the same"))}</label>` : "") +
+    (it.show.length ? `<details><summary>${esc(it.what === "new" ? T("the page") : T("what changes"))}</summary><pre>` +
+      it.show.map(([k, t]) => `<span class="${k === "+" ? "in" : k === "-" ? "out" : ""}">${esc(k ? k + " " + t : t)}</span>`).join("\n") + `</pre></details>` : "") + `</li>`;
+  $("#rec").innerHTML = head(`<button class="btn" data-act="pb-see">${esc(T("See the site"))}</button>` +
+      `<button class="btn primary" data-act="pb-go"${n ? "" : " disabled"}>${esc(T("Write to the site ({n})", {n}))}</button>`) +
+    `<div class="card"><h1 class="title">${esc(T("Publish"))}</h1><div class="sub">${esc(PB.site)}</div>` +
+    (w ? `<div class="maint${w.ok ? " loose" : ""}"><div class="lbl">${esc(T("{n} written.", {n: w.done.length}))} ${esc(w.ok ? T("The site's check passed.") : T("The site's check did not pass:"))}</div>` +
+      (w.ok ? `<p class="pbnote">${esc(T("Look at it, then send it yourself, in the site's folder:"))} <code>python montar.py enviar</code></p>` : `<pre>${esc(w.check)}</pre>`) + `</div>` : "") +
+    (PB.items.length ? `<ul class="pb">${PB.items.slice().sort((a, b) => order(a) - order(b)).map(row).join("")}</ul>` :
+      `<p class="pbnote">${esc(T("Nothing is marked PUBLIC."))} ${esc(T("Mark a draft or one of your works, on its card, and it shows here."))}</p>`) + `</div>`;
+}
+async function pbGo(b) {
+  b.disabled = true;
+  try { Object.assign(PB, await api("api/publish", {agreed: Array.from(PB.agreed)})); PB.agreed.clear(); pbRender(); toTop(); }
+  catch (e) { toast(e.message, 6000); b.disabled = false; }
+}
+async function pbSee() {
+  toast(T("Building the site…"), 4000);
+  try { await api("api/publish/preview", {}); } catch (e) { toast(e.message, 6000); }
+}
+document.addEventListener("change", e => {
+  const id = e.target.dataset && e.target.dataset.pb;
+  if (id) { if (e.target.checked) PB.agreed.add(id); else PB.agreed.delete(id); pbRender(); }
+});
+async function cardsSheet() {
+  let j;
+  try { j = await api("api/cards"); } catch (e) { toast(e.message, 5000); return; }
+  openSheet(`<div class="lbl">${esc(T("Cards for Obsidian"))}</div><p class="pbnote">${esc(T("One markdown file for each person, word and source, in {folder}, for Obsidian to search, link and list. Health and the things of the house stay out. They are copies to read: write in Kustos, or in the drafts.", {folder: j.folder}))}</p>` +
+    `<div class="grid"><button class="btn primary" data-act="cards-go" data-on="1">${esc(j.on ? T("Write them again") : T("Make the cards"))}</button>` +
+    (j.on ? `<button class="btn danger" data-act="cards-go" data-on="">${esc(T("Take them away"))}</button>` : "") + `</div>`);
+}
+async function cardsGo(b) {
+  b.disabled = true;
+  try { const j = await api("api/cards", {on: !!b.dataset.on}); closeSheet(); toast(j.message, 7000); }
+  catch (e) { toast(e.message, 6000); b.disabled = false; }
+}
+
+/* the switcher (Ctrl+O, as Obsidian's): a few letters and Enter open any
+   record, from anywhere; with nothing typed, the last visited; Shift+Enter
+   makes a draft of what was typed. */
+const SW = {items: [], cur: 0, seq: 0, job: null};
+function swOpen() {
+  openSheet(`<input class="f" id="sw" type="text" autocomplete="off" spellcheck="false" aria-label="${esc(T("Go to"))}" ` +
+    `placeholder="${esc(T("Go to: a few letters of any record"))}"><ul class="sugg flat" id="swlist" role="listbox"></ul>` +
+    `<div class="hint">${esc(T("Enter opens it · Shift+Enter makes a draft with this title"))}</div>`);
+  $("#sw").focus();
+  swLook();
+}
+async function swLook() {
+  const seq = ++SW.seq, el = $("#sw");
+  let j;
+  try { j = await api("api/find?" + new URLSearchParams({q: el ? el.value : ""})); }
+  catch (e) { toast(e.message, 4000); return; }
+  if (seq !== SW.seq || !$("#swlist")) return;
+  SW.items = j.items; SW.cur = 0;
+  swDraw();
+}
+function swDraw() {
+  $("#swlist").innerHTML = SW.items.map((it, i) => `<li role="option" data-act="sw-pick" data-i="${i}" aria-selected="${i === SW.cur}">` +
+    `<b class="g"${BOOT.mono ? "" : ` style="--k:${esc(BOOT.kindColours[it.kind] || BOOT.linkColours.other)}"`}>${esc(BOOT.glyph[it.kind] || "")}</b>` +
+    `<span class="t">${esc(it.label)}</span><span class="h">${esc(it.hint)}</span></li>`).join("") ||
+    `<li class="none">${esc(T("Nothing found."))}</li>`;
+}
+function swPick(i, make) {
+  const it = SW.items[i], name = ($("#sw") || {value: ""}).value.trim();
+  if (make || !it) { if (name) { closeSheet(); newDraft(name); } return; }
+  closeSheet();
+  S.fromList = true;
+  go("r/" + it.id);
+}
+function newDraft(name) {                        // a draft begun from a title: the switcher's, or a [[link]] to nothing yet
+  S.newName = name;
+  go("new/notes/note");
+}
+document.addEventListener("input", e => { if (e.target.id === "sw") { clearTimeout(SW.job); SW.job = setTimeout(swLook, 90); } });
+document.addEventListener("keydown", e => {
+  if (e.target.id !== "sw" || e.isComposing) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    SW.cur = Math.max(0, Math.min(SW.items.length - 1, SW.cur + (e.key === "ArrowDown" ? 1 : -1))); swDraw();
+  } else if (e.key === "Enter") { clearTimeout(SW.job); swPick(SW.cur, e.shiftKey); }
+  else return;
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+/* what an open record may be tied to (Kin, on the server), loose or not: the
+   rows of the loose ends, for this one alone */
+async function nearOpen() {
+  const id = S.rec.id, slow = setTimeout(() => toast(T("Looking through the texts…"), 6000), 400);
+  try {
+    const j = await api("api/loose?" + new URLSearchParams({id}));
+    clearTimeout(slow); $("#toast").classList.remove("on");
+    if (!S.rec || S.rec.id !== id) return;
+    if (!j.id) { toast(j.message, 4000); return; }
+    S.loose = j;
+    renderRecord();
+    $(".loose").scrollIntoView({block: "nearest"});
+  } catch (e) { clearTimeout(slow); toast(e.message, 5000); }
+}
+/* the page looked at again: what changed meanwhile, in Obsidian or by
+   Syncthing, comes in. A card being edited is left alone (Save says so). */
+let lookAt = "", lookBusy = false;
+async function look() {
+  if (document.hidden || lookBusy) return;
+  lookBusy = true;
+  try {
+    const j = await api("api/look"), was = lookAt;
+    lookAt = j.stamp;
+    if (!was || was === j.stamp) return;
+    loadList(false, true);
+    if (S.rec && S.rec.id && !S.edit) {
+      const r = await api("api/record?id=" + encodeURIComponent(S.rec.id)), y = [window.scrollY, $("#recpane").scrollTop];
+      if (S.rec && S.rec.id === r.id && !S.edit && JSON.stringify(r) !== JSON.stringify(S.rec)) {
+        S.rec = r; renderRecord(); window.scrollTo(0, y[0]); $("#recpane").scrollTop = y[1];
+      }
+    }
+  } catch (e) { /* asleep, or the record is gone: the next click says so */ }
+  finally { lookBusy = false; }
+}
+window.addEventListener("focus", look);
+document.addEventListener("visibilitychange", look);
 function newSheet() {
   openSheet(`<span class="lbl">${esc(T("Choose what to create"))}</span><div class="grid">` +
     BOOT.new.map(([c, k]) => `<button class="btn" data-act="mk" data-coll="${c}" data-kind="${k}">` +
@@ -20775,7 +21097,14 @@ function pathFlow() {
 /* ---------------------------------------------------------------- events */
 document.addEventListener("click", e => {
   const wl = e.target.closest(".wl");
-  if (wl) { search(wl.textContent.trim()); return; }
+  if (wl) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return;       // the browser's own: another tab
+    e.preventDefault();
+    if (!$("#reader").hidden) readClose();
+    S.fromList = true;
+    if (wl.dataset.id) go("r/" + wl.dataset.id); else newDraft(wl.dataset.to);
+    return;
+  }
   const b = e.target.closest("[data-act]");
   if (!b) return;
   const act = b.dataset.act;
@@ -20902,6 +21231,14 @@ document.addEventListener("click", e => {
   else if (act === "obs-del") observeDelete(b.dataset.id);
   else if (act === "sign") signProposal();
   else if (act === "sg-pick") { sgPick(+b.dataset.i, true); sgPress(false); }
+  else if (act === "sw-pick") swPick(+b.dataset.i);
+  else if (act === "sw") { menuShut(); swOpen(); }
+  else if (act === "near") nearOpen();
+  else if (act === "publish") { menuShut(); S.fromList = true; go("publish"); }
+  else if (act === "pb-go") pbGo(b);
+  else if (act === "pb-see") pbSee();
+  else if (act === "cards") { menuShut(); cardsSheet(); }
+  else if (act === "cards-go") cardsGo(b);
 });
 document.addEventListener("focusin", e => { if (e.target.id === "ob-crit") obsFillCriteria(); });
 // a field of the card: a click on its name, or two on what it says, edits it there
@@ -20941,7 +21278,7 @@ document.addEventListener("input", e => {
   S.dirty = true;
   if (t.tagName === "TEXTAREA") autosize(t);
   if (t.name === "type" || t.name === "ctype") revisible();
-  if (t.id === "f-edges") sgSoon(t);
+  if (t.id === "f-edges" || t.classList.contains("prose")) sgSoon(t);
 });
 document.addEventListener("change", e => {
   const t = e.target;
@@ -20953,7 +21290,17 @@ document.addEventListener("change", e => {
   }
 });
 document.addEventListener("keydown", e => {
-  if (sgKey(e)) return;                 // the list of suggestions in LINKS, while it is shown
+  if (sgKey(e)) return;                 // the list of suggestions, while it is shown
+  const ta = e.target;
+  if (e.key === "[" && ta.classList && ta.classList.contains("prose") && ta.selectionEnd > ta.selectionStart) {
+    // [ around what is selected, as in Obsidian: twice, and it is a [[link]]
+    const a = ta.selectionStart, b = ta.selectionEnd, t = "[" + ta.value.slice(a, b) + "]";
+    e.preventDefault();
+    if (!document.execCommand("insertText", false, t)) { ta.setRangeText(t, a, b, "end"); ta.dispatchEvent(new Event("input", {bubbles: true})); }
+    ta.setSelectionRange(a + 1, b + 1);
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "o") { e.preventDefault(); swOpen(); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "");
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
     if (S.edit) { e.preventDefault(); save(false); }
@@ -20980,6 +21327,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "d") { dustOff(); return; }
   if (e.key === "m") { maintain(); return; }
   if (e.key === "l") { looseNext(); return; }
+  if (e.key === "t" && S.rec && S.rec.id && !S.edit) { nearOpen(); return; }
   if (e.key === "o") { if (LB.on) lbLeave(); else lbEnter(); return; }
   if (e.key === "j" || e.key === "k") { stepRecord(e.key === "j" ? 1 : -1); return; }
   if (e.key === "g") { gotoNumber(); return; }
@@ -21025,12 +21373,12 @@ const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
   [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["loose", T("Loose ends")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
-               ...(BOOT.local ? [["checkpoint", T("Checkpoint…")]] : []), ["-"],
+               ...(BOOT.local ? [["checkpoint", T("Checkpoint…")], ["-"], ["publish", T("Publish…")], ["cards", T("Cards for Obsidian…")]] : []), ["-"],
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
                ["health", T("Health report")], ["corpus", T("Body map")], ["@skills", T("Skills")]]],
-  [T("View"), [["office", T("Office")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
+  [T("View"), [["sw", T("Go to…")], ["office", T("Office")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
                ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
                ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
   [T("Help"), [["keys", T("Shortcuts")]]],
@@ -21059,7 +21407,7 @@ function menuShut() {
 document.addEventListener("click", e => { if (!e.target.closest('[data-act="mb"]')) menuShut(); }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#menudrop").hidden) { menuShut(); e.stopImmediatePropagation(); } }, true);
 function keysSheet() {
-  const k = [["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
+  const k = [["Ctrl+O", T("go to any record, or make a draft")], ["[[", T("in a text: link a record as you write")], ["t", T("what the open record may be tied to")], ["/", T("search")], ["n", T("new record")], ["e", T("edit the card")], ["r", T("read the long texts")],
              ["j k", T("the next or the previous record")], ["g", T("Go to register number:")],
              ["m", T("Maintenance")], ["l", T("Loose ends")], ["1–9 u", T("loose ends: tie that row, undo the last")], ["o", T("the office, or back to the list")],
              ["← → ↑ ↓ q w", T("in the office: choose, turn the room")], ["[ ]", T("in the office: the drawer or the piece beside")],
@@ -21098,6 +21446,7 @@ deskPlace();
 DESK.addEventListener("change", deskPlace);
 loadList(false);
 route();
+look();
 setInterval(() => { api("api/ping").catch(() => {}); }, 20000);
 </script>
 </body>
@@ -24539,21 +24888,28 @@ class MarkdownKeys:
 
 
 def md_inline(text):
-    """Inline markdown to HTML: code, bold, italic, links."""
+    """Inline markdown to HTML: code, bold, italic, links. A [[link]] is a span
+    with its target in data-to, which the page makes live (web_md)."""
     import html
-    out, parts = [], re.split(r"(`[^`\n]+`)", text)
+    out, parts, wikis = [], re.split(r"(`[^`\n]+`)", text), []
+
+    def wiki(m):
+        to = " ".join(m.group(1).split())
+        said = (m.group(2) or "").strip()
+        wikis.append(f'<span class="wl" data-to="{html.escape(to)}"{"" if said else " data-bare"}>'
+                     f'{html.escape(said or to)}</span>')
+        return f"\x00{len(wikis) - 1}\x00"
+
     for part in parts:
         if part.startswith("`") and part.endswith("`") and len(part) > 1:
             out.append("<code>" + html.escape(part[1:-1]) + "</code>")
             continue
-        s_ = html.escape(part)
+        s_ = html.escape(WIKI_RE.sub(wiki, part.replace("\x00", "")))
         s_ = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: "<strong>" + (m.group(1) or m.group(2)) + "</strong>", s_)
         s_ = re.sub(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?!\*)", r"<em>\1</em>", s_)
-        s_ = re.sub(r"\[\[([^\]|]+)\|([^\]]+)\]\]", r'<span class="wl">\2</span>', s_)
-        s_ = re.sub(r"\[\[([^\]]+)\]\]", r'<span class="wl">\1</span>', s_)
         s_ = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r'<a href="\2">\1</a>', s_)
         out.append(s_)
-    return "".join(out)
+    return re.sub("\x00(\\d+)\x00", lambda m: wikis[int(m.group(1))], "".join(out))
 
 
 def md_to_html(text):
@@ -31393,7 +31749,8 @@ GRAPH_PIXELS = {"c": ("...", ".##", "#..", ".##", "..."), "f": (".##", "###", ".
 def graph_adjacency(data):
     """The links as an undirected graph, only between records that exist:
     {id: {neighbour: [(rel, from), ...]}}. Several links between the same two
-    records are one line carrying all their rels."""
+    records are one line carrying all their rels; a [[link]] in a text is one
+    too (MENTIONS)."""
     idx = by_id(data)
     adj = {}
     for a in data.get("edges", []):
@@ -31403,6 +31760,12 @@ def graph_adjacency(data):
         rel = (a.get("rel", ""), f)
         adj.setdefault(f, {}).setdefault(t, []).append(rel)
         adj.setdefault(t, {}).setdefault(f, []).append(rel)
+    typed = {(f, t) for f, nb in adj.items() for t in nb}
+    for f, tos in mentions_of(data).items():        # a [[link]] in a text, where no typed link says more
+        for t in tos:
+            if (f, t) not in typed:
+                adj.setdefault(f, {}).setdefault(t, []).append((MENTIONS, f))
+                adj.setdefault(t, {}).setdefault(f, []).append((MENTIONS, f))
     return adj
 
 
@@ -36014,6 +36377,15 @@ def web_loose(data, q, coll):
     return {"id": ids[0], "rows": loose_rows(data, ids[0]), "left": len(ids), "loose": loose}
 
 
+def web_near(data, rid):
+    """What an open record may be tied to, loose or not."""
+    web_prepare(data)
+    rid = canon(data, rid)
+    rows = loose_rows(data, rid)
+    return {"id": rid, "rows": rows, "near": True} if rows else \
+        {"id": None, "message": tr("Nothing else to go by here.")}
+
+
 def web_loose_write(body):
     """What the page says of a loose record: put off, a pair refused, or the
     missing record to make. (A link is written as any other: /api/link.)"""
@@ -36028,6 +36400,714 @@ def web_loose_write(body):
     key = ref("id") if not ref("no") else ref("id") + "|make" if ref("no") == "make" else pair_key(ref("id"), ref("no"))
     seen_write({key: NOW()}, what="loose")
     return {"ok": True}
+
+
+# ================================================================ mentions
+#
+# A [[link]] in a text is a link, as in Obsidian: [[id|words]], [[Title]] or
+# [[Title|words]], in the NOTES of any record or a draft's text. It lives in
+# the text alone: nothing of it goes into `edges`, and taken out of the text it
+# is gone. What it names is looked for here, for the page's texts, for
+# "Mentioned in" and for what goes by links (graph_adjacency: the graphs, the
+# path finder, the office, the loose ends), as the type MENTIONS.
+
+MENTIONS = "mentions"
+WIKI_RE = re.compile(r"\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]*))?\]\]")
+MENTION_RANK = {"note": 0, "concept": 1, "person": 2, "source": 3, "form": 4}  # who answers to a name several have
+_MENTIONS = {"names": (None, None), "links": (None, None)}
+
+
+def record_text(rec):
+    """The long text of a record, where its [[links]] are read."""
+    if kind_of(rec) == "note":
+        return rec["_body"] if "_body" in rec else note_body(rec)
+    return rec.get("notes_raw") or rec.get("notes") or ""
+
+
+def mention_key(data):
+    stamp = _disk_stamp()
+    return stamp, id(data) if stamp is None else 0, tuple(len(data[c]) for c in COLLS), \
+        tuple(note_mtime(n) for n in data["notes"])
+
+
+def mention_names(data):
+    """{a name or alias, no case: the id it stands for}. Of several records of
+    one name the kind decides (MENTION_RANK: a draft first, as its name is a
+    file's, which is what Obsidian opens); two of a kind leave it open, ""."""
+    key = mention_key(data)
+    if _MENTIONS["names"][0] == key:
+        return _MENTIONS["names"][1]
+    names, rank = {}, {}
+    for c in COLLS:
+        for r in data[c]:
+            if r["id"].startswith("__"):
+                continue
+            w = MENTION_RANK.get(kind_of(r), 5)
+            also = note_aliases_of(r) if c == "notes" else \
+                [a.get("name") if isinstance(a, dict) else a for a in r.get("aliases") or []]
+            for i, name in enumerate([r.get("name")] + also):
+                k, x = " ".join(str(name or "").split()).casefold(), w + (10 if i else 0)
+                if k and x <= rank.get(k, 99):
+                    names[k] = "" if x == rank.get(k) and names[k] != r["id"] else r["id"]
+                    rank[k] = x
+    _MENTIONS["names"] = (key, names)
+    return names
+
+
+def mention_finder(data):
+    """A function from what stands before the | of a [[link]] to the id of the
+    record it names, or "". An id, also one a record had before; a name; and,
+    as Obsidian writes them, a name with #heading or ^block, or a file's path."""
+    idx, names = by_id(data), mention_names(data)
+
+    def find(target):
+        t = " ".join(str(target).split())
+        base = re.split(r"[#^]", t)[0].strip()
+        for x in dict.fromkeys((t, base, re.sub(r"\.md$", "", base.rsplit("/", 1)[-1]))):
+            rid = canon(data, x) if x else ""
+            rid = rid if rid in idx else names.get(x.casefold(), "")
+            if rid:
+                return rid
+        return ""
+    return find
+
+
+def mentions_of(data):
+    """{id: [ids its text links to]}, kept until the base or a draft changes."""
+    key = mention_key(data)
+    if _MENTIONS["links"][0] == key:
+        return _MENTIONS["links"][1]
+    find, out = None, {}
+    for c in COLLS:
+        for r in data[c]:
+            text = record_text(r)
+            if "[[" in text:
+                find = find or mention_finder(data)
+                to = [t for t in dict.fromkeys(find(m.group(1)) for m in WIKI_RE.finditer(text)) if t and t != r["id"]]
+                if to:
+                    out[r["id"]] = to
+    _MENTIONS["links"] = (key, out)
+    return out
+
+
+def mentioned_in(data, rid):
+    """The records whose text links to this one, where no typed link says it."""
+    typed = {e.get("from") for e in edges_to(data, rid)}
+    return [f for f, tos in mentions_of(data).items() if rid in tos and f not in typed]
+
+
+def mention_write(rec, data):
+    """What goes between the brackets for a record: a draft by its title, the
+    others by their id and the words read in the text -- a source's as ABNT
+    cites it, (WIENER, 1948)."""
+    if kind_of(rec) == "note":
+        return rec.get("name") or rec["id"]
+    words = cite(rec, "abnt-autor-data", data) if kind_of(rec) == "source" else rec.get("name") or ""
+    return rec["id"] + "|" + " ".join(re.sub(r"[\[\]|]", " ", words).split())
+
+
+def mention_suggestions(rid, q, limit=8):
+    """The records a text's [[ offers for what follows it, and those the
+    switcher (Ctrl+O) finds: every word in the name, an alias or the id; those
+    that start with it first, then by a word's start; of equals the words of a
+    language last. With nothing typed, the last visited. Reads only."""
+    from heapq import nsmallest
+    data = _web_suggest_data()
+    rows, words = _suggest_table(data)["rows"], sort_key(" ".join(str(q or "").split()))[0].split()
+    idx = by_id(data)
+    if not words:
+        seen = seen_read()
+        near = sorted((r for r in seen if r in idx and r != rid), key=lambda r: seen[r], reverse=True)[:limit]
+        got = sorted((r for r in rows if r[0] in near), key=lambda r: near.index(r[0]))
+    else:
+        whole, hits = " ".join(words), []
+        for row in rows:
+            if row[0] == rid or not all(w in row[4] for w in words):
+                continue
+            starts = row[2].startswith(whole) or row[3].startswith(whole)
+            group = 0 if starts else 1 if (" " + whole) in row[4].replace("\n", " ") else 2
+            hits.append((group + (0.5 if row[6] == "form" else 0), row[5], row))
+        got = [row for _g, _k, row in nsmallest(limit, hits, key=lambda h: (h[0], h[1]))]
+    return {"items": [{"id": r[0], "label": r[1], "kind": r[6], "value": mention_write(idx[r[0]], data),
+                       "hint": one_liner(list_row_text(idx[r[0]], data)[1], 40)} for r in got]}
+
+
+# ================================================================ cards
+#
+# The records as Obsidian reads them: one small markdown file each, in
+# _kustos_cards/ beside the base -- people, words and sources, never health,
+# never the things of the house. The fields are properties, the links are
+# links, so Obsidian's own search, backlinks and tables work on them. A card
+# is named by the record's id, which never changes; its title is its alias.
+#
+# They are copies to read: Kustos writes them, 1.5 s after a save, and a change
+# typed into one is lost. The folder is there or it is not: `cards` makes it
+# (and tells Syncthing to leave it alone, for each machine makes its own),
+# `cards off` takes it away. What was written is remembered by its hash and the
+# file's time, per machine, so that only the cards that change are touched.
+
+CARDS_DIR = BASE / f"{STEM}_cards"
+CARD_FOLDERS = {"people": "people", "entries": "verba", "sources": "sources"}
+CARD_FIELDS = {"people": (), "entries": ("lang", "roman", "gloss"),
+               "sources": ("type", "authors", "date", "container", "publisher", "place", "doi", "isbn", "url")}
+CARDS_STATE = NOTE_CACHE_FILE.with_name(NOTE_CACHE_FILE.name.replace("notes-", "cards-"))
+CARDS_BASE = """# Kustos made this file once; change it as you like, it is not written again.
+filters:
+  and:
+    - kustos == "card"
+formulas:
+  record: link(file, title)
+properties:
+  formula.record:
+    displayName: record
+views:
+  - type: table
+    name: Sources
+    filters:
+      and:
+        - kind == "source"
+    order: [formula.record, authors, date, type, container, tags]
+  - type: table
+    name: Concepts
+    filters:
+      and:
+        - kind == "concept"
+    order: [formula.record, gloss, in_domain, tags]
+  - type: table
+    name: Words
+    filters:
+      and:
+        - kind == "form"
+    order: [formula.record, lang, gloss, expresses]
+  - type: table
+    name: People
+    filters:
+      and:
+        - or:
+            - kind == "person"
+            - kind == "org"
+    order: [formula.record, kind, tags]
+"""
+
+
+def card_words(text):
+    """Words that can stand inside a [[link]]."""
+    return " ".join(re.sub(r"[\[\]|#^]", " ", str(text or "")).split())
+
+
+def card_ref(rec, data, words=""):
+    """A record as a link in Obsidian; None for what has no card."""
+    c = coll_of(rec["id"])
+    if c == "notes":
+        name = Path(rec.get("file") or rec.get("name") or rec["id"]).stem
+        return f"[[{name}|{words}]]" if words and words != name else f"[[{name}]]"
+    return f"[[{rec['id']}|{card_words(words or label_any(rec, data))}]]" if c in CARD_FOLDERS else None
+
+
+def card_text(coll, rec, data, idx, find, out):
+    """A record's card."""
+    title = label_any(rec, data)
+    names = [title, rec.get("name")] + [a.get("name") if isinstance(a, dict) else a for a in rec.get("aliases") or []]
+    props = {"kustos": "card", "id": rec["id"], "title": title,
+             "aliases": list(dict.fromkeys(" ".join(str(n).split()) for n in names if n)),
+             "kind": "org" if rec.get("org") else kind_of(rec)}
+    if rec.get("reg_n"):
+        props["reg_n"] = rec["reg_n"]
+    props.update((k, rec[k]) for k in CARD_FIELDS[coll] if rec.get(k))
+    if rec.get("tags"):
+        props["tags"] = [re.sub(r"\s+", "-", t) for t in rec["tags"]]
+    if isinstance(rec.get("source"), str) and rec["source"] in idx:
+        props["source"] = card_ref(idx[rec["source"]], data) or ""
+    for e in out.get(rec["id"], ()):
+        to = card_ref(idx[e["to"]], data) if e.get("to") in idx else None
+        if to:
+            props.setdefault(str(e.get("rel") or "linked"), []).append(to)
+
+    def wiki(m):
+        rid, words = find(m.group(1)), (m.group(2) or "").strip()
+        if not rid:
+            return m.group(0)
+        return card_ref(idx[rid], data, words) or words or ("…" if m.group(1).strip() == rid else m.group(1))
+
+    head = [f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in props.items()]
+    body = [f"# {title}"]
+    if coll == "sources":
+        body.append("> " + cite(rec, "abnt", data))
+    if record_text(rec).strip():
+        body.append(WIKI_RE.sub(wiki, record_text(rec).strip()))
+    body.append(f"[{tr('open in Kustos')}](http://127.0.0.1:{WEB_PORT}/#r/{rec['id']})")
+    return "---\n" + "\n".join(head) + "\n---\n\n" + "\n\n".join(body) + "\n"
+
+
+def cards_on():
+    return CARDS_DIR.is_dir()
+
+
+def cards_refresh(data):
+    """Writes the cards that changed and takes away those of records that are
+    gone. Returns (written, taken away, all)."""
+    idx, find, out = by_id(data), mention_finder(data), {}
+    for e in data.get("edges", []):
+        out.setdefault(e.get("from"), []).append(e)
+    try:
+        state = marshal.loads(CARDS_STATE.read_bytes())
+    except (OSError, ValueError, EOFError, TypeError):
+        state = {}
+    there, now, wrote = {}, {}, 0
+    for folder in CARD_FOLDERS.values():
+        (CARDS_DIR / folder).mkdir(parents=True, exist_ok=True)
+        with os.scandir(CARDS_DIR / folder) as files:
+            for f in files:
+                if f.name.endswith(".md"):
+                    st = f.stat()
+                    there[f"{folder}/{f.name}"] = (st.st_mtime_ns, st.st_size)
+    for coll, folder in CARD_FOLDERS.items():
+        for rec in data[coll]:
+            if rec["id"].startswith("__") or not re.fullmatch(r"[\w.-]+", rec["id"]):
+                continue
+            rel, raw = f"{folder}/{rec['id']}.md", card_text(coll, rec, data, idx, find, out).encode("utf-8")
+            mark = hashlib.md5(raw).hexdigest()
+            if rel not in there or tuple(state.get(rel) or ()) != (mark,) + there[rel]:
+                path = CARDS_DIR / rel
+                path.write_bytes(raw)
+                st, wrote = path.stat(), wrote + 1
+                there[rel] = (st.st_mtime_ns, st.st_size)
+            now[rel] = (mark,) + there[rel]
+    gone = [rel for rel in there if rel not in now and rel in state]       # only what Kustos wrote
+    for rel in gone:
+        (CARDS_DIR / rel).unlink(missing_ok=True)
+    if not (CARDS_DIR / "Kustos.base").exists():
+        (CARDS_DIR / "Kustos.base").write_text(CARDS_BASE, encoding="utf-8", newline="\n")
+    if wrote or gone or len(state) != len(now):
+        CARDS_STATE.parent.mkdir(parents=True, exist_ok=True)
+        CARDS_STATE.write_bytes(marshal.dumps(now))
+    return wrote, len(gone), len(now)
+
+
+def syncthing_ignore(path):
+    """Tells Syncthing to leave a folder alone: one line, the first of the
+    .stignore of the folder it syncs. Each machine has its own .stignore. True
+    when the line is there; None when nothing here is synced."""
+    root = next((p for p in path.parents if (p / ".stfolder").exists()), None)
+    if root is None:
+        return None
+    file, line = root / ".stignore", "/" + path.relative_to(root).as_posix()
+    raw = file.read_bytes().decode("utf-8-sig") if file.exists() else ""
+    if line not in [x.strip() for x in raw.splitlines()]:
+        nl = "\r\n" if "\r\n" in raw else "\n"
+        tmp = file.with_name(file.name + ".kustos.tmp")
+        tmp.write_bytes((line + nl + raw).encode("utf-8"))
+        tmp.replace(file)
+    return True
+
+
+def cards_set(on):
+    """Makes the cards, or takes them away. Returns what was done."""
+    if on:
+        synced = syncthing_ignore(CARDS_DIR)        # before the first card is there
+        CARDS_DIR.mkdir(exist_ok=True)
+        wrote, _gone, n = cards_refresh(load_json())
+        return tr("{n} cards in {folder}, {w} written now.", n=n, w=wrote, folder=CARDS_DIR.name) + \
+            (" " + tr("Syncthing leaves them alone: each computer makes its own.") if synced else "")
+    if not cards_on():
+        return tr("There are no cards here.")
+    try:
+        state = marshal.loads(CARDS_STATE.read_bytes())
+    except (OSError, ValueError, EOFError, TypeError):
+        state = {}
+    for rel in state:                               # only what Kustos wrote
+        (CARDS_DIR / rel).unlink(missing_ok=True)
+    CARDS_STATE.unlink(missing_ok=True)
+    base = CARDS_DIR / "Kustos.base"
+    if base.exists() and base.read_text(encoding="utf-8", errors="replace") == CARDS_BASE:
+        base.unlink()
+    for p in [CARDS_DIR / f for f in CARD_FOLDERS.values()] + [CARDS_DIR]:
+        try:
+            p.rmdir()                               # stays when something else is in it
+        except OSError:
+            pass
+    return tr("The cards are gone.") if not CARDS_DIR.exists() else \
+        tr("The cards are gone; {folder} stays, for there is something else in it.", folder=CARDS_DIR.name)
+
+
+def cmd_cards(rest):
+    if rest and rest[0] not in ("on", "off"):
+        raise SystemExit("python _kustos.py cards [off]")
+    print(cards_set(not rest or rest[0] == "on"))
+
+
+# ================================================================ publishing
+#
+# Kustos builds, the site disseminates: content goes one way, one item at a
+# time, and only when its own PUBLIC says so. A public draft is a text of the
+# site's column; a public source, one of the observator's works on its page of
+# publications. The mark lives with the thing: `publicar: sim` in the draft's
+# header, which Obsidian shows and changes too, `public` on the source.
+#
+# The site is a folder of markdown with its own program (montar.py). Kustos
+# writes into its conteudo/, has the site check itself, and stops there: the
+# sending is the observator's. What Kustos wrote says so in its header (origem:
+# the draft's id; selo: a hash of the rest), so it writes over its own, never
+# over a page made or changed by hand unless it is told to.
+#
+# Nothing but words leaves: a [[link]] becomes its words, one to a source is
+# also a reference at the end (ABNT, by author), one to another public text its
+# address. Remarks between %% stay home. The finished text is looked at once
+# more (publish_gate): an id, a path, an address of this computer stops it.
+
+SITE_MARK, SITE_SEAL = "origem", "selo"
+SITE_PAGE = "publicacoes.md"
+SITE_PAGE_HEAD = "---\ntitulo: Publicações\nresumo: Trabalhos publicados, em ABNT.\nmenu: 2\npublicar: sim\n---\n\n# Publicações\n"
+SITE_EVENT = re.compile(r"\b(anais|congresso|simp[óo]sio|semin[áa]rio|encontro|jornada|proceedings|conference|symposium)\b", re.I)
+SITE_HEADS = [("artigo", "Artigos"), ("livro", "Livros"), ("capítulo", "Capítulos de livros"),
+              ("evento", "Trabalhos em eventos"), ("tese", "Tese"), ("dissertação", "Dissertação"),
+              ("monografia", "Monografia"), ("", "Outros trabalhos")]
+_SITE = {"server": None}
+
+
+class Refused(ValueError):
+    """What cannot go to the site, and why."""
+
+
+def site_yes(v):
+    return str(v or "").strip().lower() in ("sim", "yes", "true")
+
+
+def site_dir(data):
+    """The site's folder: beside Kustos's, or where `publish --site` said."""
+    p = Path((data.get("ui") or {}).get("site") or "../_situs")
+    p = (p if p.is_absolute() else BASE / p).resolve()
+    return p if (p / "montar.py").is_file() and (p / "conteudo").is_dir() else None
+
+
+def site_read(path):
+    """({header field: value}, text) of a page of the site, as montar.py reads it."""
+    raw = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    head, end = {}, raw.find("\n---\n", 4) if raw.startswith("---\n") else -1
+    for line in raw[4:end].splitlines() if end > 0 else ():
+        k, colon, v = line.partition(":")
+        if colon:
+            head[k.strip().lower()] = v.strip()
+    return head, raw[end + 5:] if end > 0 else raw
+
+
+def site_seal(text):
+    """The hash of what Kustos wrote, the seal's own line aside."""
+    return hashlib.sha256(re.sub(rf"(?m)^{SITE_SEAL}:.*\n", "", text).encode("utf-8")).hexdigest()[:16]
+
+
+def site_text(head, body):
+    """A page of the site, sealed."""
+    text = "---\n" + "".join(f"{k}: {' '.join(str(v).split())}\n" for k, v in head.items() if v) + "---\n\n" + body.strip() + "\n"
+    return text.replace("\n---\n", f"\n{SITE_SEAL}: {site_seal(text)}\n---\n", 1)
+
+
+def site_slug(title):
+    words = unicodedata.normalize("NFKD", title.casefold())
+    slug = re.sub(r"[^a-z0-9]+", "-", "".join(c for c in words if not unicodedata.combining(c))).strip("-")
+    return slug[:70].rstrip("-") or "texto"
+
+
+def cite_md(s, data):
+    """A source in ABNT, as markdown: what the norm stresses in italics, the
+    DOI and the address alive."""
+    text, t = cite(s, "abnt", data), (s.get("type") or "").lower()
+    if t == "capítulo":
+        m = re.search(r"\b(Anais|Proceedings)\b", s.get("container") or "")
+        stress = m.group(0) if m else s.get("container")
+    else:
+        stress = s.get("container") if t == "artigo" else (s.get("name") or "").split(":")[0]
+    stress = (stress or "").strip().rstrip(".")
+    if stress and "*" not in stress and stress in text:
+        text = text.replace(stress, f"*{stress}*", 1)
+    live = lambda words, url: f"[{words}]({url.replace('(', '%28').replace(')', '%29')})"
+    doi, url = (s.get("doi") or "").strip(), (s.get("url") or "").strip()
+    if doi:
+        text = text.replace(f"DOI: {doi}", "DOI: " + live(doi, "https://doi.org/" + doi))
+    if re.match(r"https?://\S+$", url):
+        text = text.replace(f"Disponível em: {url}", "Disponível em: " + live(url, url))
+    return text
+
+
+def note_meta(rec):
+    path = note_path(rec)
+    got = read_note_file(path) if path else None
+    return got[1] if got else {}
+
+
+def publish_gate(text, idx):
+    """Stops what should never be read outside: a record's id, a path or an
+    address of this computer."""
+    body = re.sub(rf"(?m)^({SITE_MARK}|{SITE_SEAL}):.*\n", "", text)
+    for m in re.finditer(r"\b[a-z]_[A-Za-z0-9_]+", body):
+        if m.group(0) in idx:
+            raise Refused(tr("it shows a record's code: {id}", id=m.group(0)))
+    m = re.search(r"\b[A-Za-z]:[\\/](?!/)\S*|file:/+\S*|\b(?:127\.0\.0\.1|localhost)\S*|\\\\\w+\\\S*", body)
+    if m:
+        raise Refused(tr("it shows an address of this computer: {path}", path=m.group(0)[:60]))
+
+
+def publish_body(rec, data, idx, find, urls, site):
+    """A draft's text as the site takes it: (text, first sentence)."""
+    body = re.sub(r"%%.*?%%|<!--.*?-->", "", note_body(rec), flags=re.S)
+    refs = []
+    if "%%" in body or "<!--" in body:
+        raise Refused(tr("a remark is left open: %% or <!-- without its end"))
+    if "![[" in body:
+        raise Refused(tr("it embeds a file (![[…]]): the site takes pictures from /imagens/ only"))
+    for m in re.finditer(r"!\[[^\]]*\]\(([^)\s]+)\)", body):
+        if not re.fullmatch(r"/imagens/[\w./-]+", m.group(1)) or ".." in m.group(1) \
+                or not (site / "conteudo" / m.group(1).lstrip("/")).is_file():
+            raise Refused(tr("its picture is not in the site's /imagens/: {path}", path=m.group(1)[:60]))
+
+    def wiki(m):
+        to, said = " ".join(m.group(1).split()), (m.group(2) or "").strip()
+        rid = find(to)
+        o = idx.get(rid)
+        if o is None:
+            return said or to
+        kind = kind_of(o)
+        if kind == "source":
+            refs.append(rid)
+            return said or cite(o, "abnt-autor-data", data)
+        words = said or (to if to != rid else o.get("name") if kind in ("concept", "form", "note") else "")
+        if not words:
+            raise Refused(tr("it names a record by its code alone: write the words, [[{id}|…]]", id=rid))
+        return f"[{words}](/coluna/{urls[rid]}/)" if rid in urls else words
+
+    body = re.sub(r"\n{3,}", "\n\n", WIKI_RE.sub(wiki, body)).strip()
+    if not body:
+        raise Refused(tr("it has no text yet"))
+    refs += [e["to"] for e in edges_from(data, rec["id"]) if e.get("rel") == "cites"]
+    refs = [r for r in dict.fromkeys(refs) if r in idx and kind_of(idx[r]) == "source"]
+    plain = re.sub(r"[*`>#]|\[\^[^\]]+\]|\[([^\]]*)\]\([^)]*\)", lambda m: m.group(1) or "", re.sub(r"(?m)^#+ .*$", "", body))
+    first = re.match(r".{1,220}?[.!?…](?=\s|$)|.{1,220}", " ".join(plain.split()))
+    if refs:
+        low = body.lower()
+        english = len(re.findall(r"\b(the|and|of|is)\b", low)) > len(re.findall(r"\b(que|de|do|da|e|um|uma)\b", low))
+        body += "\n\n## " + ("References" if english else "Referências") + "\n\n" + \
+            "\n".join("- " + x for x in sorted((cite_md(idx[r], data) for r in refs), key=sort_key))
+    return body, first.group(0).strip() if first else ""
+
+
+def publish_plan(data):
+    """What the site would be given now: {site, items}. An item: {id, title,
+    file, what, why, text, was}; `what` is new, changed, same, remove, or --
+    these wait for a yes -- hand (the page was made or changed by hand) and ask
+    (a source by others), or refused. Reads only."""
+    site = site_dir(data)
+    if site is None:
+        raise ValueError(tr("No site here: a folder _situs beside Kustos's, with montar.py and conteudo/, "
+                            "or python _kustos.py publish --site <folder>."))
+    idx, find, items = by_id(data), mention_finder(data), []
+    column = site / "conteudo" / "coluna"
+    mine, others = {}, set()
+    for path in sorted(column.glob("*.md")) if column.is_dir() else ():
+        head, _body = site_read(path)
+        mark = head.get(SITE_MARK, "")
+        if mark and mark not in mine:
+            mine[mark] = (path, head)
+        else:
+            others.add(path.stem.lower())
+    public, urls, dates = [n for n in data["notes"] if site_yes(note_meta(n).get("publicar"))], {}, {}
+    taken = others | {p.stem.lower() for p, _h in mine.values()}
+    for n in public:                                    # the addresses first: the texts link to one another
+        when = note_meta(n).get("date")
+        typed = when if isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", when) else ""
+        if n["id"] in mine:
+            path, head = mine[n["id"]]
+            urls[n["id"]], dates[n["id"]] = path.stem, typed or head.get("data") or TODAY()
+            continue
+        dates[n["id"]] = typed or TODAY()
+        stem = name = f"{dates[n['id']]}-{site_slug(n.get('name') or '')}"
+        k = 2
+        while name in taken:
+            name, k = f"{stem}-{k}", k + 1
+        taken.add(name)
+        urls[n["id"]] = name
+
+    def item(rid, title, path, text, ask=""):
+        """How the page stands against the one on the site."""
+        old = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n") if path.exists() else None
+        what, why = "new" if old is None else "same" if old == text else "changed", ""
+        if old is not None and old != text and site_read(path)[0].get(SITE_SEAL) != site_seal(old):
+            what, why = "hand", tr("the page on the site was changed by hand")
+        if ask and what != "same":
+            what, why = "ask", ask
+        items.append({"id": rid, "title": title, "file": path.relative_to(site / "conteudo").as_posix(),
+                      "what": what, "why": why, "text": text, "was": old or ""})
+
+    for n in sorted(public, key=lambda n: (dates[n["id"]], n["id"]), reverse=True):
+        path = mine[n["id"]][0] if n["id"] in mine else column / (urls[n["id"]] + ".md")
+        try:
+            body, first = publish_body(n, data, idx, find, urls, site)
+            said = note_meta(n).get("resumo")
+            text = site_text({"titulo": n.get("name"), "resumo": said if isinstance(said, str) and said else first,
+                              "data": dates[n["id"]], "tema": ", ".join(t.replace(",", " ") for t in n.get("tags") or []),
+                              "publicar": "sim", SITE_MARK: n["id"]}, body)
+            publish_gate(text, idx)
+            item(n["id"], n.get("name"), path, text)
+        except Refused as exc:
+            items.append({"id": n["id"], "title": n.get("name"), "file": path.relative_to(site / "conteudo").as_posix(),
+                          "what": "refused", "why": str(exc), "text": "", "was": ""})
+    for rid, (path, head) in mine.items():
+        if rid not in urls:                             # no longer public, or no longer there
+            old = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+            hand = head.get(SITE_SEAL) != site_seal(old)
+            items.append({"id": rid, "title": head.get("titulo", path.stem), "file": "coluna/" + path.name, "was": old, "text": "",
+                          "what": "hand" if hand else "remove", "gone": True,
+                          "why": tr("no longer public, but its page was changed by hand") if hand else tr("no longer public")})
+    publish_works(data, idx, site, items)
+    return {"site": str(site), "items": items}
+
+
+def publish_works(data, idx, site, items):
+    """The page of publications, from the sources marked: what stands before
+    its first ## is the observator's; the lists below are Kustos's."""
+    works, path = [r for r in data["sources"] if r.get("public")], site / "conteudo" / SITE_PAGE
+    old = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n") if path.exists() else None
+    head = site_read(path)[0] if old is not None else {}
+    if not works and head.get(SITE_MARK) != "kustos":
+        return
+    me = {w[-1] for w in [plain_words((idx.get(observator_id(data)) or {}).get("name"))] if w}
+    alien = [r for r in works if not me & author_surnames(r)]
+    groups = {}
+    for r in works:
+        t = (r.get("type") or "").lower()
+        t = "evento" if t in ("capítulo", "artigo") and SITE_EVENT.search(r.get("container") or "") else t
+        groups.setdefault(t if t in dict(SITE_HEADS) else "", []).append(r)
+    lists = "\n\n".join(
+        f"## {name}\n\n" + "\n".join(f"{i}. {cite_md(r, data)}" for i, r in enumerate(
+            sorted(groups[t], key=lambda r: (-int(year_of_source(r) or 0), sort_key(cite(r, "abnt", data)))), 1))
+        for t, name in SITE_HEADS if groups.get(t))
+    top = old if old is not None else SITE_PAGE_HEAD
+    cut = re.search(r"(?m)^## ", top[top.find("\n---\n") + 5:])
+    at = top.find("\n---\n") + 5 + cut.start() if cut else len(top)
+    under = old[at:].strip() if old is not None else ""
+    top = re.sub(rf"(?m)^({SITE_MARK}|{SITE_SEAL}):.*\n", "", top[:at]).rstrip() + "\n"
+    seal = lambda t: hashlib.sha256(t.strip().encode("utf-8")).hexdigest()[:16]
+    text = top.replace("\n---\n", f"\n{SITE_MARK}: kustos\n{SITE_SEAL}: {seal(lists)}\n---\n", 1) + (f"\n{lists}\n" if lists else "")
+    one = {"id": "works", "title": tr("Publications page"), "file": SITE_PAGE, "text": text, "was": old or "", "why": ""}
+    if old == text:
+        one["what"] = "same"
+    elif under and head.get(SITE_SEAL) != seal(under):
+        one.update(what="hand", why=tr("its lists were made by hand: they give way to the {n} source(s) marked public", n=len(works)))
+    elif alien:
+        one.update(what="ask", why=tr("not signed by you: {names}", names="; ".join(one_liner(label_any(r, data), 60) for r in alien)))
+    else:
+        one["what"] = "changed" if old is not None else "new"
+    try:
+        publish_gate(text, idx)
+    except Refused as exc:
+        one.update(what="refused", why=str(exc), text="")
+    items.append(one)
+
+
+def publish_write(data, agreed=()):
+    """Writes the plan into the site's conteudo/ -- what waits for a yes only
+    when its id is among `agreed` -- and has the site check itself. Returns
+    {done, left, ok, check}."""
+    plan = publish_plan(data)
+    site, done, left = Path(plan["site"]), [], []
+    for it in plan["items"]:
+        if it["what"] in ("same", "refused") or (it["what"] in ("hand", "ask") and it["id"] not in agreed):
+            left += [it["title"]] if it["what"] != "same" else []
+            continue
+        path = site / "conteudo" / it["file"]
+        if it["what"] == "remove" or it.get("gone"):
+            path.unlink(missing_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(it["text"], encoding="utf-8", newline="\n")
+            tmp.replace(path)
+        done.append(it["title"])
+    ok, said = site_run(site)
+    return {"done": done, "left": left, "ok": ok, "check": said}
+
+
+def web_publish(data):
+    """The plan for the page: each item with what there is to read of it, the
+    whole text of a new page, the lines that change of one already there."""
+    import difflib
+    plan = publish_plan(data)
+    lines = lambda t: [x for x in t.splitlines() if not x.startswith(SITE_SEAL + ":")]
+    for it in plan["items"]:
+        text, was = it.pop("text"), it.pop("was")
+        it["show"] = [["", x] for x in lines(text)] if text and not was else [
+            [x[:1].strip(), x[1:]] for x in list(difflib.unified_diff(lines(was), lines(text), lineterm="", n=1))[2:]
+            if not x.startswith("@@")] if was and text != was else []
+    return plan
+
+
+def site_run(site):
+    """The site's own check (montar.py conferir): (whether it passed, what it said)."""
+    import subprocess
+    try:
+        r = subprocess.run([sys.executable, "-X", "utf8", str(site / "montar.py"), "conferir"], cwd=site, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, **_quiet_flags())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    said = [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
+    return r.returncode == 0, "\n".join(said[-12:]).replace(str(site), site.name)
+
+
+def site_preview(data):
+    """The site as it would be, on this computer only (montar.py servir), in the browser."""
+    import subprocess
+    site = site_dir(data)
+    if site is None:
+        raise ValueError(tr("No site here."))
+    old = _SITE["server"]
+    if old is not None and old.poll() is None:          # built again, from what is written now
+        old.terminate()
+        old.wait(5)
+    _SITE["server"] = subprocess.Popen([sys.executable, "-X", "utf8", str(site / "montar.py"), "servir"], cwd=site,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_quiet_flags())
+    import atexit
+    atexit.register(_SITE["server"].terminate)
+    for _i in range(50):
+        time.sleep(0.1)
+        try:
+            with socket.create_connection(("127.0.0.1", 8000), 0.2):
+                return "http://127.0.0.1:8000/"
+        except OSError:
+            if _SITE["server"].poll() is not None:
+                break
+    raise ValueError(tr("The site's preview did not start: is something else on port 8000?"))
+
+
+def cmd_publish(rest):
+    rest = list(rest)
+    data = load_json()
+    if rest and rest[0] == "--site":
+        if len(rest) < 2:
+            raise SystemExit(tr("{option} needs a value", option="--site"))
+        path = Path(rest[1]).expanduser().resolve()
+        if not (path / "montar.py").is_file():
+            raise SystemExit(tr("No site here."))
+        try:
+            path = Path(os.path.relpath(path, BASE))
+        except ValueError:                              # another drive
+            pass
+        save_ui({"site": path.as_posix()})
+        print(tr("The site is {path}.", path=path.as_posix()))
+        return
+    try:
+        plan = publish_plan(data)
+        names = {"new": tr("new"), "changed": tr("changed"), "same": tr("the same"), "remove": tr("to remove"),
+                 "hand": tr("changed by hand"), "ask": tr("to confirm"), "refused": tr("refused")}
+        for it in plan["items"]:
+            print(f"  {names[it['what']]:<16} {it['file']}  {it['title']}" + (f"  ({it['why']})" if it["why"] else ""))
+        if not plan["items"]:
+            print(tr("Nothing is marked PUBLIC."))
+        if "--write" in rest:
+            got = publish_write(data)
+            print(tr("{n} written.", n=len(got["done"])) + "\n" + got["check"])
+        elif plan["items"]:
+            print(tr("Nothing written: --write writes it into the site's folder (sending it is montar.py enviar)."))
+    except ValueError as exc:
+        raise SystemExit(str(exc))
 
 
 # ================================================================ timeline
@@ -37488,6 +38568,10 @@ def main():
         return cmd_corpus(rest)
     if cmd == "health":
         return cmd_health(rest)
+    if cmd == "cards":
+        return cmd_cards(rest)
+    if cmd == "publish":
+        return cmd_publish(rest)
     if cmd == "office":
         return cmd_web(list(rest) + ["--page", "office"])
     if cmd == "search" and rest:
@@ -41048,6 +42132,55 @@ PT = {
     "The draft's file has the new id in its header.":
         "O arquivo do rascunho tem o novo id no cabeçalho.",
     "{id} was before: {ids}": "{id} antes era: {ids}",
+    "mentions": "menciona",
+    "PUBLIC": "PÚBLICO", "SUMMARY  (one line, for the site)": "RESUMO  (uma linha, para o site)",
+    "on the site, in the column": "no site, na coluna", "on the site, among the publications": "no site, entre as publicações",
+    "empty: the text's first sentence": "vazio: a primeira frase do texto",
+    "your own works: Kustos asks before it takes another's": "as suas obras: o Kustos pergunta antes de levar a de outra pessoa",
+    "Publish": "Publicar", "Publish…": "Publicar…", "changed": "mudou", "the same": "igual", "to remove": "a retirar",
+    "changed by hand": "mudada à mão", "to confirm": "a confirmar", "refused": "recusado",
+    "remove it all the same": "retirar mesmo assim", "write Kustos's over it": "gravar a do Kustos por cima",
+    "publish it all the same": "publicar mesmo assim", "the page": "a página", "what changes": "o que muda",
+    "See the site": "Ver o site", "Write to the site ({n})": "Gravar no site ({n})", "{n} written.": "{n} gravada(s).",
+    "The site's check passed.": "A conferência do site passou.", "The site's check did not pass:": "A conferência do site não passou:",
+    "Look at it, then send it yourself, in the site's folder:": "Olhe o resultado e depois envie você mesmo, na pasta do site:",
+    "Nothing is marked PUBLIC.": "Nada está marcado como PÚBLICO.",
+    "Mark a draft or one of your works, on its card, and it shows here.": "Marque um rascunho ou uma obra sua, no cartão, e ela aparece aqui.",
+    "Building the site…": "Montando o site…",
+    "Cards for Obsidian": "Fichas para o Obsidian", "Cards for Obsidian…": "Fichas para o Obsidian…",
+    "Write them again": "Gravar de novo", "Make the cards": "Criar as fichas", "Take them away": "Retirar as fichas",
+    "One markdown file for each person, word and source, in {folder}, for Obsidian to search, link and list. Health and the things of the house stay out. They are copies to read: write in Kustos, or in the drafts.":
+        "Um arquivo markdown para cada pessoa, palavra e fonte, em {folder}, para o Obsidian buscar, ligar e listar. A saúde e as coisas da casa ficam de fora. São cópias para ler: escreva no Kustos, ou nos rascunhos.",
+    "{n} cards in {folder}, {w} written now.": "{n} fichas em {folder}, {w} gravadas agora.",
+    "Syncthing leaves them alone: each computer makes its own.": "O Syncthing as deixa de lado: cada computador faz as suas.",
+    "There are no cards here.": "Não há fichas aqui.", "The cards are gone.": "As fichas foram retiradas.",
+    "The cards are gone; {folder} stays, for there is something else in it.": "As fichas foram retiradas; {folder} fica, porque há outra coisa nela.",
+    "it shows a record's code: {id}": "mostra o código de um registro: {id}",
+    "it shows an address of this computer: {path}": "mostra um endereço deste computador: {path}",
+    "it embeds a file (![[…]]): the site takes pictures from /imagens/ only": "incorpora um arquivo (![[…]]): o site só aceita imagens de /imagens/",
+    "its picture is not in the site's /imagens/: {path}": "a imagem não está em /imagens/ do site: {path}",
+    "it names a record by its code alone: write the words, [[{id}|…]]": "cita um registro só pelo código: escreva as palavras, [[{id}|…]]",
+    "it has no text yet": "ainda não tem texto",
+    "a remark is left open: %% or <!-- without its end": "há uma observação aberta: %% ou <!-- sem o fim",
+    "No site here: a folder _situs beside Kustos's, with montar.py and conteudo/, or python _kustos.py publish --site <folder>.":
+        "Não há site aqui: uma pasta _situs ao lado da do Kustos, com montar.py e conteudo/, ou python _kustos.py publish --site <pasta>.",
+    "the page on the site was changed by hand": "a página no site foi mudada à mão",
+    "no longer public, but its page was changed by hand": "não é mais público, mas a página foi mudada à mão",
+    "no longer public": "não é mais público", "Publications page": "Página de publicações",
+    "its lists were made by hand: they give way to the {n} source(s) marked public": "as listas dela foram feitas à mão: dão lugar às {n} fonte(s) marcada(s) como públicas",
+    "not signed by you: {names}": "não assinadas por você: {names}",
+    "No site here.": "Não há site aqui.", "The site is {path}.": "O site é {path}.",
+    "The site's preview did not start: is something else on port 8000?": "A prévia do site não abriu: há outra coisa na porta 8000?",
+    "Nothing written: --write writes it into the site's folder (sending it is montar.py enviar).": "Nada foi gravado: --write grava na pasta do site (o envio é montar.py enviar).",
+    "Only on the computer that serves Kustos.": "Só no computador que serve o Kustos.",
+    "no record of this name yet: a click makes the draft": "ainda não há registro com este nome: um clique cria o rascunho",
+    "Go to…": "Ir para…", "Go to: a few letters of any record": "Ir para: algumas letras de qualquer registro",
+    "Enter opens it · Shift+Enter makes a draft with this title": "Enter abre · Shift+Enter cria um rascunho com este título",
+    "Looking through the texts…": "Lendo os textos…",
+    "Mentioned in": "Mencionado em", "What it may be tied to": "A que pode ser ligado",
+    "go to any record, or make a draft": "ir a qualquer registro, ou criar um rascunho",
+    "in a text: link a record as you write": "num texto: ligar um registro enquanto escreve",
+    "what the open record may be tied to": "a que o registro aberto pode ser ligado",
 }
 
 if __name__ == "__main__":
