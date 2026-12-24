@@ -12382,7 +12382,7 @@ def mens_question(data, rid, part, state, idx):
     else:
         gap = mens_marks(rec, idx)[part[5:]]
         q.update(ask=tr("What goes in the gap?") if gap[2] or len(gap[1].split()) <= MENS_GAP
-                 else tr("How does this passage go on?"), gap=gap, n=len(gap[1].split()), where=label_any(rec, data))
+                 else tr("What does this passage go on to say?"), gap=gap, n=len(gap[1].split()), where=label_any(rec, data))
     return q
 
 
@@ -43075,7 +43075,7 @@ PT = {
     "by heart: not yet, almost, knew it, back one": "de cor: ainda não, quase, sabia, voltar uma", "in a text: highlight what is selected, to be asked as a gap": "num texto: destaca o que está selecionado, para ser perguntado como lacuna",
     "meaning": "significado", "author and year": "autor e ano", "ties": "ligações", "highlights": "destaques",
     "What does {name} mean?": "O que significa {name}?", "What is {name}?": "O que é {name}?", "Which concept is this?": "Que conceito é este?", "Who wrote {name}, and when?": "Quem escreveu {name}, e quando?",
-    "What does {name} tie to, and why?": "A que {name} se liga, e por quê?", "What goes in the gap?": "O que falta aqui?", "How does this passage go on?": "Como esta passagem continua?",
+    "What does {name} tie to, and why?": "A que {name} se liga, e por quê?", "What goes in the gap?": "O que falta aqui?", "What does this passage go on to say?": "O que esta passagem diz em seguida?",
     "This question is no longer there: its record changed.": "Esta pergunta não existe mais: o registro mudou.", "Only people, verba, sources and drafts can be asked.": "Só pessoas, verba, fontes e rascunhos podem ser perguntados.",
     "Nothing to ask of it yet: it needs a meaning, a tie or a ==highlight==.": "Ainda não há o que perguntar: falta um significado, uma ligação ou um ==destaque==.",
     "on": "ligado", "off": "desligado", "still deciding": "ainda avaliando", "not known": "não se sabe",
