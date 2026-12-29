@@ -22,9 +22,22 @@ rem The pages and windows open without a console; every other command
 rem runs in the console it was typed in. Python 3.14, the version the
 rem program is tested with, comes first when it is where the Python
 rem install manager puts it; otherwise the Python on the PATH.
+rem
+rem The program is beside this file, unless a _kustos_program.txt here
+rem says, in one line, in which folder it is (from this one, as in
+rem ..\dev\project-kustos); then it works on the base of this folder.
 rem ------------------------------------------------------------------
 setlocal
 cd /d "%~dp0"
+
+set "PROG=."
+set "ON="
+if not exist "_kustos_program.txt" goto :found
+set /p PROG=<"_kustos_program.txt"
+set "ON=--base ."
+:found
+for %%I in ("%PROG%") do set "PROG=%%~fI"
+if not exist "%PROG%\_kustos.py" goto :noprogram
 
 set "ARGS=%*"
 if not defined ARGS set "ARGS=web --browser firefox"
@@ -45,11 +58,19 @@ if exist "%PYDIR%\python.exe" (
 )
 
 if defined WINDOW if defined PYW (
-    start "" "%PYW%" "_kustos.py" %ARGS%
+    start "" "%PYW%" "%PROG%\_kustos.py" %ON% %ARGS%
     exit /b 0
 )
-"%PY%" "_kustos.py" %ARGS%
+"%PY%" "%PROG%\_kustos.py" %ON% %ARGS%
 exit /b %errorlevel%
+
+:noprogram
+echo.
+echo   The program _kustos.py is not in %PROG%
+echo   If a _kustos_program.txt is here, its one line says where to look.
+echo.
+pause
+exit /b 1
 
 :nopython
 echo.

@@ -68,6 +68,26 @@ the path finder with its steps written out.
    `_kustos_window` too and choose **Base › Kustos.exe…** (see below).
 3. Upon the first entry, the program creates the `_kustos.json` database. All files are local and don't leave your computer, unless you use a cloud or sync app.
 
+### The program in one folder, the records in another
+
+The program and its records may share a folder, as above, or live apart: the
+program in a copy of this repository, say, and the records in the folder you
+sync. In the records' folder keep `_kustos.cmd` and a text file,
+`_kustos_program.txt`, whose one line says where the program is, from there or
+in full:
+
+```
+..\dev\project-kustos
+```
+
+`_kustos.cmd` and `Kustos.exe` then run that program on the records beside
+them. By hand it is `python <program>\_kustos.py --base <folder> [command]`,
+with `--base` first. A folder without a `_kustos.json` is refused, so a wrong
+path never starts an empty base. Everything Kustos writes goes to the records'
+folder. To go back to one folder, put the program there and delete
+`_kustos_program.txt`. If `service` or `backup` was set up before, run its
+setup again: their Windows tasks keep the old path.
+
 ### Trying it on invented data
 
 `tools\demo.cmd` (from a copy of this repository: double-click it, or in
@@ -447,7 +467,9 @@ It refuses any folder it did not make, so it never touches a real base.
   daily, 8 weekly, 24 monthly, 10 yearly. Once a week part of the stored data
   is read back to check it, and once a month the latest version is restored
   into a temporary folder, checked by the doctor and deleted — a backup that
-  was never restored is only a hope. If backups stop or fail, the window says
+  was never restored is only a hope. When the program lives in a folder of its
+  own, the backup holds both folders. A file that could not be read is named,
+  there and in `backup status`. If backups stop or fail, the window says
   so when it opens. `_kustos.cmd backup status` shows the last backups,
   checks and restore tests; `run`, `test` and `remove` do what they say.
   To bring a backup back by hand: `restic -r <folder> restore latest --target
@@ -883,6 +905,7 @@ ABNT citations stay in Portuguese, as the standard itself is.
 ## Command lines (optional)
 
 ```
+python _kustos.py --base <folder> [command]   any of these, on the base of another folder
 python _kustos.py app [id]              the Tk window, on a record (also: tk)
 python _kustos.py doctor                data-health check
 python _kustos.py doctor --observe [--days N]   the audit of the observing (read-only)
@@ -973,8 +996,13 @@ The other subcommands (`mirror`, `search`, `history <id>`, `replay`, `merge`,
 `cite`, `export`, `import`, `health`, `corpus`...) are listed in the module
 docstring and dispatched in `main()` near the end of the file.
 
-The program works on the folder **it sits in** (`BASE = Path(__file__).parent`),
-not the current directory. To test on a temporary copy, copy `_kustos.py` into
+The program works on the folder **it sits in**, not the current directory,
+unless its first words are `--base <folder>`. `PROG` is the program's folder
+(the icon, the basemap, `_kustos_window/`), `BASE` the records'; they are one
+without `--base`. Whatever is written goes under `BASE`, and a process started
+from here takes its words from `program_args()`, which carry the folder along.
+`_kustos_program.txt` is read by `_kustos.cmd` and `Kustos.cs`, never by
+`_kustos.py`. To test on a temporary copy, copy `_kustos.py` into
 that copy and run it from there; running the repository's file against an
 empty repository folder gives an empty base (and `doctor` passes on it).
 
@@ -1524,6 +1552,8 @@ The rules, in order:
 1. **The instance comes first and must stay safe.** The program is for
    the owner's own use.
 2. **Both instances always run the same, latest program.**
+   An instance with a `_kustos_program.txt` runs the repository's own program:
+   there is nothing to copy, and a change is live there as soon as it is saved.
 3. **The owner's data never goes to GitHub.** `.gitignore` keeps out `_kustos.json`,
    logs, locks, mirrors, reports, conflicts and Syncthing files; never add them,
    and never copy real records into tests, fixtures or examples.
@@ -1541,7 +1571,8 @@ The rules, in order:
 3. `python _kustos.py doctor` must report 0 errors.
 4. Commit with an English message ending in
    `Co-Authored-By: Claude <noreply@anthropic.com>`, then push.
-5. Copy to the instance (`tools\update-instance.cmd`, or copy
+5. Unless the instance runs this program by its `_kustos_program.txt`, copy to
+   the instance (`tools\update-instance.cmd`, or copy
    `_kustos.py`, `_kustos.cmd`, `kustos.ico`, `kustos_basemap.json`,
    `_kustos_window/Kustos.cs`) **only when
    Kustos is closed** — check that no `python`/`pythonw` process is running, or

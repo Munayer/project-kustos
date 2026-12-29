@@ -45,8 +45,17 @@ is never reused; deleting leaves the number in the sequence, as cancelled.
 LANGUAGE: the interface is in English; Portuguese is available under
 View › Language (stored as ui.lang in the JSON).
 
+THE PROGRAM APART FROM THE BASE: the files above live beside _kustos.py, unless
+the first words are --base <folder>: then they live in that folder, and only
+the program's own (kustos.ico, kustos_basemap.json, _kustos_window/) beside it.
+A folder without a _kustos.json is refused, never filled. _kustos.cmd and
+Kustos.exe do it by themselves when a _kustos_program.txt beside them says, in
+one line, where the program is.
+
 USAGE
     python _kustos.py                 open the window
+    python _kustos.py --base <folder> [command]
+                                      any of these, on the base of that folder
     python _kustos.py app [id]        open the window on a record (also: tk)
     python _kustos.py logbook         the base as a logbook (read-only)
     python _kustos.py graph [id]      the links as a living graph (read-only)
@@ -205,7 +214,17 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-BASE = Path(__file__).parent
+# Two folders: the program's own (PROG) and the base's (BASE). They are one,
+# unless the program was started with --base <folder> as its first words. That
+# is read here, from the command line and nowhere else (no environment variable
+# that a test or another program could inherit), and left there: a newer
+# program that `web --serve` takes up reads it again. main() refuses a folder
+# with no base in it; a process started from here gets its words from
+# program_args(), which carry the folder along.
+PROG = Path(__file__).parent
+BASE_GIVEN = sys.argv[1:2] == ["--base"]
+BASE = Path(sys.argv[2]).resolve() if BASE_GIVEN and len(sys.argv) > 2 else PROG
+APART = BASE.resolve() != PROG.resolve()
 STEM = "_kustos"
 JSON_FILE = BASE / f"{STEM}.json"
 MIRROR_FILE = BASE / f"{STEM}_mirror.md"
@@ -310,6 +329,11 @@ LOCK_FILE = BASE / f"{STEM}.lock.{HOST}.json"
 LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache") / "Kustos"
 _STARTED = time.perf_counter()      # (for the timings: how long the window took to open)
 _BASE_KEY = hashlib.md5(str(BASE).encode("utf-8")).hexdigest()[:10]
+
+
+def program_args(*words):
+    """What follows python on a command line that runs this program, on this base."""
+    return [str(Path(__file__).resolve()), *(["--base", str(BASE)] if APART else []), *words]
 
 
 def TODAY():
@@ -8853,7 +8877,8 @@ def checkpoint(name=""):
     errors, warnings = check(load_json())
     lines = [tr("Copies in {folder}:", folder=OLD_DIR.name), "  " + py.name, "  " + js.name, "",
              tr("The doctor to start from: {e} errors, {w} warnings.", e=len(errors), w=len(warnings)), "",
-             tr("To undo the program: copy {copy} back over {stem}.py (Kustos closed).", copy=py.name, stem=STEM)]
+             tr("To undo the program: copy {copy} back over {stem}.py (Kustos closed).", copy=py.name,
+                stem=str(Path(__file__).resolve().with_suffix("")) if APART else STEM)]
     others = other_locks()
     if others:
         lines += ["", tr("Also open on: ") + ", ".join(o.get("host") or "?" for o in others)]
@@ -13563,7 +13588,7 @@ def voices_soon(data, langs):
     quiet = exe.with_name("pythonw.exe")
     exe = quiet if sys.platform == "win32" and quiet.exists() else exe
     try:
-        subprocess.Popen([str(exe), str(BASE / "_kustos.py"), "voices", "make", "--quiet"],
+        subprocess.Popen([str(exe), *program_args("voices", "make", "--quiet")],
                          cwd=str(BASE), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          **_quiet_flags())
     except OSError:
@@ -16647,7 +16672,8 @@ def cmd_service(rest=()):
     exe = Path(sys.executable)
     quiet_exe = exe.with_name("pythonw.exe")
     exe = quiet_exe if quiet_exe.exists() else exe
-    args = f'"{BASE / "_kustos.py"}" web --serve --port {port} --allow-host {name}'
+    import subprocess
+    args = subprocess.list2cmdline(program_args("web", "--serve", "--port", str(port), "--allow-host", name))
     code, _out, err = run_ps(PS_INSTALL, exe=exe, args=args, dir=here,
                              desc="Kustos: the web app behind its login (web --serve), for Tailscale")
     if code != 0:
@@ -16780,12 +16806,17 @@ def backup_log(line):
 
 
 def restic_exe():
-    """restic, on the PATH or where winget links it, or None."""
+    """restic, on the PATH or where winget puts it, or None."""
     exe = shutil.which("restic")
     if exe:
         return exe
-    link = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Microsoft" / "WinGet" / "Links" / "restic.exe"
-    return str(link) if link.exists() else None
+    winget = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Microsoft" / "WinGet"
+    link = winget / "Links" / "restic.exe"
+    if link.exists():
+        return str(link)
+    # where Windows lets winget make no link, restic keeps its download's name
+    kept = sorted(winget.glob("Packages/restic.restic_*/restic*.exe"), key=lambda p: p.stat().st_mtime)
+    return str(kept[-1]) if kept else None
 
 
 def _quiet_flags():
@@ -16801,7 +16832,8 @@ def run_restic(exe, repo, password, *args, timeout=6 * 3600):
            if k not in ("RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND")}
     env.update(RESTIC_REPOSITORY=str(repo), RESTIC_PASSWORD=password)
     try:
-        r = subprocess.run([exe, *args], capture_output=True, text=True, env=env, timeout=timeout,
+        r = subprocess.run([exe, *args], capture_output=True, encoding="utf-8", errors="replace",
+                           env=env, timeout=timeout,      # restic writes UTF-8 whatever Windows' own
                            **_quiet_flags())
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, "", str(exc)
@@ -16819,6 +16851,26 @@ def _first_line(text):
     return next((l.strip() for l in (text or "").splitlines() if l.strip()), "?")
 
 
+def restored(root, folder, name):
+    """The file `name` of `folder` in a copy restic restored under `root`
+    (which keeps the whole path, the drive's letter as a folder), or None."""
+    tail = folder.parts[1:]
+    return next((x for x in root.rglob(name) if x.parent.parts[-len(tail):] == tail), None) if tail else None
+
+
+def backup_unread(err):
+    """The files restic said it could not read, from its messages."""
+    out = []
+    for line in (err or "").splitlines():
+        try:
+            got = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(got, dict) and got.get("message_type") == "error":
+            out.append(str(got.get("item") or "?"))
+    return out
+
+
 def backup_restore_test(exe, conf, password):
     """The latest backup restored into a temporary folder, read, checked by
     the doctor of the program restored with it, and deleted: {ok, records,
@@ -16831,15 +16883,17 @@ def backup_restore_test(exe, conf, password):
                                     "--host", HOST, "--target", str(tmp / "r"))
         if code != 0:
             return {"ok": False, "why": tr("restore failed: {why}", why=_first_line(err))}
-        found = [x for x in (tmp / "r").rglob(f"{STEM}.json") if (x.parent / "_kustos.py").exists()]
-        if not found:
-            return {"ok": False, "why": tr("no base in the restored copy")}
-        data = json.loads(found[0].read_text(encoding="utf-8"))
+        base = restored(tmp / "r", BASE, JSON_FILE.name)
+        program = restored(tmp / "r", PROG, Path(__file__).name)
+        if not base or not program:
+            return {"ok": False, "why": tr("no base in the restored copy") if not base
+                    else tr("no program in the restored copy")}
+        data = json.loads(base.read_text(encoding="utf-8"))
         records = sum(len(data.get(c) or []) for c in COLLS)
         python = Path(sys.executable)
         python = python.with_name("python.exe") if python.name.lower() == "pythonw.exe" else python
         env = dict(os.environ, LOCALAPPDATA=str(tmp / "local"))
-        r = subprocess.run([str(python), str(found[0].parent / "_kustos.py"), "doctor"],
+        r = subprocess.run([str(python), str(program), "--base", str(base.parent), "doctor"],
                            capture_output=True, text=True, env=env, timeout=900, **_quiet_flags())
         if r.returncode != 0:
             return {"ok": False, "records": records,
@@ -16865,8 +16919,8 @@ def backup_run(test=False, say=print):
         if not exe:
             raise RuntimeError(tr("restic not found (winget install restic.restic)"))
         password = backup_password(conf)
-        args = ["backup", str(BASE), "--tag", "kustos", "--host", HOST, "--json"]
-        for pat in BACKUP_EXCLUDE:
+        args = ["backup", str(BASE), *([str(PROG)] if APART else []), "--tag", "kustos", "--host", HOST, "--json"]
+        for pat in BACKUP_EXCLUDE + ((".git",) if APART else ()):       # its history is on GitHub
             args += ["--exclude", pat]
         code, out, err = run_restic(exe, conf["repo"], password, *args)
         if code not in (0, 3):          # 3: a file could not be read; the snapshot was still made
@@ -16879,14 +16933,18 @@ def backup_run(test=False, say=print):
                 continue
             if isinstance(got, dict) and got.get("message_type") == "summary":
                 summary = got
-        state.update(last_ok=NOW(), last_error="", snapshot=summary.get("snapshot_id", "")[:8],
+        unread = backup_unread(err) or (["?"] if code == 3 else [])
+        state.update(last_ok=NOW(), last_error="", unread=unread[:20], snapshot=summary.get("snapshot_id", "")[:8],
                      files=summary.get("total_files_processed", 0),
                      added=summary.get("data_added", 0))
         say(tr("Backed up: {files} files, {kb} KB new (version {id}).", files=state["files"],
                kb=round(state["added"] / 1024), id=state["snapshot"] or "?"))
+        if unread:
+            say(tr("NOT in this version, they could not be read ({n}): {files}", n=len(unread),
+                   files=", ".join(unread[:5])))
         if _days_since(state.get("last_prune")) >= PRUNE_DAYS:
             code, out, err = run_restic(exe, conf["repo"], password, "forget", "--tag", "kustos",
-                                        "--host", HOST, "--prune", *BACKUP_KEEP)
+                                        "--host", HOST, "--group-by", "host,tags", "--prune", *BACKUP_KEEP)
             if code != 0:
                 raise RuntimeError(tr("thinning old versions failed: {why}", why=_first_line(err)))
             state["last_prune"] = NOW()
@@ -16932,6 +16990,7 @@ def backup_notice():
 def cmd_backup(rest=()):
     """The encrypted backup: setup (the default), run, status, test, remove."""
     import getpass
+    import subprocess
     rest = list(rest)
     what = rest[0] if rest else "setup"
     if what not in ("setup", "run", "status", "test", "remove"):
@@ -16950,6 +17009,9 @@ def cmd_backup(rest=()):
                  last=st.get("last_try") or "-"))
         if st.get("last_error"):
             print(tr("Last problem: {why}", why=st["last_error"]))
+        if st.get("unread"):
+            print(tr("NOT in this version, they could not be read ({n}): {files}", n=len(st["unread"]),
+                     files=", ".join(st["unread"][:5])))
         print(tr("Last check: {check}; last restore test: {test} ({ok}).", check=st.get("last_check") or "-",
                  test=st.get("last_test") or "-",
                  ok=tr("fine") if st.get("last_test_ok") else (tr("failed") if st.get("last_test") else "-")))
@@ -17001,8 +17063,7 @@ def cmd_backup(rest=()):
     if not got:
         raise SystemExit(tr("     No folder given. Nothing changed."))
     repo = Path(got).expanduser().resolve()
-    base = BASE.resolve()
-    if repo == base or base in repo.parents:
+    if any(repo == f or f in repo.parents for f in (BASE.resolve(), PROG.resolve())):
         raise SystemExit(tr("     Not inside the Kustos folder itself: it would back itself up, and "
                             "Syncthing would carry it everywhere. Nothing changed."))
     repo.mkdir(parents=True, exist_ok=True)
@@ -17044,7 +17105,7 @@ def cmd_backup(rest=()):
     quiet = py.with_name("pythonw.exe")
     py = quiet if quiet.exists() else py
     code, _out, err = run_ps(PS_BACKUP_INSTALL, task=BACKUP_TASK, exe=py,
-                             args=f'"{BASE / "_kustos.py"}" backup run', dir=str(BASE), at=BACKUP_AT,
+                             args=subprocess.list2cmdline(program_args("backup", "run")), dir=str(BASE), at=BACKUP_AT,
                              desc="Kustos: an encrypted backup of the base with restic")
     if code != 0:
         raise SystemExit(tr("     Windows refused: {why}\n     Open the terminal as administrator "
@@ -30010,7 +30071,7 @@ class App:
         if sys.platform == "win32" and quiet.exists():
             exe = quiet
         try:
-            subprocess.Popen([str(exe), str(Path(__file__).resolve()), "web", "--page", "practice"],
+            subprocess.Popen([str(exe), *program_args("web", "--page", "practice")],
                              cwd=str(BASE))
         except OSError as exc:
             self.say(tr("The web version did not start: {why}", why=exc))
@@ -30027,7 +30088,7 @@ class App:
         if sys.platform == "win32" and quiet.exists():
             exe = quiet
         try:
-            subprocess.Popen([str(exe), str(Path(__file__).resolve()), "peritia"], cwd=str(BASE))
+            subprocess.Popen([str(exe), *program_args("peritia")], cwd=str(BASE))
         except OSError as exc:
             self.say(tr("Peritia did not start: {why}", why=exc))
             return "break"
@@ -32729,7 +32790,7 @@ class App:
         if sys.platform == "win32" and quiet.exists():
             exe = quiet
         try:
-            subprocess.Popen([str(exe), str(Path(__file__).resolve()), word], cwd=str(BASE))
+            subprocess.Popen([str(exe), *program_args(word)], cwd=str(BASE))
         except OSError as exc:
             self.say(tr("The web version did not start: {why}", why=exc))
             return
@@ -34062,7 +34123,7 @@ class BookView:
 def set_window_icon(root):
     """kustos.ico next to the program, if present, for every window (title bar
     and taskbar); otherwise Tk's own icon stays."""
-    icon = BASE / "kustos.ico"
+    icon = PROG / "kustos.ico"
     if icon.exists() and sys.platform == "win32":
         try:
             root.iconbitmap(default=str(icon))
@@ -39576,9 +39637,9 @@ def cmd_publish(rest):
 # A program built at home has no signature. Where Smart App Control is on,
 # Windows refuses such a program: then nothing is built, and it is left on.
 
-WINDOW_DIR = BASE / f"{STEM}_window"
+WINDOW_DIR = PROG / f"{STEM}_window"
 WINDOW_SRC = WINDOW_DIR / "Kustos.cs"
-WINDOW_EXE = BASE / "Kustos.exe"
+WINDOW_EXE = BASE / "Kustos.exe"        # beside the base: it opens that one
 WINDOW_PARTS = {            # WebView2 SDK 1.0.3856.49
     "Microsoft.Web.WebView2.Core.dll": "8219a3135436c147f8eb02fb831e99596103eebc18b6d7b794ca93f4c67018a2",
     "Microsoft.Web.WebView2.WinForms.dll": "c48f8d729dc531288d2c53a6241effe7922ed1b947850b2442008a945c098c48",
@@ -39683,8 +39744,8 @@ def window_build(compiler=None):
         manifest.write_text(WINDOW_MANIFEST, encoding="utf-8")
         args = [str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/utf8output", "/codepage:65001",
                 f"/out:{out}", f"/win32manifest:{manifest}"]
-        if (BASE / "kustos.ico").exists():
-            args.append(f"/win32icon:{BASE / 'kustos.ico'}")
+        if (PROG / "kustos.ico").exists():
+            args.append(f"/win32icon:{(PROG / 'kustos.ico').resolve()}")
         args += ["/r:System.dll", "/r:System.Core.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll"]
         args += [f"/r:{WINDOW_DIR / name}" for name in WINDOW_PARTS if name.startswith("Microsoft.")]
         try:
@@ -39714,7 +39775,7 @@ def window_build(compiler=None):
         except OSError:
             pass                            # still open: the next build takes it
     return " ".join(filter(None, (
-        tr("Kustos.exe is built, beside _kustos.py."),
+        tr("Kustos.exe is built, in {folder}.", folder=BASE),
         tr("If it is open, close it and open it again.") if f["built"] else "",
         "" if f["engine"] or not f["windows"] else tr("WebView2 was not found here: without it, Kustos.exe opens the page in the browser."),
         tr("Smart App Control is still watching how you use this Windows: if it turns itself on, it will refuse Kustos.exe.")
@@ -40297,7 +40358,7 @@ def cmd_timeline(open_id=None):
 # Health records and accounts are drawn too: the map is the owner's, as the
 # window is; only `geojson` leaves them out. Read-only.
 
-BASEMAP_FILE = BASE / "kustos_basemap.json"
+BASEMAP_FILE = PROG / "kustos_basemap.json"
 BASEMAP_LAYERS = ("borders", "coast")        # drawn in this order
 MAP_COLOUR = {"people": LINK_FAMILY_COLOUR["people"], "entries": LINK_FAMILY_COLOUR["verba"],
               "sources": LINK_FAMILY_COLOUR["sources"], "corpus": LINK_FAMILY_COLOUR["corpus"],
@@ -41134,9 +41195,14 @@ def main():
             stream.reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass    # pythonw has no streams
+    if BASE_GIVEN and len(sys.argv) < 3:
+        raise SystemExit(tr("--base needs a folder: --base <folder> [command]"))
+    if BASE_GIVEN and not JSON_FILE.exists():
+        raise SystemExit(tr("No base in {folder}: there is no {name} there. Nothing was made.",
+                            folder=BASE, name=JSON_FILE.name))
     if JSON_FILE.exists():
         set_lang(((read_vault(JSON_FILE) or {}).get("ui") or {}).get("lang", "en"))
-    args = sys.argv[1:]
+    args = sys.argv[3:] if BASE_GIVEN else sys.argv[1:]
     if not args:
         return cmd_app()
     cmd, rest = args[0], args[1:]
@@ -44874,7 +44940,13 @@ PT = {
     "Smart App Control is on in this Windows, and it refuses programs built at home. Leave it on: it guards the whole computer. Kustos goes on in the browser, as it is now.":
         "O Controle Inteligente de Aplicativos está ligado neste Windows e recusa programas feitos em casa. Deixe-o ligado: ele protege o computador inteiro. O Kustos segue no navegador, como está.",
     "The C# compiler of Windows (.NET Framework 4.8) was not found.": "O compilador C# do Windows (.NET Framework 4.8) não foi encontrado.",
-    "It was not built:": "Não foi criado:", "Kustos.exe is built, beside _kustos.py.": "O Kustos.exe está criado, ao lado do _kustos.py.",
+    "It was not built:": "Não foi criado:", "Kustos.exe is built, in {folder}.": "O Kustos.exe está criado, em {folder}.",
+    "--base needs a folder: --base <folder> [command]": "--base pede uma pasta: --base <pasta> [comando]",
+    "No base in {folder}: there is no {name} there. Nothing was made.":
+        "Não há base em {folder}: não existe {name} ali. Nada foi criado.",
+    "no program in the restored copy": "não há programa na cópia restaurada",
+    "NOT in this version, they could not be read ({n}): {files}":
+        "FORA desta versão, não puderam ser lidos ({n}): {files}",
     "If it is open, close it and open it again.": "Se estiver aberto, feche e abra de novo.",
     "WebView2 was not found here: without it, Kustos.exe opens the page in the browser.": "O WebView2 não foi encontrado aqui: sem ele, o Kustos.exe abre a página no navegador.",
     "Smart App Control is still watching how you use this Windows: if it turns itself on, it will refuse Kustos.exe.":

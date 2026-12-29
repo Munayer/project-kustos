@@ -12,6 +12,7 @@ _kustos.lock.*.json
 _kustos.replay.json
 _kustos_mirror.md
 _kustos_cards/
+_kustos_files/
 _kustos_corpus.html
 _kustos_health.html
 _kustos_peritia.html
@@ -50,3 +51,6 @@ _kustos.drill.*.jsonl
 
 # Mens: what is known by heart, one log per machine
 _kustos.mens.*.jsonl
+
+# In a base's folder: where this machine's program is
+_kustos_program.txt
