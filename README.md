@@ -83,7 +83,8 @@ in full:
 `_kustos.cmd` and `Kustos.exe` then run that program on the records beside
 them. By hand it is `python <program>\_kustos.py --base <folder> [command]`,
 with `--base` first. A folder without a `_kustos.json` is refused, so a wrong
-path never starts an empty base. Everything Kustos writes goes to the records'
+path never starts an empty base; only `replay` (from its logs) and `migrate`
+work there, for they make a base again. Everything Kustos writes goes to the records'
 folder. To go back to one folder, put the program there and delete
 `_kustos_program.txt`. If `service` or `backup` was set up before, run its
 setup again: their Windows tasks keep the old path.
@@ -467,10 +468,12 @@ It refuses any folder it did not make, so it never touches a real base.
   daily, 8 weekly, 24 monthly, 10 yearly. Once a week part of the stored data
   is read back to check it, and once a month the latest version is restored
   into a temporary folder, checked by the doctor and deleted — a backup that
-  was never restored is only a hope. When the program lives in a folder of its
-  own, the backup holds both folders. A file that could not be read is named,
-  there and in `backup status`. If backups stop or fail, the window says
-  so when it opens. `_kustos.cmd backup status` shows the last backups,
+  was never restored is only a hope. The copy passes when the doctor finds no
+  error in it that the base itself does not have. When the program lives in a
+  folder of its own, the backup holds both folders, their Git history included.
+  If backups stop or fail, a restore test fails, or a file could not be read,
+  the window and the page say so on opening until it is mended; without the
+  base or a log, a backup counts as failed. `_kustos.cmd backup status` shows the last backups,
   checks and restore tests; `run`, `test` and `remove` do what they say.
   To bring a backup back by hand: `restic -r <folder> restore latest --target
   <empty folder>`.

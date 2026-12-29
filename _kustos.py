@@ -16871,6 +16871,19 @@ def backup_unread(err):
     return out
 
 
+def wipe(folder):
+    """Deletes a temporary folder, the read-only files too (Git's are), which
+    Windows would keep. Whether no file of it is left."""
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            try:
+                os.chmod(os.path.join(root, name), 0o600)
+            except OSError:
+                pass
+    shutil.rmtree(folder, ignore_errors=True)
+    return not any(files for _root, _dirs, files in os.walk(folder))
+
+
 def backup_restore_test(exe, conf, password):
     """The latest backup restored into a temporary folder, read, checked by
     the doctor of the program restored with it, and deleted: {ok, records,
@@ -16892,17 +16905,27 @@ def backup_restore_test(exe, conf, password):
         records = sum(len(data.get(c) or []) for c in COLLS)
         python = Path(sys.executable)
         python = python.with_name("python.exe") if python.name.lower() == "pythonw.exe" else python
-        env = dict(os.environ, LOCALAPPDATA=str(tmp / "local"))
-        r = subprocess.run([str(python), str(program), "--base", str(base.parent), "doctor"],
-                           capture_output=True, text=True, env=env, timeout=900, **_quiet_flags())
-        if r.returncode != 0:
-            return {"ok": False, "records": records,
-                    "why": tr("the doctor found errors in the restored copy")}
-        return {"ok": True, "records": records, "why": ""}
+        env = dict(os.environ, LOCALAPPDATA=str(tmp / "local"), PYTHONIOENCODING="utf-8")
+
+        def doctor(prog, folder):       # (its code, the errors it lists)
+            r = subprocess.run([str(python), str(prog), "--base", str(folder), "doctor"], capture_output=True,
+                               encoding="utf-8", errors="replace", env=env, timeout=900, **_quiet_flags())
+            return r.returncode, [x.strip() for x in r.stdout.splitlines() if x.strip().startswith(tr("ERROR") + " ")]
+
+        code, found = doctor(program, base.parent)
+        known = 0
+        if code != 0:                   # errors the base itself has came back whole: the copy is as good as it
+            here = doctor(Path(__file__).resolve(), BASE)[1] if found else []
+            if not found or any(x not in here for x in found):
+                return {"ok": False, "records": records,
+                        "why": tr("the doctor found errors in the restored copy")}
+            known = len(found)
+        return {"ok": True, "records": records, "known": known, "why": ""}
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return {"ok": False, "why": str(exc)}
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if not wipe(tmp):               # a copy of the base in the open: never left in silence
+            raise RuntimeError(tr("the restored copy could not be deleted; delete it by hand: {path}", path=tmp))
 
 
 def backup_run(test=False, say=print):
@@ -16920,7 +16943,7 @@ def backup_run(test=False, say=print):
             raise RuntimeError(tr("restic not found (winget install restic.restic)"))
         password = backup_password(conf)
         args = ["backup", str(BASE), *([str(PROG)] if APART else []), "--tag", "kustos", "--host", HOST, "--json"]
-        for pat in BACKUP_EXCLUDE + ((".git",) if APART else ()):       # its history is on GitHub
+        for pat in BACKUP_EXCLUDE:      # not .git: what was not pushed yet is nowhere else
             args += ["--exclude", pat]
         code, out, err = run_restic(exe, conf["repo"], password, *args)
         if code not in (0, 3):          # 3: a file could not be read; the snapshot was still made
@@ -16934,7 +16957,8 @@ def backup_run(test=False, say=print):
             if isinstance(got, dict) and got.get("message_type") == "summary":
                 summary = got
         unread = backup_unread(err) or (["?"] if code == 3 else [])
-        state.update(last_ok=NOW(), last_error="", unread=unread[:20], snapshot=summary.get("snapshot_id", "")[:8],
+        state.update(last_error="", unread=unread[:20], unread_n=len(unread),
+                     snapshot=summary.get("snapshot_id", "")[:8],
                      files=summary.get("total_files_processed", 0),
                      added=summary.get("data_added", 0))
         say(tr("Backed up: {files} files, {kb} KB new (version {id}).", files=state["files"],
@@ -16942,6 +16966,10 @@ def backup_run(test=False, say=print):
         if unread:
             say(tr("NOT in this version, they could not be read ({n}): {files}", n=len(unread),
                    files=", ".join(unread[:5])))
+        vital = [n for n in (re.split(r"[\\/]", x)[-1] for x in unread) if n == JSON_FILE.name or n.startswith(f"{STEM}.log.")]
+        if vital:                       # without the base or a log it is no good backup, and nothing older goes
+            raise RuntimeError(tr("the backup lacks {files}, which could not be read", files=", ".join(vital[:5])))
+        state["last_ok"] = NOW()
         if _days_since(state.get("last_prune")) >= PRUNE_DAYS:
             code, out, err = run_restic(exe, conf["repo"], password, "forget", "--tag", "kustos",
                                         "--host", HOST, "--group-by", "host,tags", "--prune", *BACKUP_KEEP)
@@ -16955,14 +16983,17 @@ def backup_run(test=False, say=print):
                 raise RuntimeError(tr("the backup's check failed: {why}", why=_first_line(err or out)))
             state["last_check"] = NOW()
             say(tr("Checked: the stored data reads."))
-        if test or _days_since(state.get("last_test")) >= TEST_DAYS:
+        again = TEST_DAYS if state.get("last_test_ok") else CHECK_DAYS      # one that failed is tried again sooner
+        if test or _days_since(state.get("last_test")) >= again:
             got = backup_restore_test(exe, conf, password)
-            state["last_test"], state["last_test_ok"] = NOW(), got["ok"]
+            state["last_test"], state["last_test_ok"], state["last_test_why"] = NOW(), got["ok"], got["why"][:400]
             if not got["ok"]:
                 raise RuntimeError(tr("the restore test failed: {why}", why=got["why"]))
-            say(tr("Restore test: the latest version restored, {n} records, the doctor found no "
-                   "errors; the copy was deleted.", n=got.get("records", 0)))
-        backup_log("ok " + (state.get("snapshot") or ""))
+            say(tr("Restore test: the latest version restored, {n} records, with the {k} error(s) the base itself "
+                   "has and no other; the copy was deleted.", n=got.get("records", 0), k=got["known"]) if got.get("known")
+                else tr("Restore test: the latest version restored, {n} records, the doctor found no "
+                        "errors; the copy was deleted.", n=got.get("records", 0)))
+        backup_log("ok " + (state.get("snapshot") or "") + (f", {len(unread)} not read" if unread else ""))
         return 0
     except (RuntimeError, OSError, ValueError) as exc:
         state["last_error"] = str(exc)[:400]
@@ -16974,12 +17005,21 @@ def backup_run(test=False, say=print):
 
 
 def backup_notice():
-    """What the window says on opening when backups stopped, or ''."""
+    """What the window and the page say on opening when backups stopped, or when
+    something of the last one went wrong; or ''. It is said until it is mended."""
     if backup_conf() is None:
         return ""
     st = backup_state()
-    if st.get("last_error") and (st.get("last_try") or "") > (st.get("last_ok") or ""):
-        return tr("The last backup failed: {why} (_kustos.cmd backup status).", why=st["last_error"])
+    if st.get("last_error"):            # of the last run: a good one empties it
+        made = (st.get("last_ok") or "") >= (st.get("last_try") or "")
+        return tr("The last backup was made, but {why} (_kustos.cmd backup status)." if made else
+                  "The last backup failed: {why} (_kustos.cmd backup status).", why=st["last_error"])
+    if st.get("last_test") and not st.get("last_test_ok"):
+        return tr("The backup's restore test of {day} failed: {why} (_kustos.cmd backup test tries it again).",
+                  day=st["last_test"][:10], why=st.get("last_test_why") or "?")
+    if st.get("unread"):
+        return tr("The last backup lacks {n} file(s) that could not be read (_kustos.cmd backup status).",
+                  n=st.get("unread_n") or len(st["unread"]))
     days = _days_since(st.get("last_ok"))
     if days >= BACKUP_WARN_DAYS:
         return (tr("No backup has worked yet (_kustos.cmd backup status).") if days == float("inf")
@@ -17010,7 +17050,7 @@ def cmd_backup(rest=()):
         if st.get("last_error"):
             print(tr("Last problem: {why}", why=st["last_error"]))
         if st.get("unread"):
-            print(tr("NOT in this version, they could not be read ({n}): {files}", n=len(st["unread"]),
+            print(tr("NOT in this version, they could not be read ({n}): {files}", n=st.get("unread_n") or len(st["unread"]),
                      files=", ".join(st["unread"][:5])))
         print(tr("Last check: {check}; last restore test: {test} ({ok}).", check=st.get("last_check") or "-",
                  test=st.get("last_test") or "-",
@@ -41197,7 +41237,9 @@ def main():
             pass    # pythonw has no streams
     if BASE_GIVEN and len(sys.argv) < 3:
         raise SystemExit(tr("--base needs a folder: --base <folder> [command]"))
-    if BASE_GIVEN and not JSON_FILE.exists():
+    rebuilds = sys.argv[3:4] == ["replay"] and any(BASE.glob(f"{STEM}.log.*.jsonl")) or \
+        sys.argv[3:4] == ["migrate"] and BASE.is_dir()          # what makes a base again, where there is none
+    if BASE_GIVEN and not JSON_FILE.exists() and not rebuilds:
         raise SystemExit(tr("No base in {folder}: there is no {name} there. Nothing was made.",
                             folder=BASE, name=JSON_FILE.name))
     if JSON_FILE.exists():
@@ -43775,6 +43817,18 @@ PT = {
         "Backup: {why}",
     "The last backup failed: {why} (_kustos.cmd backup status).":
         "O último backup falhou: {why} (_kustos.cmd backup status).",
+    "The last backup was made, but {why} (_kustos.cmd backup status).":
+        "O último backup foi feito, mas {why} (_kustos.cmd backup status).",
+    "The backup's restore test of {day} failed: {why} (_kustos.cmd backup test tries it again).":
+        "O teste de restauração do backup de {day} falhou: {why} (_kustos.cmd backup test tenta de novo).",
+    "The last backup lacks {n} file(s) that could not be read (_kustos.cmd backup status).":
+        "Ao último backup faltam {n} arquivo(s) que não puderam ser lidos (_kustos.cmd backup status).",
+    "the restored copy could not be deleted; delete it by hand: {path}":
+        "a cópia restaurada não pôde ser apagada; apague à mão: {path}",
+    "the backup lacks {files}, which could not be read":
+        "ao backup falta {files}, que não pôde ser lido",
+    "Restore test: the latest version restored, {n} records, with the {k} error(s) the base itself has and no other; the copy was deleted.":
+        "Teste de restauração: a última versão restaurada, {n} registros, com os {k} erro(s) que a própria base tem e nenhum outro; a cópia foi apagada.",
     "No backup has worked yet (_kustos.cmd backup status).":
         "Nenhum backup funcionou ainda (_kustos.cmd backup status).",
     "The last good backup is {n} days old (_kustos.cmd backup status).":
