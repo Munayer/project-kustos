@@ -78,8 +78,48 @@ def main(argv):
     for code in ("pt", "en"):
         if code in words:
             K.save_ui({"lang": code})
+    workshop(folder / "officina")
     K.cmd_doctor()
     return 0
+
+
+STOOL = """// stool-v{n}.scad - an invented stool. Units: millimetres
+seat_diameter  = 320;  // ASSUMED
+seat_thickness = 28;   // the board at hand
+stool_height   = {height};  // ASSUMED
+leg_diameter   = 32;   // the dowel at hand
+leg_spread     = 100;  // ASSUMED - from the middle to each leg
+leg_hole       = 15;   // how deep a leg goes into the seat
+
+assert(leg_hole < seat_thickness, "The legs come through the seat");
+
+module legs() {{
+    for (a = [0 : 90 : 270]) rotate(a) translate([leg_spread, 0, 0])
+        cylinder(d = leg_diameter, h = stool_height - seat_thickness + leg_hole);
+}}
+module seat() {{
+    difference() {{
+        translate([0, 0, stool_height - seat_thickness]) cylinder(d = seat_diameter, h = seat_thickness);
+        legs();
+    }}
+}}
+module leg(a) {{
+    rotate(a) translate([leg_spread, 0, 0])
+        cylinder(d = leg_diameter, h = stool_height - seat_thickness + leg_hole);
+}}
+seat();
+for (a = [0 : 90 : 270]) leg(a);
+"""
+
+
+def workshop(folder):
+    """One invented object in two versions, for the officina; kept once made."""
+    if folder.exists():
+        return
+    (folder / "stool").mkdir(parents=True)
+    for n, height in ((1, 420), (2, 450)):
+        (folder / "stool" / f"stool-v{n}.scad").write_text(STOOL.format(n=n, height=height), encoding="utf-8")
+    (folder / "stool" / "notes.md").write_text("# Stool\n\nInvented. Version 2 is 30 mm taller.\n", encoding="utf-8")
 
 
 def build(K, folder):

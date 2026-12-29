@@ -25,6 +25,8 @@ FILES (all side by side, same prefix)
     _kustos_conflicts/            *.sync-conflict-* already merged. Nothing is deleted.
     _kustos_files/                A record's files, named by its id: s_3f9a2c1e.pdf,
                                   s_3f9a2c1e-notes.md. Nothing about them enters the JSON.
+    officina/                     The workshop: a folder per object, its versions as
+                                  text (.scad), drawing (.svg), exact solid (.step).
     _kustos_old/                  What `migrate` retired.
 
 HOW CONFLICTS ARE RESOLVED
@@ -115,6 +117,10 @@ USAGE
     python _kustos.py corpus          open the body map, in the web app
     python _kustos.py health          open the health report, in the web app
     python _kustos.py office          open the office: the base as a room of files
+    python _kustos.py officina [check | step [object] [version]]
+                                      open the workshop: the objects of officina/ in 3D,
+                                      from their OpenSCAD texts; check: what each version
+                                      is; step: their exact .step files, by FreeCAD
     python _kustos.py search <text>   literal search across the collections
     python _kustos.py cite <id|text> [abnt|abnt-autor-data|bibtex|csl-json|bruto]
     python _kustos.py export [bibtex|csl|abnt] [file]
@@ -208,6 +214,7 @@ import shutil
 import socket
 import sys
 import textwrap
+import threading
 import time
 import unicodedata
 from datetime import date, datetime, timedelta
@@ -7604,8 +7611,11 @@ def files_safe(path):
 
 def open_file(path):
     """Opens one of the record's files with what this computer uses for it."""
-    if not files_safe(path):
-        return False
+    return files_safe(path) and start_file(path)
+
+
+def start_file(path):
+    """A file handed to what this computer uses for its kind."""
     try:
         if sys.platform == "win32":
             os.startfile(str(path))
@@ -14208,7 +14218,7 @@ WEB_STRINGS = (
     "drawer", "edit", "index", "next", "open", "open the drawer", "piece", "threads", "tie to…",
     "drag a piece · R turns it · Delete takes a piece you added", "drawer {n}",
     "dusted off · {n} left in today's round", "empty", "empty shelf", "floor lamp", "front",
-    "never visited", "no domain", "no links", "office", "plan", "plant", "previous", "register", "room",
+    "never visited", "no domain", "no links", "office", "officina", "Officina", "plan", "plant", "previous", "register", "room",
     "round", "rug", "shelf {n}", "something already stands there", "table", "the doctor: {t}",
     "the office, or back to the list", "in the office: choose, turn the room",
     "in the office: the drawer or the piece beside", "there is no room to turn it there", "today's round is done: the lamp is lit", "visited today",
@@ -15315,7 +15325,7 @@ def web_theme(data):
 def web_page(boot, data, nonce):
     """The page, in the interface language and the theme of the window."""
     pal, css = web_theme(data)
-    html = WEB_HTML.replace("/*__THEME__*/", css)
+    html = WEB_HTML.replace("/*__SOLIDS__*/", OFFICINA_SOLIDS_JS).replace("/*__THEME__*/", css)
     html = html.replace("@@LANG@@", "pt-BR" if LANG == "pt" else "en")
     html = html.replace("@@NONCE@@", nonce)
     # the data goes in last; <, > and & are escaped so no text can close the script
@@ -15976,6 +15986,2025 @@ def office_layout(raw):
     return {"room": room if room and None not in room else None, "at": at, "decor": decor}
 
 
+# ---- the officina: the workshop, where a thing is made in 3D before it is made
+#
+# A folder of the base, officina/<object>/, holds an object's versions, each a
+# text of measurements in OpenSCAD's language (<object>-v3.scad). That text is
+# the source: Kustos reads the part of the language below, works the solid out
+# itself (scad_read, then solid_mesh) and draws it in a room at true scale
+# (#officina), with the .svg of the same name pinned to the wall. Nothing is
+# kept of the drawing, so a changed measurement shows at the next look. The
+# exact solid, a .step, is made by FreeCAD on request and carries the mark of
+# the measurements it was made from, so an old one is told from a good one.
+# Nothing here reads or writes the records.
+
+OFFICINA_DIR = BASE / "officina"
+OFFICINA_MOST = 200             # objects shown, at most
+SCAD_BYTES = 400_000
+SCAD_STEPS = 60_000             # statements and calls one file may take
+SCAD_FACES = 12_000             # flat faces one version may have
+SCAD_WORK = 3_000_000           # faces weighed to work one version out
+_WORK = [0]
+SCAD_ROUND = 48                 # flat faces a full turn is drawn with ($fn from 3 to 12: a true prism)
+_OFFICINA = {}                  # sha of a .scad's text -> what was read of it
+
+
+class ScadError(ValueError):
+    """A .scad Kustos does not read, or that is wrong, and where."""
+
+
+_SCAD_TOKEN = re.compile(r"""\s+|//[^\n]*|/\*.*?\*/
+    |(?P<num>(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)|(?P<str>"(?:\\.|[^"\\])*")
+    |(?P<name>\$?[A-Za-z_]\w*)|(?P<op><=|>=|==|!=|&&|\|\||[-+*/%^<>=!?:;,.\[\](){}\#])""", re.X | re.S)
+
+
+class Scad:
+    """The part of OpenSCAD that Kustos reads: numbers, vectors, text, their
+    operators and the usual functions; modules, if, for; cube, cylinder,
+    sphere; translate, rotate, mirror, color; union, difference, intersection;
+    assert and echo. Anything else is refused by name, never left out."""
+
+    NUMERIC = {"abs": abs, "sqrt": math.sqrt, "floor": math.floor, "ceil": math.ceil, "exp": math.exp,
+               "ln": math.log, "sign": lambda x: (x > 0) - (x < 0), "pow": lambda a, b: a ** b,
+               "round": lambda x: math.floor(abs(x) + 0.5) * (1 if x >= 0 else -1),
+               "sin": lambda x: math.sin(math.radians(x)), "cos": lambda x: math.cos(math.radians(x)),
+               "tan": lambda x: math.tan(math.radians(x)), "asin": lambda x: math.degrees(math.asin(x)),
+               "acos": lambda x: math.degrees(math.acos(x)), "atan": lambda x: math.degrees(math.atan(x)),
+               "atan2": lambda a, b: math.degrees(math.atan2(a, b))}
+    BINARY = (("||",), ("&&",), ("==", "!="), ("<", ">", "<=", ">="), ("+", "-"), ("*", "/", "%"))
+
+    def __init__(self, text):
+        self.toks, self.i, self.steps, self.deep = [], 0, 0, 0
+        at, line = 0, 1
+        while at < len(text):
+            m = _SCAD_TOKEN.match(text, at)
+            if not m:
+                self.fail(line, tr("this is not read: {what}", what=text[at:at + 12].split("\n")[0]))
+            if m.lastgroup:
+                self.toks.append((m.lastgroup, m.group(), line))
+            line += m.group().count("\n")
+            at = m.end()
+        self.toks.append(("end", "", line))
+
+    @staticmethod
+    def fail(line, why):
+        raise ScadError(tr("line {n}: {why}", n=line, why=why))
+
+    # -- reading
+    def peek(self, *ops):
+        k, t, _n = self.toks[self.i]
+        return k == "op" and t in ops
+
+    def take(self, *ops):
+        if self.peek(*ops):
+            self.i += 1
+            return self.toks[self.i - 1][1]
+        return None
+
+    def need(self, op):
+        if not self.take(op):
+            _k, t, n = self.toks[self.i]
+            self.fail(n, tr("{op} expected before {what}", op=op, what=t or tr("the end")))
+
+    def name(self):
+        k, t, n = self.toks[self.i]
+        if k != "name":
+            self.fail(n, tr("a name expected before {what}", what=t or tr("the end")))
+        self.i += 1
+        return t
+
+    def program(self):
+        out = []
+        while self.toks[self.i][0] != "end":
+            out.append(self.statement())
+        return [s for s in out if s]
+
+    def block(self):
+        if not self.take("{"):
+            s = self.statement()
+            return [s] if s else []
+        out = []
+        while not self.take("}"):
+            if self.toks[self.i][0] == "end":
+                self.need("}")
+            out.append(self.statement())
+        return [s for s in out if s]
+
+    def statement(self):
+        k, t, n = self.toks[self.i]
+        if self.take(";"):
+            return None
+        if self.peek("{"):
+            return ("call", n, "union", [], self.block())
+        mark = self.take("*", "%", "#", "!")
+        if mark:
+            s = self.statement()
+            if mark == "!":
+                self.fail(n, tr("this is not read: {what}", what="!"))
+            return None if mark == "*" else ("ghost", n, s) if mark == "%" and s else s
+        name = self.name()
+        if name in ("function", "include", "use", "let", "intersection_for"):
+            self.fail(n, tr("this is not read: {what}", what=name))
+        if name == "module":
+            what, params = self.name(), []
+            self.need("(")
+            while not self.take(")"):
+                p = self.name()
+                params.append((p, self.expr() if self.take("=") else None))
+                if not self.peek(")"):
+                    self.need(",")
+            return ("module", n, what, params, self.block())
+        if self.take("="):
+            e = self.expr()
+            self.need(";")
+            return ("let", n, name, e)
+        args = self.args()
+        if name == "if":
+            yes = self.block()
+            no = []
+            if self.toks[self.i][:2] == ("name", "else"):
+                self.i += 1
+                no = self.block()
+            return ("if", n, args, yes, no)
+        return ("call", n, name, args, [] if self.take(";") else self.block())
+
+    def args(self):
+        self.need("(")
+        out = []
+        while not self.take(")"):
+            key = None
+            if self.toks[self.i][0] == "name" and self.toks[self.i + 1][:2] == ("op", "="):
+                key = self.name()
+                self.i += 1
+            out.append((key, self.expr()))
+            if not self.peek(")"):
+                self.need(",")
+        return out
+
+    def expr(self):
+        self.deep += 1
+        if self.deep > 80:
+            self.fail(self.toks[self.i][2], tr("too deep to follow"))
+        c = self.binary(0)
+        if self.take("?"):
+            a = self.expr()
+            self.need(":")
+            c = ("?", self.toks[self.i][2], c, a, self.expr())
+        self.deep -= 1
+        return c
+
+    def binary(self, level):
+        if level == len(self.BINARY):
+            return self.unary()
+        a = self.binary(level + 1)
+        while self.peek(*self.BINARY[level]):
+            n = self.toks[self.i][2]
+            a = ("op", n, self.take(*self.BINARY[level]), a, self.binary(level + 1))
+        return a
+
+    def unary(self):
+        n = self.toks[self.i][2]
+        signs = []
+        while self.peek("-", "+", "!"):
+            signs.append(self.take("-", "+", "!"))
+        a = self.primary()
+        if self.take("^"):
+            a = ("op", n, "^", a, self.unary())
+        for s in reversed(signs):
+            a = ("sign", n, s, a)
+        return a
+
+    def primary(self):
+        k, t, n = self.toks[self.i]
+        self.i += 1
+        if k == "num":
+            a = ("is", n, float(t))
+        elif k == "str":
+            a = ("is", n, re.sub(r"\\(.)", r"\1", t[1:-1]))
+        elif k == "name" and self.peek("("):
+            a = ("fn", n, t, self.args())
+        elif k == "name":
+            a = ("is", n, {"true": True, "false": False, "undef": None}[t]) \
+                if t in ("true", "false", "undef") else ("var", n, t)
+        elif t == "(":
+            a = self.expr()
+            self.need(")")
+        elif t == "[":
+            parts = []
+            while not self.take("]"):
+                parts.append(self.expr())
+                if self.take(":"):
+                    parts = [("range", n, parts)] if parts[0][0] != "range" else parts
+                    parts[0][2].append(self.expr())
+                    if self.take(":"):
+                        parts[0][2].append(self.expr())
+                    self.need("]")
+                    return ("range", n, parts[0][2])
+                if not self.peek("]"):
+                    self.need(",")
+            a = ("list", n, parts)
+        else:
+            self.fail(n, tr("this is not read: {what}", what=t or tr("the end")))
+        while self.peek("[", "."):
+            if self.take("."):
+                a = ("at", n, a, ("is", n, float("xyz".find(self.name()))))
+            else:
+                a = ("at", n, a, self.expr())
+                self.need("]")
+        return a
+
+    # -- working out
+    def tick(self, n):
+        self.steps += 1
+        if self.steps > SCAD_STEPS:
+            self.fail(n, tr("too long to work out"))
+
+    def value(self, e, env):
+        op, n = e[0], e[1]
+        self.tick(n)
+        if op == "is":
+            return e[2]
+        if op == "var":
+            while env is not None:
+                if e[2] in env[0]:
+                    return env[0][e[2]]
+                env = env[1]
+            if e[2] == "PI":
+                return math.pi
+            self.fail(n, tr("{name} has no value", name=e[2]))
+        if op == "list":
+            return [self.value(x, env) for x in e[2]]
+        if op == "?":
+            return self.value(e[3] if self.value(e[2], env) else e[4], env)
+        if op == "sign":
+            a = self.value(e[3], env)
+            if e[2] == "!":
+                return not a
+            if isinstance(a, list) and e[2] == "-":
+                return [-self.number(x, n) for x in a]
+            return -self.number(a, n) if e[2] == "-" else a
+        if op == "at":
+            a, i = self.value(e[2], env), self.number(self.value(e[3], env), n)
+            if not isinstance(a, list) or not 0 <= i < len(a):
+                self.fail(n, tr("there is no such place in the list"))
+            return a[int(i)]
+        if op == "range":
+            v = [self.number(self.value(x, env), n) for x in e[2]]
+            a, step, b = (v[0], 1.0, v[1]) if len(v) == 2 else v
+            count = math.floor((b - a) / step + 1e-9) + 1 if step else -1
+            if count > 2000 or not step:
+                self.fail(n, tr("too long to work out"))
+            return [a + i * step for i in range(max(0, count))]
+        if op == "fn":
+            args = [self.value(x, env) for _k, x in e[3]]
+            if e[2] in ("min", "max") and args:
+                args = args[0] if len(args) == 1 and isinstance(args[0], list) else args
+                return (min if e[2] == "min" else max)(self.number(x, n) for x in args)
+            if e[2] == "len" and len(args) == 1 and isinstance(args[0], (list, str)):
+                return float(len(args[0]))
+            if e[2] == "str":
+                return "".join(self.said(x) for x in args)
+            if e[2] not in self.NUMERIC:
+                self.fail(n, tr("this is not read: {what}", what=e[2] + "()"))
+            return self.sum(n, lambda: self.NUMERIC[e[2]](*[self.number(x, n) for x in args]))
+        a = self.value(e[3], env)
+        if e[2] == "&&":
+            return bool(a) and bool(self.value(e[4], env))
+        if e[2] == "||":
+            return bool(a) or bool(self.value(e[4], env))
+        b = self.value(e[4], env)
+        if e[2] in ("==", "!="):
+            return (a == b) == (e[2] == "==")
+        if isinstance(a, list) or isinstance(b, list):
+            if e[2] in "+-" and isinstance(a, list) and isinstance(b, list):
+                s = 1 if e[2] == "+" else -1
+                return [self.number(x, n) + s * self.number(y, n) for x, y in zip(a, b)]
+            if e[2] in "*/" and isinstance(a, list) != isinstance(b, list) and (e[2] == "*" or isinstance(a, list)):
+                v, k = (a, b) if isinstance(a, list) else (b, a)
+                k = self.number(k, n)
+                return self.sum(n, lambda: [self.number(x, n) * k if e[2] == "*" else self.number(x, n) / k for x in v])
+            self.fail(n, tr("this is not a number: {what}", what=self.said(a if isinstance(a, list) else b)))
+        a, b = self.number(a, n), self.number(b, n)
+        return self.sum(n, lambda: {
+            "+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b, "/": lambda: a / b,
+            "%": lambda: math.fmod(a, b), "^": lambda: a ** b, "<": lambda: a < b, ">": lambda: a > b,
+            "<=": lambda: a <= b, ">=": lambda: a >= b}[e[2]]())
+
+    def sum(self, n, fn):
+        try:
+            v = fn()
+        except (ArithmeticError, ValueError, TypeError):
+            v = math.nan
+        for x in v if isinstance(v, list) else [v]:
+            if isinstance(x, complex) or not math.isfinite(x):
+                self.fail(n, tr("a sum here has no answer"))
+        return v if isinstance(v, (bool, list)) else float(v)
+
+    def said(self, v):
+        if isinstance(v, list):
+            return "[" + ", ".join(self.said(x) for x in v) + "]"
+        return "undef" if v is None else str(v).lower() if isinstance(v, bool) else \
+            f"{v:g}" if isinstance(v, float) else v
+
+    def number(self, v, n):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            self.fail(n, tr("this is not a number: {what}", what=self.said(v)[:40]))
+        return float(v)
+
+    def each(self, n, v):
+        return v if isinstance(v, list) else self.fail(n, tr("this is not a list: {what}", what=self.said(v)[:40]))
+
+    def triple(self, v, n, fill=0.0):
+        """A size or a place: three numbers, none beyond a hundred metres."""
+        v = v if isinstance(v, list) else [v] * 3
+        v = [self.number(x, n) for x in (v + [fill] * 3)[:3]]
+        if any(abs(x) > 100_000 for x in v):
+            self.fail(n, tr("larger than a hundred metres"))
+        return v
+
+    def bind(self, n, args, env, names):
+        """A call's arguments by name; a name not known is refused."""
+        got, free = {}, [x for x in names if x[0] != "$"]
+        for key, e in args:
+            if key is None:
+                if not free:
+                    self.fail(n, tr("too many values"))
+                key = free.pop(0)
+            elif key in names:
+                if key in free:
+                    free.remove(key)
+            else:
+                self.fail(n, tr("this is not read: {what}", what=key))
+            got[key] = self.value(e, env)
+        return got
+
+    def run(self, body, env, top=False):
+        """The solids a body makes: [name, tree, ghost]. A module's name is
+        the name of what it makes; the first one met, from outside in."""
+        out = []
+        self.deep += 1
+        if self.deep > 60:
+            self.fail(body[0][1] if body else 0, tr("too deep to follow"))
+        for s in body:
+            if s[0] == "module":
+                env[2][s[2]] = (s, env)
+        for s in body:
+            if s[0] == "let":
+                self.tick(s[1])
+                # show_…: a switch for what is only there to be looked at (a wall, a hand)
+                env[0][s[2]] = False if top and s[2].startswith("show_") else self.value(s[3], env)
+        for s in body:
+            self.tick(s[1])
+            if s[0] == "ghost":
+                out += [[a, b, True] for a, b, _g in self.run([s[2]], env)]
+            elif s[0] == "if":
+                yes = s[2] and self.value(s[2][0][1], env)
+                out += self.run(s[3] if yes else s[4], ({}, env, {}))
+            elif s[0] == "call":
+                out += self.call(s, env)
+        self.deep -= 1
+        return out
+
+    def call(self, s, env):
+        _call, n, name, args, kids = s
+        if name == "for":
+            rounds = [{}]
+            for key, e in args:
+                if key is None:
+                    self.fail(n, tr("a name expected before {what}", what=")"))
+                rounds = [dict(r, **{key: v}) for r in rounds for v in self.each(n, self.value(e, (r, env, {})))]
+                if len(rounds) > 2000:
+                    self.fail(n, tr("too long to work out"))
+            return [x for r in rounds for x in self.run(kids, (r, env, {}))]
+        if name == "echo":
+            return self.run(kids, ({}, env, {}))
+        if name == "assert":
+            got = self.bind(n, args, env, ("condition", "message"))
+            if not got.get("condition"):
+                self.fail(n, str(got.get("message") or tr("a check of the file itself failed")))
+            return self.run(kids, ({}, env, {}))
+        look = env
+        while look is not None and name not in look[2]:
+            look = look[1]
+        if look is not None:                                # a module of the file's own
+            (_m, _n, _name, params, body), home = look[2][name]
+            if kids:
+                self.fail(n, tr("this is not read: {what}", what="children()"))
+            given = self.bind(n, args, env, [p for p, _d in params] + ["$fn"])
+            own = ({}, home, {})
+            for p, d in params:
+                own[0][p] = given[p] if p in given else self.value(d, home) if d else None
+            if "$fn" in given:
+                own[0]["$fn"] = given["$fn"]
+            return self.joined(self.run(body, own), name)
+        if name in ("cube", "cylinder", "sphere"):
+            if kids:
+                self.fail(n, tr("this is not read: {what}", what=name + "() { }"))
+            return [[name, self.primitive(n, name, args, env), False]]
+        if name in ("translate", "rotate", "mirror", "color"):
+            got = self.bind(n, args, env, {"translate": ("v",), "rotate": ("a", "v"), "mirror": ("v",),
+                                           "color": ("c", "alpha")}[name])
+            inside = self.run(kids, ({}, env, {}))
+            if name == "color":
+                return inside
+            m = self.matrix(n, name, got)
+            return [[a, ["move", m, [t]], g] for a, t, g in inside]
+        if name in ("union", "group", "difference", "intersection"):
+            self.bind(n, args, env, ())
+            inside = self.run(kids, ({}, env, {}))
+            if name in ("union", "group"):
+                return self.joined(inside, None)
+            solid, seen = [x for x in inside if not x[2]], [x for x in inside if x[2]]
+            if not solid:
+                return seen
+            # what each child makes is one solid: the first is cut by the rest
+            groups = [self.run([k], ({}, env, {})) for k in kids if k[0] not in ("let", "module")]
+            trees = [[x[1] for x in g if not x[2]] for g in groups]
+            trees = [t[0] if len(t) == 1 else ["union", None, t] if t else None for t in trees]
+            if name == "difference":
+                trees = trees[:1] + [t for t in trees[1:] if t]
+            if None in trees:
+                return seen
+            return [[solid[0][0], trees[0] if len(trees) == 1 else [name, None, trees], False]] + seen
+        self.fail(n, tr("this is not read: {what}", what=name + "()"))
+
+    @staticmethod
+    def joined(parts, name):
+        solid = [x for x in parts if not x[2]]
+        out = [x for x in parts if x[2]]
+        if solid:
+            tree = solid[0][1] if len(solid) == 1 else ["union", None, [x[1] for x in solid]]
+            out.insert(0, [name or solid[0][0], tree, False])
+        return out
+
+    def primitive(self, n, name, args, env):
+        def turn():
+            v, look = given.get("$fn"), env
+            while v is None and look is not None:
+                v, look = look[0].get("$fn"), look[1]
+            v = int(self.number(v, n)) if v is not None else 0
+            return v if 3 <= v <= 12 else 0                  # 0: truly round
+
+        def size(v):
+            if v <= 0:
+                self.fail(n, tr("a size here is not above zero"))
+            return v
+
+        if name == "cube":
+            given = self.bind(n, args, env, ("size", "center"))
+            v = [size(x) for x in self.triple(given.get("size", 1.0), n)]
+            tree = ["cube", v, []]
+            return ["move", [1, 0, 0, -v[0] / 2, 0, 1, 0, -v[1] / 2, 0, 0, 1, -v[2] / 2], [tree]] \
+                if given.get("center") else tree
+        if name == "sphere":
+            given = self.bind(n, args, env, ("r", "d", "$fn", "$fa", "$fs"))
+            r = given["d"] if given.get("d") is not None else None
+            r = self.number(r, n) / 2 if r is not None else self.number(given.get("r", 1.0), n)
+            return ["sphere", [self.triple(size(r), n)[0]], []]
+        given = self.bind(n, args, env, ("h", "r1", "r2", "center", "r", "d", "d1", "d2", "$fn", "$fa", "$fs"))
+
+        def radius(which):
+            for key, by in ((f"d{which}", 2), (f"r{which}", 1), ("d", 2), ("r", 1)):
+                if given.get(key) is not None:
+                    return self.number(given[key], n) / by
+            return 1.0
+        h, r1, r2 = self.triple([given.get("h", 1.0), radius(1), radius(2)], n)
+        if r1 < 0 or r2 < 0 or r1 + r2 <= 0:
+            size(0)
+        tree = ["cylinder", [size(h), r1, r2, turn()], []]
+        return ["move", [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -h / 2], [tree]] if given.get("center") else tree
+
+    def matrix(self, n, name, got):
+        if name == "translate":
+            x, y, z = self.triple(got.get("v", [0.0] * 3), n)
+            return [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z]
+        if name == "mirror":
+            x, y, z = self.triple(got.get("v", [1.0, 0.0, 0.0]), n)
+            q = x * x + y * y + z * z or self.fail(n, tr("a size here is not above zero"))
+            return [1 - 2 * x * x / q, -2 * x * y / q, -2 * x * z / q, 0, -2 * x * y / q, 1 - 2 * y * y / q,
+                    -2 * y * z / q, 0, -2 * x * z / q, -2 * y * z / q, 1 - 2 * z * z / q, 0]
+        if got.get("v") is not None:
+            self.fail(n, tr("this is not read: {what}", what="rotate(a, v)"))
+        a = got.get("a", 0.0)
+        ax, ay, az = self.triple(a, n) if isinstance(a, list) else (0.0, 0.0, self.number(a, n))
+
+        def trig(d):                # quarter turns are exact
+            q = {0: (0.0, 1.0), 90: (1.0, 0.0), 180: (0.0, -1.0), 270: (-1.0, 0.0)}.get(d % 360)
+            return q or (math.sin(math.radians(d)), math.cos(math.radians(d)))
+        (sx, cx), (sy, cy), (sz, cz) = trig(ax), trig(ay), trig(az)
+        return [cy * cz, sx * sy * cz - cx * sz, cx * sy * cz + sx * sz, 0,
+                cy * sz, sx * sy * sz + cx * cz, cx * sy * sz - sx * cz, 0, -sy, sx * cy, cx * cy, 0]
+
+
+def scad_read(text):
+    """A .scad's text worked out: {"parts": [[name, tree, ghost]], "vars":
+    {name: value}}. A statement of the file that makes something is a part of
+    the object; two of one name are told apart by a number."""
+    try:
+        s = Scad(text)
+        env = ({}, None, {})
+        body, parts = s.program(), []
+        made = s.run(body, env, top=True)
+    except RecursionError:
+        raise ScadError(tr("too deep to follow")) from None
+    count = {}
+    for name, _t, _g in made:
+        count[name] = count.get(name, 0) + 1
+    seen = {}
+    for name, tree, ghost in made:
+        seen[name] = seen.get(name, 0) + 1
+        label = name.replace("_", " ") + (f" {seen[name]}" if count[name] > 1 else "")
+        parts.append([label, tree, ghost])
+    return {"parts": parts, "vars": env[0]}
+
+
+# -- the solid, as flat faces. A face is (points, plane); a plane (nx, ny, nz, w).
+# Union, difference and intersection cut faces by a tree of planes (BSP).
+
+_FLAT = 1e-4                    # millimetres: nearer than this is on the plane
+
+
+def _plane(pts):
+    """The plane of a face, by Newell's sum: true for one with points in line."""
+    x = y = z = 0.0
+    for (ax, ay, az), (bx, by, bz) in zip(pts, pts[1:] + pts[:1]):
+        x += (ay - by) * (az + bz)
+        y += (az - bz) * (ax + bx)
+        z += (ax - bx) * (ay + by)
+    q = math.sqrt(x * x + y * y + z * z)
+    if q < 1e-12:
+        return None
+    x, y, z = x / q, y / q, z / q
+    return x, y, z, sum(x * p[0] + y * p[1] + z * p[2] for p in pts) / len(pts)
+
+
+def _flip(faces):
+    return [(p[::-1], (-n[0], -n[1], -n[2], -n[3])) for p, n in faces]
+
+
+def _split(plane, face, same, back_same, front, back):
+    pts, own = face
+    a, b, c, w = plane
+    side = [a * p[0] + b * p[1] + c * p[2] - w for p in pts]
+    up, down = any(s > _FLAT for s in side), any(s < -_FLAT for s in side)
+    if not up and not down:
+        (same if a * own[0] + b * own[1] + c * own[2] > 0 else back_same).append(face)
+    elif not down:
+        front.append(face)
+    elif not up:
+        back.append(face)
+    else:
+        f, k = [], []
+        for i, p in enumerate(pts):
+            j = (i + 1) % len(pts)
+            q, s, t = pts[j], side[i], side[j]
+            if s >= -_FLAT:
+                f.append(p)
+            if s <= _FLAT:
+                k.append(p)
+            if (s > _FLAT and t < -_FLAT) or (s < -_FLAT and t > _FLAT):
+                r = s / (s - t)
+                m = (p[0] + (q[0] - p[0]) * r, p[1] + (q[1] - p[1]) * r, p[2] + (q[2] - p[2]) * r)
+                f.append(m)
+                k.append(m)
+        if len(f) > 2:
+            front.append((f, own))
+        if len(k) > 2:
+            back.append((k, own))
+
+
+class _Cut:
+    """A solid as a tree of planes; walked with a stack, never by recursion."""
+
+    def __init__(self, faces):
+        self.nodes = []             # [plane, front node or -1, back node or -1]
+        todo = [(faces, -1, 0)]
+        while todo:
+            faces, parent, which = todo.pop()
+            if not faces:
+                continue
+            _work(len(faces))
+            here = len(self.nodes)
+            plane = faces[len(faces) // 2][1]
+            self.nodes.append([plane, -1, -1])
+            if parent >= 0:
+                self.nodes[parent][which] = here
+            front, back = [], []
+            for f in faces:
+                _split(plane, f, [], [], front, back)
+            todo += [(front, here, 1), (back, here, 2)]
+            if len(self.nodes) > SCAD_FACES:
+                raise ScadError(tr("too many faces to draw"))
+
+    def keep(self, faces, inside, same_in, other_in):
+        """The faces inside the solid, or outside it. A face lying on its skin
+        counts as inside when it looks the same way and `same_in`, or the
+        other way and `other_in`."""
+        out, todo = [], [(faces, 0)] if self.nodes else []
+        while todo:
+            faces, at = todo.pop()
+            _work(len(faces))
+            plane, front_at, back_at = self.nodes[at]
+            front, back, same, other = [], [], [], []
+            for f in faces:
+                _split(plane, f, same, other, front, back)
+            (back if same_in else front).extend(same)
+            (back if other_in else front).extend(other)
+            for part, nxt, solid in ((front, front_at, False), (back, back_at, True)):
+                if not part:
+                    continue
+                if nxt >= 0:
+                    todo.append((part, nxt))
+                elif solid == inside:
+                    out += part
+        return out
+
+
+def _work(n):
+    """Counts the faces weighed for one drawing; past a few seconds of it, no."""
+    _WORK[0] += n
+    if _WORK[0] > SCAD_WORK:
+        raise ScadError(tr("too many faces to draw"))
+
+
+def _near(faces, box):
+    """The faces that reach into a box, and those that do not."""
+    near, far = [], []
+    for f in faces:
+        out = any(max(p[i] for p in f[0]) < box[i][0] - _FLAT or min(p[i] for p in f[0]) > box[i][1] + _FLAT
+                  for i in range(3))
+        (far if out else near).append(f)
+    return near, far
+
+
+def _joined(a, b):
+    """The union of two solids."""
+    if not a or not b or _apart(a, b):
+        return a + b
+    return _Cut(b).keep(a, False, False, True) + _Cut(a).keep(b, False, True, True)
+
+
+def _box_of(faces):
+    return [(min(p[i] for f, _n in faces for p in f), max(p[i] for f, _n in faces for p in f)) for i in range(3)]
+
+
+def _apart(a, b):
+    return any(x[0] > y[1] + _FLAT or y[0] > x[1] + _FLAT for x, y in zip(_box_of(a), _box_of(b)))
+
+
+def solid_faces(tree):
+    """A tree of scad_read as flat faces, seen from outside counter-clockwise."""
+    op, v, kids = tree
+    if op == "cube":
+        x, y, z = v
+        p = [(0.0, 0.0, 0.0), (x, 0.0, 0.0), (x, y, 0.0), (0.0, y, 0.0), (0.0, 0.0, z), (x, 0.0, z), (x, y, z), (0.0, y, z)]
+        rings = [[p[i] for i in q] for q in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (3, 0, 4, 7))]
+    elif op in ("cylinder", "sphere"):
+        n = (v[3] if op == "cylinder" else 0) or SCAD_ROUND
+        turn = [(math.cos(2 * math.pi * i / n), math.sin(2 * math.pi * i / n)) for i in range(n)]
+        levels = [(v[1], 0.0), (v[2], v[0])] if op == "cylinder" else \
+            [(v[0] * math.sin(math.pi * i / 24), -v[0] * math.cos(math.pi * i / 24)) for i in range(25)]
+        rows = [[(r * c, r * s, z) for c, s in turn] if r > 1e-9 else [(0.0, 0.0, z)] * n for r, z in levels]
+        rings = []
+        for a, b in zip(rows, rows[1:]):
+            for i in range(n):
+                j = (i + 1) % n
+                ring = [a[i], a[j], b[j], b[i]]
+                rings.append([p for k, p in enumerate(ring) if p != ring[k - 1]])
+        rings += [rows[0][::-1], rows[-1]]
+    elif op == "move":
+        faces = solid_faces(kids[0])
+        m = v
+        flip = (m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+                + m[2] * (m[4] * m[9] - m[5] * m[8])) < 0
+        out = []
+        for pts, _n in faces:
+            q = [(m[0] * x + m[1] * y + m[2] * z + m[3], m[4] * x + m[5] * y + m[6] * z + m[7],
+                  m[8] * x + m[9] * y + m[10] * z + m[11]) for x, y, z in pts]
+            q = q[::-1] if flip else q
+            out.append((q, _plane(q)))
+        return [f for f in out if f[1]]
+    else:
+        a, others = solid_faces(kids[0]), [solid_faces(k) for k in kids[1:]]
+        if op == "difference":
+            # the first is trimmed by each cutter it meets; what the cutters leave
+            # showing is their own skin inside the first as it was
+            whole, skin = a, []
+            for b in others:
+                if a and b and not _apart(whole, b):
+                    near, far = _near(a, _box_of(b))
+                    a = far + _Cut(b).keep(near, False, True, False)
+                    skin = _joined(skin, b)
+            return a + _flip(_Cut(whole).keep(skin, True, False, False)) if skin else a
+        for b in others:
+            if op == "union":
+                a = _joined(a, b)
+            else:
+                a = [] if not a or not b or _apart(a, b) else \
+                    _Cut(b).keep(a, True, True, False) + _Cut(a).keep(b, True, False, False)
+        return a
+    if len(rings) > SCAD_FACES:
+        raise ScadError(tr("too many faces to draw"))
+    return [(r, n) for r, n in ((r, _plane(r)) for r in rings if len(r) > 2) if n]
+
+
+def solid_edges(faces, turn=20):
+    """The lines a draughtsman draws: where two faces meet at an angle, not
+    where a cut happened to divide one, nor between the facets of a round."""
+    lines = {}
+    for pts, n in faces:
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            d = [b[i] - a[i] for i in range(3)]
+            q = math.sqrt(sum(x * x for x in d))
+            if q < _FLAT:
+                continue
+            d = [x / q for x in d]
+            if next((x for x in d if abs(x) > 1e-6), 0) < 0:
+                d = [-x for x in d]
+            at = sum(a[i] * d[i] for i in range(3))
+            foot = [a[i] - at * d[i] for i in range(3)]
+            s, t = sorted((at, sum(b[i] * d[i] for i in range(3))))
+            # beside a boundary of the rounding two halves of one line could part: both are tried
+            key = tuple(round(x, 3) + 0.0 for x in d) + tuple(round(x, 1) + 0.0 for x in foot)
+            lines.setdefault(key, [d, foot, []])[2].append((s, t, n))
+    out, least = [], math.cos(math.radians(turn))
+    for d, foot, runs in lines.values():
+        cuts = sorted({round(x, 3) for s, t, _n in runs for x in (s, t)})
+        now = None
+        for s, t in zip(cuts, cuts[1:]):
+            mid = (s + t) / 2
+            ns = [n for a, b, n in runs if a <= mid <= b]
+            sharp = len(ns) == 1 or any(
+                sum(x[i] * y[i] for i in range(3)) < least for k, x in enumerate(ns) for y in ns[k + 1:])
+            if ns and sharp:
+                if now is not None and abs(now[1] - s) < 1e-9:
+                    now[1] = t
+                else:
+                    now = [s, t]
+                    out.append((d, foot, now))
+    return [[[f[i] + d[i] * s for i in range(3)], [f[i] + d[i] * t for i in range(3)]] for d, f, (s, t) in out]
+
+
+def solid_volume(faces):
+    v = 0.0
+    for p, _n in faces:
+        for b, c in zip(p[1:], p[2:]):
+            a = p[0]
+            v += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
+                  + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
+    return v
+
+
+# -- the folder
+
+_SCAD_FILE = re.compile(r"(.+?)(?:-v(\d{1,4}))?\.scad", re.I)
+_SCAD_SIZE = re.compile(r"^([A-Za-z]\w*)[ \t]*=[ \t]*(-?\d+(?:\.\d+)?)[ \t]*;[ \t]*(?://[ \t]*(.*?))?[ \t]*$", re.M)
+_ASSUMED = re.compile(r"\b(?:suposto|suposta|assumed)\b", re.I)
+_STEP_MARK = re.compile(rb"/\* kustos ([0-9a-f]{64}) \*/")
+_BUILT = re.compile(r"^(?:built|feito|feita)[ \t]*:[ \t]*(\S.*)$", re.I | re.M)
+
+
+def _officina_text(path, most=SCAD_BYTES):
+    """A file of the officina as text, or '' when it is too large or gone."""
+    try:
+        if path.stat().st_size > most:
+            return ""
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+
+
+def officina_list():
+    """[(object, {version: path of its .scad})], versions in order. Only what
+    stands in the folder itself: a link that leads out of it is left aside."""
+    out = []
+    try:
+        home = OFFICINA_DIR.resolve()
+        folders = sorted((p for p in OFFICINA_DIR.iterdir() if p.is_dir() and p.name[0] not in "._"),
+                         key=lambda p: p.name.casefold())
+        for d in folders[:OFFICINA_MOST]:
+            if d.resolve().parent != home:
+                continue
+            versions = {}
+            for p in sorted(d.iterdir()):
+                m = _SCAD_FILE.fullmatch(p.name)
+                if m and ".sync-conflict-" not in p.name and p.is_file() and p.resolve().parent == d.resolve():
+                    versions.setdefault(int(m.group(2) or 1), p)
+            if versions:
+                out.append((d.name, dict(sorted(versions.items()))))
+    except OSError:
+        pass
+    return out
+
+
+_OFFICINA_LOCK = threading.Lock()
+
+
+def officina_stamp():
+    """Changes when a file of the officina does: the page then reads it again."""
+    seen = []
+    for name, versions in officina_list():
+        for p in sorted((OFFICINA_DIR / name).iterdir()):
+            try:
+                st = p.stat()
+                seen.append(f"{name}/{p.name}:{st.st_mtime_ns}:{st.st_size}")
+            except OSError:
+                pass
+    return hashlib.sha256("\n".join(seen).encode("utf-8")).hexdigest()[:20]
+
+
+def officina_solid(text):
+    """One at a time: the office and the officina's page may both ask."""
+    with _OFFICINA_LOCK:
+        return _officina_solid(text)
+
+
+def _officina_solid(text):
+    """What a .scad's text makes, worked out once per text: its parts as the
+    page draws them, its sizes, and `mark`, the sum of the solid itself."""
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest() + LANG
+    if sha in _OFFICINA:
+        return _OFFICINA[sha]
+    got = {"error": "", "parts": [], "sizes": [], "mark": "", "on": "", "height": None}
+    # how it stands is not a size of it
+    got["sizes"] = [[k, float(v), one_liner(c, 200), bool(_ASSUMED.search(c))]
+                    for k, v, c in _SCAD_SIZE.findall(text) if k != "place_height"]
+    try:
+        if not text.strip():
+            raise ScadError(tr("the file is empty, or too large to read"))
+        read = scad_read(text)
+        total = _WORK[0] = 0
+        for name, tree, ghost in read["parts"]:
+            faces = solid_faces(tree)
+            total += len(faces)
+            if total > SCAD_FACES:
+                raise ScadError(tr("too many faces to draw"))
+            if not faces:
+                continue
+            tris = [round(x, 3) for p, _n in faces for b, c in zip(p[1:], p[2:]) for q in (p[0], b, c) for x in q]
+            got["parts"].append({"name": name, "ghost": ghost, "t": tris, "box": _box_of(faces),
+                                 "e": [round(x, 3) for a, b in solid_edges(faces) for q in (a, b) for x in q]})
+        solid = [[n, t] for n, t, g in read["parts"] if not g]
+        if not any(not p["ghost"] for p in got["parts"]):
+            raise ScadError(tr("nothing in it makes a solid"))
+        got["mark"] = hashlib.sha256(json.dumps(solid).encode("utf-8")).hexdigest()
+        on, height = read["vars"].get("place_on"), read["vars"].get("place_height")
+        got["on"] = on if on in ("wall", "floor", "bench") else ""
+        got["height"] = min(20_000.0, max(0.0, height)) if isinstance(height, float) else None
+    except ScadError as exc:
+        got.update(error=str(exc), parts=[])
+    except RecursionError:
+        got.update(error=tr("too deep to follow"), parts=[])
+    if len(_OFFICINA) > 400:
+        _OFFICINA.clear()
+    _OFFICINA[sha] = got
+    return got
+
+
+def officina_sheet(path):
+    """The drawing of the same name: {"svg", "w", "h"} in millimetres, or None
+    (none there, or its size in millimetres is not written in it)."""
+    text = _officina_text(path, 2_000_000)
+    head = re.search(r"<svg\b[^>]*>", text)
+    if not head:
+        return None
+    by = {"mm": 1.0, "cm": 10.0, "in": 25.4}
+    size = [re.search(rf'\s{k}\s*=\s*"([\d.]+)(mm|cm|in)"', head.group()) for k in ("width", "height")]
+    if None in size:
+        return None
+    try:
+        w, h = (float(m.group(1)) * by[m.group(2)] for m in size)
+    except ValueError:
+        return None
+    return {"svg": text, "w": w, "h": h} if 0 < w < 20_000 and 0 < h < 20_000 else None
+
+
+def step_state(path, mark):
+    """A .step against the measurements: "" none, "same", "old", or "other"
+    (no mark of Kustos's in it, so it cannot be told)."""
+    try:
+        with path.open("rb") as f:
+            m = _STEP_MARK.search(f.read(400))
+    except OSError:
+        return ""
+    return "other" if not m else "same" if mark and m.group(1).decode() == mark else "old"
+
+
+def officina_data():
+    """The officina for its page."""
+    out = []
+    for name, versions in officina_list():
+        folder = OFFICINA_DIR / name
+        notes = next((n for n in ("notas.md", "notes.md") if (folder / n).is_file()), "")
+        built = _BUILT.search(_officina_text(folder / notes)) if notes else None
+        vs = []
+        for v, path in versions.items():
+            vs.append(officina_version(v, path))
+        out.append({"name": name, "notes": notes, "built": one_liner(built.group(1), 80) if built else "", "versions": vs})
+    return {"objects": out, "stamp": officina_stamp()}
+
+
+def officina_file(name, file):
+    """A file the page may open: one of an object's own, or None."""
+    for obj, versions in officina_list():
+        if obj == name:
+            names = {n for n in ("notas.md", "notes.md")}
+            for p in versions.values():
+                names |= {p.name, p.with_suffix(".svg").name, p.with_suffix(".step").name}
+            path = OFFICINA_DIR / name / file
+            if file in names and path.is_file() and path.resolve().parent == (OFFICINA_DIR / name).resolve():
+                return path
+    return None
+
+
+def freecad_exe():
+    """FreeCAD's command line, on the PATH or where its installer puts it, or None."""
+    for n in ("freecadcmd", "FreeCADCmd"):
+        exe = shutil.which(n)
+        if exe:
+            return exe
+    if sys.platform == "win32":
+        roots = [os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA") and
+                 os.path.join(os.environ["LOCALAPPDATA"], "Programs")]
+        found = [p for r in roots if r for p in Path(r).glob("FreeCAD*/bin/freecadcmd.exe")]
+        if found:
+            return str(max(found, key=lambda p: [int(x) for x in re.findall(r"\d+", p.parent.parent.name)]))
+    return None
+
+
+# run by FreeCAD, in a folder of its own: the tree of solid.json to solid.step,
+# read back and measured before Kustos takes it
+_STEP_SCRIPT = r'''
+import json, math
+import FreeCAD as A, Part, Import
+job = json.load(open("solid.json", encoding="utf-8"))
+def make(t):
+    op, v, kids = t
+    if op == "cube":
+        return Part.makeBox(*v)
+    if op == "sphere":
+        return Part.makeSphere(v[0])
+    if op == "cylinder":
+        h, a, b, n = v
+        if n:
+            ring = lambda r, z: Part.makePolygon([A.Vector(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n), z) for i in range(n + 1)])
+            if a == b:
+                return Part.Face(ring(a, 0)).extrude(A.Vector(0, 0, h))
+            tip = lambda r, z: ring(r, z) if r else Part.Vertex(0, 0, z)
+            return Part.makeLoft([tip(a, 0), tip(b, h)], True, True)
+        return Part.makeCylinder(a, h) if a == b else Part.makeCone(a, b, h)
+    if op == "move":
+        return make(kids[0]).transformed(A.Matrix(*(list(v) + [0, 0, 0, 1])), True)
+    s = make(kids[0])
+    for k in kids[1:]:
+        s = getattr(s, {"union": "fuse", "difference": "cut", "intersection": "common"}[op])(make(k))
+    return s.removeSplitter()
+try:
+    doc = A.newDocument("solid"); made = []; want = 0.0; box = A.BoundBox()
+    for name, tree in job["parts"]:
+        s = make(tree)
+        if not s.isValid() or s.Volume <= 0:
+            raise ValueError("not a solid: " + name)
+        o = doc.addObject("Part::Feature", "part"); o.Label = name; o.Shape = s
+        made.append(o); want += s.Volume; box.add(s.BoundBox)
+    doc.recompute()
+    Import.export(made, "solid.step")
+    r = Part.read("solid.step"); b = r.BoundBox
+    out = {"valid": r.isValid(), "solids": len(r.Solids), "want": want, "volume": sum(x.Volume for x in r.Solids),
+           "off": max(abs(getattr(b, k) - getattr(box, k)) for k in ("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax"))}
+except Exception as e:
+    out = {"error": type(e).__name__ + ": " + str(e)}
+json.dump(out, open("said.json", "w", encoding="utf-8"))
+'''
+
+
+def officina_step(name, version):
+    """Makes <object>-v<n>.step from the measurements, by FreeCAD: exact
+    geometry, each part a solid under its name. It is read back and measured
+    before it takes its place, and a .step that Kustos did not make is kept in
+    _kustos_old/officina/ first. The sentence to show."""
+    import subprocess
+    import tempfile
+    path = next((vs.get(version) for obj, vs in officina_list() if obj == name), None)
+    if path is None:
+        raise ValueError(tr("Not found."))
+    text = _officina_text(path)
+    got = officina_solid(text)
+    if got["error"]:
+        raise ValueError(f"{path.name}: {got['error']}")
+    exe = freecad_exe()
+    if not exe:
+        raise ValueError(tr("FreeCAD is not on this computer: it is what makes the exact file (winget install FreeCAD.FreeCAD)."))
+    parts = [[n, t] for n, t, ghost in scad_read(text)["parts"] if not ghost]
+    with tempfile.TemporaryDirectory(prefix="kustos_step_", ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        (tmp / "solid.json").write_text(json.dumps({"parts": parts}), encoding="utf-8")
+        (tmp / "make.py").write_text(_STEP_SCRIPT, encoding="utf-8")
+        try:
+            subprocess.run([exe, "make.py"], cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=300, **_quiet_flags())
+            said = json.loads((tmp / "said.json").read_text(encoding="utf-8"))
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise ValueError(tr("FreeCAD did not make it: {why}", why=str(exc)[:200])) from None
+        if said.get("error"):
+            raise ValueError(tr("FreeCAD did not make it: {why}", why=said["error"][:200]))
+        if not said["valid"] or not said["solids"] or said["off"] > 0.001 \
+                or abs(said["volume"] - said["want"]) > 1e-4 * said["want"]:     # curved skins are measured by approximation
+            raise ValueError(tr("FreeCAD did not make it: {why}", why=tr("read back, it is not the same solid")))
+        raw = (tmp / "solid.step").read_bytes()
+    first, sep, rest = raw.partition(b"\n")
+    if first.strip() != b"ISO-10303-21;":
+        raise ValueError(tr("FreeCAD did not make it: {why}", why=tr("read back, it is not the same solid")))
+    raw = first + sep + b"/* kustos " + got["mark"].encode() + b" */\n" + rest
+    out = path.with_suffix(".step")
+    if step_state(out, got["mark"]) == "other":
+        kept = BASE / f"{STEM}_old" / "officina"
+        kept.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out, kept / f"{out.stem}.{re.sub(r'[^0-9]', '', NOW())}.step")
+    part = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    try:
+        part.write_bytes(raw)
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+    return tr("{file} made: {n} solid(s), read back and the same.", file=out.name, n=said["solids"])
+
+
+# ---- the officina's own changes: a new object, its sizes, its parts, its versions
+_OFFICINA_WRITE = threading.Lock()
+_ASSUME = re.compile(r"\b(?:suposto|suposta|assumed)\b[ \t]*[-:,]?[ \t]*", re.I)
+_MEASURED = re.compile(r"\b(?:medido|measured)[ \t]+\d{4}-\d\d-\d\d[ \t]*[-:,]?[ \t]*", re.I)
+_PART = re.compile(r"^// ---- part: ([a-z]\w*) ----\n.*?^// ---- end: \1 ----\n?", re.M | re.S)
+_PLACE_ON = re.compile(r'^place_on[ \t]*=[ \t]*"[a-z]*"[ \t]*;', re.M)
+_PLACE_HEIGHT = re.compile(r"^place_height[ \t]*=[ \t]*-?[\d.]+[ \t]*;", re.M)
+_DRAWN = re.compile(rb"<!-- kustos ([0-9a-f]{64}) -->")
+_RESERVED = re.compile(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?", re.I)
+
+# what an object can start from: its sizes (name, mm, what it is) and its shapes
+OFFICINA_KINDS = {
+    "shelf": ("Shelf on brackets", "wall", (
+        ("board_length", 600, "along the wall"), ("board_depth", 200, "out from the wall"), ("board_thickness", 18, "thickness"),
+        ("bracket_spacing", 400, "between the middles"), ("bracket_wall_leg", 200, "down the wall"),
+        ("bracket_board_leg", 150, "under the board"), ("bracket_width", 30, "along the wall"), ("bracket_thickness", 4, "thickness")), """
+module board() { cube([board_length, board_depth, board_thickness]); }
+module bracket() {
+    translate([-bracket_width / 2, 0, 0]) union() {
+        translate([0, 0, -bracket_thickness]) cube([bracket_width, bracket_board_leg, bracket_thickness]);
+        translate([0, 0, -bracket_wall_leg]) cube([bracket_width, bracket_thickness, bracket_wall_leg]);
+    }
+}
+board();
+translate([(board_length - bracket_spacing) / 2, 0, 0]) bracket();
+translate([(board_length + bracket_spacing) / 2, 0, 0]) bracket();
+"""),
+    "cupboard": ("Bookcase or cupboard", "floor", (
+        ("width", 800, "along the wall"), ("depth", 300, "out from the wall"), ("height", 1800, "height"),
+        ("board_thickness", 18, "thickness"), ("shelf_count", 4, "how many shelves inside")), """
+inside = height - 2 * board_thickness;
+module side() { cube([board_thickness, depth, height]); }
+module board() { translate([board_thickness, 0, 0]) cube([width - 2 * board_thickness, depth, board_thickness]); }
+side();
+translate([width - board_thickness, 0, 0]) side();
+board();
+translate([0, 0, height - board_thickness]) board();
+module shelf() { board(); }
+if (shelf_count >= 1) for (i = [1 : shelf_count]) translate([0, 0, i * (inside + board_thickness) / (shelf_count + 1)]) shelf();
+"""),
+    "table": ("Table", "floor", (
+        ("width", 1200, "along the wall"), ("depth", 700, "out from the wall"), ("height", 740, "height"),
+        ("top_thickness", 30, "thickness"), ("leg_side", 60, "one side of a square leg"), ("leg_inset", 40, "from the edge of the top")), """
+module top() { translate([0, 0, height - top_thickness]) cube([width, depth, top_thickness]); }
+module leg() { cube([leg_side, leg_side, height - top_thickness]); }
+top();
+for (x = [leg_inset, width - leg_inset - leg_side]) for (y = [leg_inset, depth - leg_inset - leg_side]) translate([x, y, 0]) leg();
+"""),
+    "stool": ("Round stool", "floor", (
+        ("seat_diameter", 320, "across"), ("seat_thickness", 28, "thickness"), ("height", 450, "height"),
+        ("leg_diameter", 32, "across"), ("leg_spread", 100, "from the middle to each leg"), ("leg_count", 4, "how many legs")), """
+module seat() { translate([0, 0, height - seat_thickness]) cylinder(d = seat_diameter, h = seat_thickness); }
+module leg() { translate([leg_spread, 0, 0]) cylinder(d = leg_diameter, h = height - seat_thickness); }
+seat();
+for (i = [1 : leg_count]) rotate(45 + i * 360 / leg_count) leg();
+"""),
+    "box": ("Open box", "bench", (
+        ("width", 400, "along the wall"), ("depth", 300, "out from the wall"), ("height", 200, "height"),
+        ("board_thickness", 12, "thickness")), """
+module bottom() { cube([width, depth, board_thickness]); }
+module side() { translate([0, 0, board_thickness]) cube([width, board_thickness, height - board_thickness]); }
+module end() { translate([0, board_thickness, board_thickness]) cube([board_thickness, depth - 2 * board_thickness, height - board_thickness]); }
+bottom();
+side();
+translate([0, depth - board_thickness, 0]) side();
+end();
+translate([width - board_thickness, 0, 0]) end();
+"""),
+    "board": ("One board", "bench", (
+        ("board_length", 800, "along the wall"), ("board_depth", 200, "out from the wall"), ("board_thickness", 18, "thickness")), """
+module board() { cube([board_length, board_depth, board_thickness]); }
+board();
+"""),
+}
+OFFICINA_PARTS = {
+    "block": ((("width", 300, "along the wall"), ("depth", 200, "out from the wall"), ("height", 18, "height")),
+              "cube([{0}_width, {0}_depth, {0}_height])"),
+    "cylinder": ((("diameter", 40, "across"), ("height", 300, "height")), "cylinder(d = {0}_diameter, h = {0}_height)"),
+}
+OFFICINA_AT = (("x", "where it starts, along the wall"), ("y", "where it starts, out from the wall"), ("z", "where it starts, upward"))
+
+
+def _assumed_word():
+    return "SUPOSTO" if LANG == "pt" else "ASSUMED"
+
+
+def _mm(x):
+    """A size as the text writes it: to a hundredth, and no longer than it is."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or abs(x) > 20_000:
+        raise ValueError(tr("A size is a number of millimetres, up to 20,000."))
+    return f"{round(x, 2):.2f}".rstrip("0").rstrip(".") if round(x, 2) else "0"
+
+
+def _size_lines(sizes, before=""):
+    wide = max(len(before + k) for k, _x, _w in sizes)
+    return "".join(f"{(before + k).ljust(wide)} = {_mm(x)};  // {_assumed_word()} - {tr(why)}\n" for k, x, why in sizes)
+
+
+def officina_edit(text, change):
+    """The text of a .scad with what the page asks for: `drop` parts, `add`
+    parts, `sizes`, `measured`, `place`, `height`. Nothing else in it moves."""
+    for name in change.get("drop") or ():
+        text = "".join(text[a:b] for a, b in _around(text, str(name)))
+    for part in change.get("add") or ():
+        text = _part_added(text, str(part.get("name") or ""), str(part.get("shape") or ""))
+    for key, x in (change.get("sizes") or {}).items():
+        m = _the_size(text, key)
+        if m:
+            text = text[:m.start(2)] + _mm(x) + text[m.end(2):]
+    for key, known in (change.get("measured") or {}).items():
+        m = _the_size(text, key)
+        if not m or bool(_ASSUMED.search(m.group(3) or "")) != bool(known):
+            continue                              # it already says so
+        why = (_ASSUME if known else _MEASURED).sub("", m.group(3) or "").strip(" -")
+        word = (("medido" if LANG == "pt" else "measured") + " " + date.today().isoformat()) if known else _assumed_word()
+        end = m.start(3) if m.group(3) is not None else m.end()
+        head = text[m.start():end].rstrip()
+        head = head + " " if head.endswith("//") else head + "  // "
+        text = text[:m.start()] + head + word + (" - " + why if why else "") + text[m.end():]
+    if change.get("place") in ("wall", "floor", "bench"):
+        text = _said_or_added(text, _PLACE_ON, f'place_on = "{change["place"]}";')
+        if change["place"] != "wall" and change.get("height") is None:
+            text = _PLACE_HEIGHT.sub("", text)
+    if change.get("height") is not None:
+        if not isinstance(change["height"], (int, float)) or not 0 <= change["height"] <= 20_000:
+            raise ValueError(tr("A size is a number of millimetres, up to 20,000."))
+        text = _said_or_added(text, _PLACE_HEIGHT, f"place_height = {_mm(change['height'])};")
+    return text
+
+
+def _said_or_added(text, what, line):
+    m = what.search(text)
+    return text[:m.start()] + line + text[m.end():] if m else text.rstrip("\n") + "\n" + line + "\n"
+
+
+def _the_size(text, key):
+    """The one line that says a size, or None; said twice, it is not Kustos's to choose."""
+    found = [m for m in _SCAD_SIZE.finditer(text) if m.group(1) == key]
+    if len(found) > 1:
+        raise ValueError(tr("{name} is written twice in the file: change it there.", name=key))
+    return found[0] if found else None
+
+
+def _around(text, name):
+    m = next((m for m in _PART.finditer(text) if m.group(1) == name), None)
+    return ((0, m.start()), (m.end(), len(text))) if m else ((0, len(text)),)
+
+
+def _part_added(text, name, shape):
+    plain = unicodedata.normalize("NFKD", name.casefold()).encode("ascii", "ignore").decode()
+    word = re.sub(r"\W+", "_", plain).strip("_")[:30].strip("_")
+    if not word or not word[0].isalpha():
+        raise ValueError(tr("Give the part a name that begins with a letter."))
+    if shape not in OFFICINA_PARTS:
+        raise ValueError(tr("Not found."))
+    if re.search(rf"\b{word}(?:_\w+)?\b", re.sub(r"//.*", "", text)) or word in _SCAD_WORDS:
+        raise ValueError(tr("There is already something called {name} in it.", name=word))
+    sizes, solid = OFFICINA_PARTS[shape]
+    at = "".join(f"{word}_{k} = 0;  // {_assumed_word()} - {tr(why)}\n" for k, why in OFFICINA_AT)
+    return (text.rstrip("\n") + f"\n\n// ---- part: {word} ----\n" + _size_lines(sizes, word + "_") + at
+            + f"module {word}() {{ translate([{word}_x, {word}_y, {word}_z]) {solid.format(word)}; }}\n{word}();\n"
+            + f"// ---- end: {word} ----\n")
+
+
+_SCAD_WORDS = frozenset("""module function if else for let each true false undef include use cube cylinder sphere translate rotate mirror
+    color union difference intersection assert echo scale hull minkowski polygon circle square text import place show""".split())
+
+
+def officina_sum(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:20]
+
+
+def officina_version(v, path, text=None):
+    """One version for the page; with a text, that text in its place, not saved."""
+    trial, text = text is not None, _officina_text(path) if text is None else text
+    got = officina_solid(text)
+    step, sheet = path.with_suffix(".step"), path.with_suffix(".svg")
+    return dict(got, v=v, scad=path.name, sheet=None if trial else officina_sheet(sheet), svg=sheet.name if sheet.is_file() else "",
+                step=step.name, state=step_state(step, got["mark"]), drawn=drawn_state(sheet, got),
+                sum=officina_sum(text), own=[m.group(1) for m in _PART.finditer(text)])
+
+
+def _officina_keep(path):
+    """A copy of a file about to change or go, in _kustos_old/officina/."""
+    kept = BASE / f"{STEM}_old" / "officina"
+    kept.mkdir(parents=True, exist_ok=True)
+    when, n = re.sub(r"[^0-9]", "", NOW()), 0
+    while (out := kept / f"{path.stem}.{when}{f'-{n}' if n else ''}{path.suffix}").exists():
+        n += 1
+    return out
+
+
+def _officina_put(path, text):
+    part = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        part.write_text(text, encoding="utf-8", newline="\n")
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def officina_change(name, version, body):
+    """The page's changes to one version. `save` "" only tries them; "new"
+    writes the next version, "same" this one, its text before kept in
+    _kustos_old/officina/. What Kustos cannot draw is not saved."""
+    if any(not isinstance(body.get(k) or t(), t) for k, t in (("sizes", dict), ("measured", dict), ("add", list), ("drop", list))) \
+            or any(not isinstance(p, dict) for p in body.get("add") or ()):
+        raise ValueError(tr("Not found."))
+    with _OFFICINA_WRITE:
+        versions = dict(officina_list()).get(name) or {}
+        path = versions.get(version)
+        if path is None:
+            raise ValueError(tr("Not found."))
+        text = _officina_text(path)
+        if not text or "\ufffd" in text:
+            raise ValueError(tr("the file is empty, or too large to read"))
+        if officina_sum(text) != body.get("sum"):
+            raise ValueError(tr("The file changed meanwhile: open the officina again before changing it."))
+        new = officina_edit(text, body)
+        got = officina_version(version, path, new)
+        if got["error"]:
+            raise ValueError(got["error"])
+        save = body.get("save") or ""
+        if save not in ("new", "same"):
+            return {"version": got}
+        if save == "same":
+            if new != text:
+                shutil.copy2(path, _officina_keep(path))
+                _officina_put(path, new)
+            out, v = path, version
+        else:
+            v = max(versions) + 1
+            stem = _SCAD_FILE.fullmatch(path.name).group(1)
+            out = path.with_name(f"{stem}-v{v}.scad")
+            if out.exists():
+                raise ValueError(tr("There is already something called {name} in it.", name=out.name))
+            lines = new.split("\n", 1)
+            if lines[0].startswith("//"):            # its first line says its own name
+                lines[0] = lines[0].replace(path.name, out.name)
+            _officina_put(out, "\n".join(lines))
+        _officina_draw(name, v, out)
+        return {"v": v, "message": tr("Saved.")}
+
+
+def officina_new(name, kind):
+    """A new object from one of the ready shapes: every size in it is assumed."""
+    name = unicodedata.normalize("NFC", " ".join(str(name or "").split()))
+    if not name or len(name) > 60 or name[0] in "._" or name[-1] in ". " or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) \
+            or _RESERVED.fullmatch(name) or re.search(r"-v\d+$", name, re.I):
+        raise ValueError(tr("Give it a name that can also be a folder's: letters, numbers, spaces and hyphens."))
+    if kind not in OFFICINA_KINDS:
+        raise ValueError(tr("Not found."))
+    with _OFFICINA_WRITE:
+        OFFICINA_DIR.mkdir(exist_ok=True)
+        if any(p.name.casefold() == name.casefold() for p in OFFICINA_DIR.iterdir()):
+            raise ValueError(tr("There is already something called {name} in it.", name=name))
+        label, place, sizes, shapes = OFFICINA_KINDS[kind]
+        file = f"{name}-v1.scad"
+        text = (f"// {file} - {tr(label)}\n// {tr('Millimetres: x along the wall, y out from it, z up.')}\n\n" + _size_lines(sizes)
+                + f'\nplace_on = "{place}";\n' + shapes)
+        (OFFICINA_DIR / name).mkdir()
+        _officina_put(OFFICINA_DIR / name / file, text)
+        _officina_draw(name, 1, OFFICINA_DIR / name / file)
+    return {"object": name, "v": 1, "message": tr("Saved.")}
+
+
+def officina_built(name):
+    """Says in the object's notes that it was built today."""
+    with _OFFICINA_WRITE:
+        if name not in dict(officina_list()):
+            raise ValueError(tr("Not found."))
+        folder = OFFICINA_DIR / name
+        path = next((folder / n for n in ("notas.md", "notes.md") if (folder / n).is_file()), None)
+        text = ""
+        if path is not None:
+            if path.resolve().parent != folder.resolve():
+                raise ValueError(tr("Not found."))
+            text = path.read_text(encoding="utf-8-sig")       # what cannot be read whole is not written over
+            if _BUILT.search(text):
+                return {"message": tr("Saved.")}
+        else:
+            path = folder / ("notas.md" if LANG == "pt" else "notes.md")
+            text = f"# {name}\n"
+        _officina_put(path, text.rstrip("\n") + f"\n\n{'Feito' if LANG == 'pt' else 'Built'}: {date.today().isoformat()}\n")
+    return {"message": tr("Saved.")}
+
+
+def officina_away(name):
+    """An object out of the room: its folder goes, whole, to _kustos_old/officina/."""
+    with _OFFICINA_WRITE:
+        if name not in dict(officina_list()):
+            raise ValueError(tr("Not found."))
+        out = _officina_keep(OFFICINA_DIR / name)
+        os.rename(OFFICINA_DIR / name, out)
+    return {"message": tr("Put away in {folder}.", folder=out.name)}
+
+
+# ---- the drawing: three views of the solid, as a draughtsman lays them out
+def _drawn_mark(got):
+    guess = sum(1 for s in got["sizes"] if s[3])
+    return hashlib.sha256(f"{got['mark']} {guess} {len(got['sizes'])}".encode()).hexdigest() if got["mark"] else ""
+
+
+def drawn_state(path, got):
+    """The .svg against the measurements: "" none, "same", "old", or "other" (drawn by hand)."""
+    try:
+        with path.open("rb") as f:
+            m = _DRAWN.search(f.read(600))
+    except OSError:
+        return ""
+    return "other" if not m else "same" if m.group(1).decode() == _drawn_mark(got) else "old"
+
+
+def _officina_draw(name, v, path):
+    got = officina_solid(_officina_text(path))
+    sheet = path.with_suffix(".svg")
+    if got["error"] or drawn_state(sheet, got) == "same":
+        return
+    if drawn_state(sheet, got) == "other":
+        shutil.copy2(sheet, _officina_keep(sheet))
+    _officina_put(sheet, officina_drawing(name, v, got))
+
+
+def officina_draw(name, version):
+    """Makes the drawing of a version that has none, or an old one of Kustos's."""
+    with _OFFICINA_WRITE:
+        path = (dict(officina_list()).get(name) or {}).get(version)
+        if path is None:
+            raise ValueError(tr("Not found."))
+        _officina_draw(name, version, path)
+    return {"v": version, "message": tr("Saved.")}
+
+
+def _seen_lines(tris, edges, U, V, E):
+    """The lines of one view, [(x0, y0, x1, y1, hidden)]: the edges and the
+    outline of what is round, each piece hidden when a face stands before it."""
+    dot = lambda a, b: a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    flat, sides = [], {}
+    for a, b, c in tris:
+        n = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+             (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])]
+        q = math.sqrt(dot(n, n))
+        if q < 1e-9:
+            continue
+        way = dot(n, E) / q
+        for p, r in ((a, b), (b, c), (c, a)):
+            sides.setdefault(tuple(sorted((tuple(round(x, 2) for x in p), tuple(round(x, 2) for x in r)))), []).append(way)
+        if way > 1e-6:                                  # it faces the eye: it can hide
+            P = [(dot(p, U), dot(p, V), dot(p, E)) for p in (a, b, c)]
+            area = (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) - (P[2][0] - P[0][0]) * (P[1][1] - P[0][1])
+            if abs(area) > 1e-9:
+                flat.append((min(p[0] for p in P), max(p[0] for p in P), min(p[1] for p in P), max(p[1] for p in P), P, area))
+    lines = [(a, b) for a, b in edges] + [k for k, w in sides.items() if len(w) > 1 and max(w) > 1e-6 and min(w) <= 1e-6]
+    seen, todo = [], {}
+    for a, b in lines:
+        p, r = (dot(a, U), dot(a, V), dot(a, E)), (dot(b, U), dot(b, V), dot(b, E))
+        if math.hypot(p[0] - r[0], p[1] - r[1]) < 0.05:
+            continue
+        if (p[0], p[1]) > (r[0], r[1]):
+            p, r = r, p
+        key = tuple(round(x, 1) for x in (p[0], p[1], r[0], r[1]))
+        if key not in todo or p[2] + r[2] > todo[key][0][2] + todo[key][1][2]:
+            todo[key] = (p, r)                          # of two that fall on one line, the nearer
+    cuts = 12 if len(todo) * len(flat) * 12 < 1_500_000 else 3
+    if len(todo) * len(flat) * cuts > 3_000_000:
+        cuts = 0                                        # too much to weigh: every line is drawn whole
+    for p, r in todo.values():
+        run = []
+        for i in range(cuts or 1):
+            t = (i + 0.5) / (cuts or 1)
+            x, y, z = (p[k] + (r[k] - p[k]) * t for k in range(3))
+            hid = False
+            for x0, x1, y0, y1, P, area in flat if cuts else ():
+                if x0 <= x <= x1 and y0 <= y <= y1:
+                    s = ((x - P[0][0]) * (P[2][1] - P[0][1]) - (P[2][0] - P[0][0]) * (y - P[0][1])) / area
+                    q = ((P[1][0] - P[0][0]) * (y - P[0][1]) - (x - P[0][0]) * (P[1][1] - P[0][1])) / area
+                    if s > -1e-9 and q > -1e-9 and s + q < 1 + 1e-9 and \
+                            P[0][2] + s * (P[1][2] - P[0][2]) + q * (P[2][2] - P[0][2]) > z + 0.05:
+                        hid = True
+                        break
+            if run and run[-1][2] == hid:
+                run[-1][1] = i + 1
+            else:
+                run.append([i, i + 1, hid])
+        for i, j, hid in run:
+            i, j = i / (cuts or 1), j / (cuts or 1)
+            seen.append(tuple(p[k] + (r[k] - p[k]) * t for t in (i, j) for k in (0, 1)) + (hid,))
+    return seen
+
+
+def officina_drawing(name, v, got):
+    """The solid from above, before and beside, to scale, as an SVG in millimetres."""
+    parts = [p for p in got["parts"] if not p["ghost"]]
+    three = lambda flat: [tuple(flat[i:i + 3]) for i in range(0, len(flat), 3)]
+    tris = [tuple(q[i:i + 3]) for p in parts for q in [three(p["t"])] for i in range(0, len(q), 3)]
+    edges = [tuple(q[i:i + 2]) for p in parts for q in [three(p["e"])] for i in range(0, len(q), 2)]
+    lo = [min(p["box"][k][0] for p in parts) for k in range(3)]
+    hi = [max(p["box"][k][1] for p in parts) for k in range(3)]
+    d = [b - a for a, b in zip(lo, hi)]
+    scale = next((s for s in (1, 2, 5, 10, 20, 50, 100) if (d[0] + d[1]) / s <= 700 and (d[1] + d[2]) / s <= 460), 200)
+    w, dep, h = (max(x / scale, 1) for x in d)
+    W, H = max(190, w + dep + 130), dep + h + 145
+    X, Y, X2 = 40, 25 + dep + 35, 40 + w + 50               # the front view's corner, and the side's
+    esc = lambda s: str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    lines = {False: [], True: []}
+    # as one stands before the wall, x runs to the left
+    for U, V, E, ox, oy, u0, v1 in (((-1, 0, 0), (0, 0, 1), (0, 1, 0), X, Y, -hi[0], hi[2]),
+                                    ((-1, 0, 0), (0, -1, 0), (0, 0, 1), X, 25, -hi[0], -lo[1]),
+                                    ((0, -1, 0), (0, 0, 1), (-1, 0, 0), X2, Y, -hi[1], hi[2])):
+        for x0, y0, x1, y1, hid in _seen_lines(tris, edges, U, V, E):
+            lines[hid].append(f"M{ox + (x0 - u0) / scale:.2f} {oy + (v1 - y0) / scale:.2f}L{ox + (x1 - u0) / scale:.2f} {oy + (v1 - y1) / scale:.2f}")
+    num = lambda x: f"{x:.1f}".rstrip("0").rstrip(".")
+    dims, words = [], []
+    for x0, x1, y, t in ((X, X + w, Y + h + 12, d[0]), (X2, X2 + dep, Y + h + 12, d[1])):
+        dims.append(f"M{x0:.2f} {y:.2f}H{x1:.2f}M{x0:.2f} {y - 2.5:.2f}v5M{x1:.2f} {y - 2.5:.2f}v5")
+        words.append(f'<text x="{(x0 + x1) / 2:.2f}" y="{y + 7:.2f}" text-anchor="middle">{num(t)}</text>')
+    dims.append(f"M{X - 12} {Y:.2f}V{Y + h:.2f}M{X - 14.5} {Y:.2f}h5M{X - 14.5} {Y + h:.2f}h5")
+    words.append(f'<text x="{X - 15}" y="{Y + h / 2:.2f}" text-anchor="middle" transform="rotate(-90 {X - 15} {Y + h / 2:.2f})">{num(d[2])}</text>')
+    guess, total = sum(1 for s in got["sizes"] if s[3]), len(got["sizes"])
+    title = f"{name} v{v} - 1:{scale} - mm"
+    under = tr("{n} of {total} sizes are assumed, not measured: do not cut or drill from this.", n=guess, total=total) if guess else ""
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W:.1f}mm" height="{H:.1f}mm" viewBox="0 0 {W:.1f} {H:.1f}">\n'
+            f"<!-- kustos {_drawn_mark(got)} -->\n<title>{esc(title)}</title>\n"
+            f'<rect width="{W:.1f}" height="{H:.1f}" fill="white"/>\n'
+            f'<path fill="none" stroke="#999" stroke-width="0.25" stroke-dasharray="2 1.5" d="{"".join(lines[True])}"/>\n'
+            f'<path fill="none" stroke="black" stroke-width="0.6" stroke-linecap="round" d="{"".join(lines[False])}"/>\n'
+            f'<path fill="none" stroke="black" stroke-width="0.25" d="{"".join(dims)}"/>\n'
+            f'<g font-family="monospace" font-size="5" fill="black">{"".join(words)}'
+            f'<text x="25" y="{H - 17:.1f}" font-size="6">{esc(title)}</text>'
+            f'<text x="25" y="{H - 9:.1f}" font-size="3.4">{esc(under)}</text></g>\n</svg>\n')
+
+
+# the words of the page, translated when it is built
+OFFICINA_STRINGS = (
+    "Officina", "room", "plan", "front", "object", "drawing", "compare", "take apart", "sizes", "version",
+    "Look at", "Show", "Object", "Version {n}", "Built: {what}", "Not built, as far as its notes say.",
+    "{n} of {total} sizes are assumed, not measured: do not cut or drill from this.",
+    "No size here is marked as assumed.", "Sizes in mm", "Files", "measurements", "drawing, 2D", "exact 3D", "notes",
+    "exact file up to date", "exact file out of date", "exact file not made by Kustos", "no exact file",
+    "Make the exact 3D file", "FreeCAD is making it…", "The room",
+    "All at one scale. The room and the bench are invented, to give things a place; the stick by the wall is 1 m.",
+    "Drag to turn, wheel to come closer, click a thing, its drawing or the bench. Keys: 1–9 the version, Esc the room.",
+    "The door leads to the office.", "office", "A size is a number of millimetres, up to 20,000.",
+    "+ object",
+    "New object",
+    "What is it like?",
+    "Its name",
+    "Make it",
+    "Leave it",
+    "Every size starts as a guess: change it here, and tick it once you have measured it.",
+    "measured",
+    "mm",
+    "Tick a size once you have measured it.",
+    "Not saved yet.",
+    "Save as version {n}",
+    "Save in version {n}",
+    "Undo",
+    "Where it stands",
+    "on the wall",
+    "on the floor",
+    "on the bench",
+    "height from the floor",
+    "Its parts",
+    "Add a part",
+    "name of the part",
+    "a block",
+    "a cylinder",
+    "Take {name} out",
+    "Leave the changes that are not saved?",
+    "It is built",
+    "Put it away",
+    "Put {name} away? Its folder goes to _kustos_old/officina, whole.",
+    "Make the drawing",
+    "The drawing is older than the sizes.",
+    "Saving in this version keeps a copy of the one before.",
+    "version {n} in outline", "This version is not drawn",
+    "Nothing in the officina yet.",
+    "Each object is a folder here, with its versions as OpenSCAD files: {folder}",
+    "This browser cannot draw in 3D (WebGL 2 is off).", "The workshop room in 3D",
+    "the drawing has no size in mm, so it is not on the wall",
+)
+
+OFFICINA_SOLIDS_JS = r"""/* the officina in solids: what its page and the office's wing both draw with (gl, C, OBJ and wake are theirs) */
+const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+let made = [];
+const buf = d => { const b = gl.createBuffer(); made.push(b); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d), gl.STATIC_DRAW); return b; };
+function mesh(t, e, box) {                                 // t: nine numbers a triangle; e: six an edge
+  const f = [];
+  for (let i = 0; i < t.length; i += 9) {
+    const p = [t[i + 3] - t[i], t[i + 4] - t[i + 1], t[i + 5] - t[i + 2]], q = [t[i + 6] - t[i], t[i + 7] - t[i + 1], t[i + 8] - t[i + 2]];
+    const n = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]], l = Math.hypot(...n);
+    if (l) for (let k = 0; k < 9; k += 3) f.push(t[i + k], t[i + k + 1], t[i + k + 2], n[0] / l, n[1] / l, n[2] / l);
+  }
+  return {f: f.length ? buf(f) : null, nf: f.length / 6, l: e.length ? buf(e) : null, nl: e.length / 3, lo: box.map(b => b[0]), hi: box.map(b => b[1])};
+}
+function boxes(list) {
+  const t = [], e = [];
+  for (const [x, y, z, X, Y, Z] of list) {
+    const v = [[x, y, z], [X, y, z], [X, Y, z], [x, Y, z], [x, y, Z], [X, y, Z], [X, Y, Z], [x, Y, Z]];
+    for (const q of [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [3, 0, 4, 7]]) for (const i of [0, 1, 2, 0, 2, 3]) t.push(...v[q[i]]);
+    for (const [a, b] of [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]]) e.push(...v[a], ...v[b]);
+  }
+  return mesh(t, e, [[0, 0], [0, 0], [0, 0]]);
+}
+const wall = (q, lines, n) => Object.assign(mesh([0, 1, 2, 0, 2, 3].flatMap(i => q[i]), lines, [[0, 0], [0, 0], [0, 0]]), {n});
+const last = o => { const l = OBJ[o].versions.filter(x => !x.error); return l[l.length - 1]; };
+const seat = v => v.on || (v.lo[2] < -1 ? "wall" : "floor");
+
+/* ---- the room: as wide as what stands in it */
+let RX = 4300, RY = 3000, RZ = 2500, SPAN = 20000, busyBench = false, W = [], bench, rule, frame3, open3, DOOR = null, deep0 = 3000;
+const BENCH = {x: 0, y: 40, w: 1800, d: 700, h: 880};
+function build(deepest, highest, door) {                      // at least so deep and so high, the door so far from the back wall
+  for (const b of made) gl.deleteBuffer(b);
+  made = []; busyBench = false; RY = 3000;
+  let x = 700, deep = 0, high = 0, apart = 0, sheetW = 0, sheetH = 0, onBench = 60;
+  OBJ.forEach((o, i) => {
+    let w = 0;
+    for (const v of o.versions) {
+      if (v.sheet) { sheetW = Math.max(sheetW, v.sheet.w); sheetH = Math.max(sheetH, v.sheet.h); }
+      if (v.error) continue;
+      const own = v.parts.filter(p => !p.ghost);
+      v.lo = [0, 1, 2].map(k => Math.min(...own.map(p => p.box[k][0]))); v.hi = [0, 1, 2].map(k => Math.max(...own.map(p => p.box[k][1])));
+      const tones = [...new Set(own.map(p => p.name.replace(/ \d+$/, "")))];
+      v.m = v.parts.map(p => Object.assign(mesh(p.t, p.e, p.box), {name: p.name, ghost: p.ghost, tone: p.ghost ? 0 : [1, 7, 4, 10][tones.indexOf(p.name.replace(/ \d+$/, "")) % 4]}));
+      const s = seat(v);
+      v.at = [0, s === "wall" ? 0 : 40 - v.lo[1], s === "wall" ? v.height ?? Math.max(1420, 60 - v.lo[2]) : (v.height ?? (s === "bench" ? BENCH.h : 0)) - v.lo[2]];
+      if (s === "bench") { v.bx = onBench - v.lo[0]; busyBench = true; } else w = Math.max(w, v.hi[0] - v.lo[0]);
+      deep = Math.max(deep, v.hi[1] + v.at[1]); high = Math.max(high, v.hi[2] + v.at[2]);
+      apart = Math.max(apart, v.hi[1] - v.lo[1]);
+    }
+    if (o.versions.some(v => v.bx !== undefined)) onBench += 120 + Math.max(...o.versions.filter(v => v.bx !== undefined).map(v => v.hi[0] - v.lo[0]));
+    for (const v of o.versions) if (!v.error) v.at[0] = v.bx !== undefined ? v.bx : x + (w - v.hi[0] - v.lo[0]) / 2;     // each version about the same middle
+    if (w) x += w + 350;
+  });
+  BENCH.w = Math.max(1800, onBench); BENCH.x = Math.max(x, 1900);
+  for (const o of OBJ) for (const v of o.versions) if (v.bx !== undefined) v.at[0] += BENCH.x;
+  RX = BENCH.x + Math.max(BENCH.w, sheetW + 100) + 600;
+  for (const o of OBJ) for (const v of o.versions) if (!v.error) { v.pack = pack(v, deep); RY = Math.max(RY, v.pack.deep + 300); }
+  deep0 = RY = Math.max(RY, deep + 1500); RY = Math.max(RY, deepest || 0); RZ = Math.max(2500, highest || 0, high + 300, BENCH.h + 130 + sheetH + 200); SPAN = 2 * (RX + RY + RZ);
+  const f = [], line = (a, b) => [...a, ...b], bricks = (P, len) => {                                  // blocks of 40 by 20 cm
+    const l = [];
+    for (let z = 0, r = 0; z < RZ; z += 200, r++) { if (z) l.push(...line(P(0, z), P(len, z))); for (let u = r % 2 ? 200 : 400; u < len; u += 400) l.push(...line(P(u, z), P(u, Math.min(RZ, z + 200)))); }
+    return l; };
+  for (let y = 300; y < RY; y += 300) f.push(0, y, 0, RX, y, 0);
+  const B = (a, z) => [a, 0, z], L = (a, z) => [0, a, z], Q = (a, z) => [RX, a, z];
+  W = [wall([[0, 0, 0], [RX, 0, 0], [RX, RY, 0], [0, RY, 0]], f, [0, 0, 1]), wall([B(0, 0), B(0, RZ), B(RX, RZ), B(RX, 0)], bricks(B, RX), [0, 1, 0]),
+       wall([L(0, 0), L(RY, 0), L(RY, RZ), L(0, RZ)], bricks(L, RY), [1, 0, 0]), wall([Q(0, 0), Q(0, RZ), Q(RY, RZ), Q(RY, 0)], bricks(Q, RY), [-1, 0, 0])];
+  const {x: bx, y: by, w, d, h} = BENCH;
+  bench = boxes([[bx, by, h - 60, bx + w, by + d, h], ...[[bx + 60, by + 50], [bx + w - 140, by + 50], [bx + 60, by + d - 130], [bx + w - 140, by + d - 130]].map(([a, b]) => [a, b, 0, a + 80, b + 80, h - 60]), [bx + 100, by + 90, 220, bx + w - 100, by + d - 90, 250]]);
+  rule = boxes(Array.from({length: 10}, (_, i) => [300, 0, i * 100, 340, 12, i * 100 + 100]));
+  for (const o of OBJ) for (const v of o.versions) if (v.sheet) pin(v.sheet);
+  DOOR = {y: door || RY - 650, w: 900, h: 2100};                // to the office, in the wall at the bench's end
+  const a = DOOR.y - DOOR.w / 2, b = DOOR.y + DOOR.w / 2, X = RX - 3;
+  frame3 = boxes([[RX - 60, a - 70, 0, RX, a, DOOR.h + 70], [RX - 60, b, 0, RX, b + 70, DOOR.h + 70], [RX - 60, a, DOOR.h, RX, b, DOOR.h + 70]]);
+  open3 = mesh([X, a, 0, X, a, DOOR.h, X, b, DOOR.h, X, a, 0, X, b, DOOR.h, X, b, 0], [], [[0, 0], [0, 0], [0, 0]]);
+}
+function pack(v, deep) {                                   // the parts side by side: on the bench if they fit, else on the floor before it
+  const own = v.m.filter(m => !m.ghost), lay = (wide, gap) => {
+    let x = 0, y = 0, row = 0, far = 0;
+    const at = own.map(m => { const w = m.hi[0] - m.lo[0], d = m.hi[1] - m.lo[1]; if (x && x + w > wide) { x = 0; y += row + gap; row = 0; } const p = [x, y]; x += w + gap; row = Math.max(row, d); far = Math.max(far, x - gap); return p; });
+    return {at, w: far, d: y + row}; };
+  const b = lay(BENCH.w - 160, 90), fits = !busyBench && b.w <= BENCH.w - 160 && b.d <= BENCH.d - 80;
+  const p = fits ? b : lay(RX - 1000, 200), o = fits ? [BENCH.x + (BENCH.w - b.w) / 2, BENCH.y + (BENCH.d - b.d) / 2, BENCH.h] : [(RX - p.w) / 2, Math.max(deep, BENCH.d) + 500, 0];
+  return {o, w: p.w, d: p.d, deep: o[1] + p.d, at: own.map((m, i) => [o[0] + p.w - p.at[i][0] - m.hi[0], o[1] + p.at[i][1] - m.lo[1], o[2] - m.lo[2]])};     // first at the left, as seen
+}
+function pin(s) {                                          // the drawing, at its own size, over the bench
+  s.X = BENCH.x + 50 + s.w; s.Z = Math.max(2020, BENCH.h + 130 + s.h);
+  const x = s.X, X = x - s.w, z = s.Z, Z = z - s.h, q = [[x, 6, z, 0, 0], [x, 6, Z, 0, 1], [X, 6, Z, 1, 1], [X, 6, z, 1, 0]];
+  s.b = buf([0, 1, 2, 0, 2, 3].flatMap(i => q[i])); s.e = buf([0, 1, 1, 2, 2, 3, 3, 0].flatMap(i => q[i].slice(0, 3))); s.lo = [X, 0, Z]; s.hi = [x, 10, z];
+}
+function paper(s) {                                        // drawn to a picture the first time it is looked at
+  if (s.asked) return;
+  s.asked = true;
+  const im = new Image();
+  im.onload = () => {
+    try {
+      const c = document.createElement("canvas"), k = 2048 / Math.max(s.w, s.h); c.width = Math.max(1, Math.round(s.w * k)); c.height = Math.max(1, Math.round(s.h * k));
+      const g = c.getContext("2d"), t = gl.createTexture(); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+      gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, w, gl.CLAMP_TO_EDGE);
+      s.t = t; wake();
+    } catch (e) { /* a drawing that brings in a page of its own is not read back: the sheet stays blank */ }
+  };
+  im.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s.svg);
+}
+
+function basis(c) { const s = Math.sin(c.yaw), k = Math.cos(c.yaw), p = Math.sin(c.pitch), q = Math.cos(c.pitch); return {E: [s * q, k * q, p], R: [-k, s, 0], U: [-p * s, -p * k, q]}; }
+/* ---- drawing: a depth buffer, and the office's dither of 4 by 4 */
+let prog, u = {};
+function shader() {
+  const mk = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+  prog = gl.createProgram();
+  gl.attachShader(prog, mk(gl.VERTEX_SHADER, `#version 300 es
+    in vec3 a; in vec3 n; in vec2 t; uniform vec3 at, off, R, U, E; uniform vec2 s; uniform float lift, span; out vec3 N; out vec2 X;
+    void main() { vec3 p = a + off - at; N = n; X = t; gl_Position = vec4(dot(p, R) * s.x, dot(p, U) * s.y, -(dot(p, E) + lift) / span, 1.); }`));
+  gl.attachShader(prog, mk(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float; in vec3 N; in vec2 X; uniform vec3 paper, ink; uniform float tone, dpr; uniform int mode; uniform sampler2D img; out vec4 c;
+    const float M[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
+    void main() {
+      if (mode == 1) { c = vec4(ink, 1.); return; }
+      if (mode == 2) { c = vec4(mix(ink, paper, dot(texture(img, X).rgb, vec3(.333))), 1.); return; }
+      float k = tone < 0. ? 0. : tone + 6. * max(0., -N.z) + 4. * abs(N.x) + 1.5 * abs(N.y);
+      ivec2 q = ivec2(floor(gl_FragCoord.xy / dpr)) % 4; c = vec4(M[q.y * 4 + q.x] < k ? ink : paper, 1.);
+    }`));
+  ["a", "n", "t"].forEach((x, i) => gl.bindAttribLocation(prog, i, x)); gl.linkProgram(prog); gl.useProgram(prog);
+  for (const k of ["at", "off", "R", "U", "E", "s", "lift", "span", "paper", "ink", "tone", "dpr", "mode", "img"]) u[k] = gl.getUniformLocation(prog, k);
+}
+function draw(m, off, tone, line, lift, fill) {
+  gl.uniform3fv(u.off, off); gl.disableVertexAttribArray(2);
+  if (m.f && fill !== false) {
+    gl.uniform1i(u.mode, 0); gl.uniform1f(u.tone, tone); gl.uniform1f(u.lift, 0); gl.uniform3fv(u.ink, hex(C.ink)); gl.bindBuffer(gl.ARRAY_BUFFER, m.f);
+    gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.drawArrays(gl.TRIANGLES, 0, m.nf);
+  }
+  if (m.l && line) {
+    gl.uniform1i(u.mode, 1); gl.uniform3fv(u.ink, hex(line)); gl.uniform1f(u.lift, lift || 2); gl.bindBuffer(gl.ARRAY_BUFFER, m.l);
+    gl.enableVertexAttribArray(0); gl.disableVertexAttribArray(1); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0); gl.drawArrays(gl.LINES, 0, m.nl);
+  }
+}
+function scene(c, w, h, d, span) {                          // the eye and the page's size, for what is drawn next
+  const V = basis(c);
+  gl.viewport(0, 0, gl.canvas.width, gl.canvas.height); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniform3f(u.at, c.x, c.y, c.z); for (const k of "RUE") gl.uniform3fv(u[k], V[k]);
+  gl.uniform2f(u.s, 2 * c.k / w, 2 * c.k / h); gl.uniform1f(u.dpr, d); gl.uniform1f(u.span, span); gl.uniform3fv(u.paper, hex(C.paper));
+  return V;
+}
+function sheet(s) {                                        // the drawing on the wall
+  paper(s);
+  if (s.t) {
+    gl.uniform3f(u.off, 0, 0, 0); gl.uniform1i(u.mode, 2); gl.uniform1f(u.lift, 0); gl.uniform3fv(u.ink, hex(C.ink)); gl.bindTexture(gl.TEXTURE_2D, s.t); gl.bindBuffer(gl.ARRAY_BUFFER, s.b);
+    gl.disableVertexAttribArray(1); gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 20, 12); gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+  draw({l: s.e, nl: 8}, [0, 0, 0], 0, C.ink);
+}
+"""
+
+OFFICINA_HTML = r"""<!doctype html>
+<html lang="@@LANG@@"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Officina</title>
+<style>
+:root{/*__THEME__*/}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--wash);color:var(--ink);font:13px/1.45 var(--mono)}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--rule)}
+.set{display:flex}.set button+button{border-left:0}
+button,select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--rule);border-radius:0;padding:4px 10px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+button:disabled{color:var(--soft);cursor:default;opacity:.6}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+main{flex:1;display:flex;min-height:0}
+#room{flex:1;position:relative;min-width:0;touch-action:none;cursor:grab}#room.on{cursor:grabbing}
+#room canvas{position:absolute;inset:0;width:100%;height:100%}#over{pointer-events:none}#room p{padding:24px}
+aside{width:300px;overflow:auto;background:var(--paper);border-left:1px solid var(--rule);padding:14px 16px}
+h2{font:inherit;font-size:15px;font-weight:600;margin:0 0 2px;overflow-wrap:anywhere}h3{font:inherit;color:var(--soft);margin:18px 0 4px;border-bottom:1px solid var(--rule)}
+p{margin:4px 0;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%}td{padding:2px 0;vertical-align:top;overflow-wrap:anywhere}td+td{text-align:right;padding-left:8px}
+td.n{white-space:nowrap}.new{color:var(--accent);font-weight:600}.soft{color:var(--soft)}.warn{color:var(--warn)}
+.file{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;text-align:left;overflow-wrap:anywhere}
+#card button.do{margin:8px 8px 0 0}
+#card input,#card select{font:inherit;color:inherit;background:var(--wash);border:1px solid var(--rule);border-radius:0;padding:3px 6px;min-width:0}
+#card input[type=number]{width:84px;text-align:right}#card input[type=checkbox]{width:18px;height:18px;margin:0;vertical-align:middle;accent-color:var(--ink)}
+#card th{font-weight:400;color:var(--soft);text-align:right;padding:0 0 0 10px}#card label{display:block;margin:8px 0}#card label input,#card label select{display:block;width:100%;margin-top:2px}
+.line{display:flex;gap:6px;align-items:center;margin:6px 0}.line>*{flex:1}.line>button{flex:none}
+#edits{position:sticky;bottom:-14px;background:var(--paper);border-top:1px solid var(--ink);margin:12px -16px 0;padding:8px 16px 14px}
+@media(max-width:760px){main{flex-direction:column}#room{flex:none;height:52vh}aside{width:auto;flex:1;border-left:0;border-top:1px solid var(--rule)}}
+</style></head><body>
+<header id="bar"><div class="set" id="way"></div><select id="what"></select><div class="set" id="more"></div><div class="set" id="views" role="group"></div><div class="set" id="vers" role="group"></div><div class="set" id="opts" role="group"></div></header>
+<main><div id="room"><canvas id="gl"></canvas><canvas id="over"></canvas></div><aside id="card" aria-live="polite"></aside></main>
+<script nonce="@@NONCE@@">
+"use strict";
+const BOOT = /*__BOOT__*/null;
+const T = (s, k = {}) => (BOOT.T[s] || s).replace(/\{(\w+)\}/g, (m, a) => a in k ? k[a] : m);
+const esc = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const $ = s => document.querySelector(s), room = $("#room"), cv = $("#gl"), ov = $("#over"), o2 = ov.getContext("2d");
+const gl = cv.getContext("webgl2", {antialias: true}), still = matchMedia("(prefers-reduced-motion: reduce)");
+const S = {o: 0, v: 0, view: "room", cmp: false, apart: false, sizes: true, busy: false, said: ""}, OBJ = BOOT.objects;
+// millimetres: x along the back wall, y out from it, z up; seen from the room, x runs to the left
+
+/* ---- the solids */
+const CS = getComputedStyle(document.documentElement), C = {};
+{ const probe = document.createElement("canvas").getContext("2d");
+  for (const k of ["paper", "wash", "rule", "ink", "soft", "accent", "warn"]) { probe.fillStyle = "#000"; probe.fillStyle = CS.getPropertyValue("--" + k).trim(); C[k] = probe.fillStyle; }
+  C.mono = CS.getPropertyValue("--mono").trim() || "monospace"; }
+/*__SOLIDS__*/
+{ const a = hex(C.accent), b = hex(C.ink); C.other = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 0.35 ? C.warn : C.accent; }      // a one-colour screen's accent is its ink
+const ver = (o, v) => OBJ[o] && OBJ[o].versions.find(x => x.v === v);
+const shown = o => o === S.o ? (ver(o, S.v) || {}).error ? null : ver(o, S.v) : last(o);
+const before = () => { const l = OBJ[S.o] ? OBJ[S.o].versions.filter(x => !x.error && x.v < S.v) : []; return l[l.length - 1]; };
+
+/* ---- the camera: orthographic, as the office's */
+const cam = {x: 0, y: 0, z: 0, yaw: 0, pitch: 0, k: 0.2, ap: 0};
+let to = {...cam}, Vw = {}, then = 0, run = 0;
+const wide = () => room.clientWidth || 1, tall = () => room.clientHeight || 1;
+const scr = p => { const q = [p[0] - cam.x, p[1] - cam.y, p[2] - cam.z]; return [wide() / 2 + dot(q, Vw.R) * cam.k, tall() / 2 - dot(q, Vw.U) * cam.k]; };
+function frameBox(lo, hi, yaw, pitch, w = 0.78, h = 0.72) {     // the camera that has a box whole in view
+  const b = basis({yaw, pitch}), d = hi.map((x, i) => x - lo[i]), over = v => Math.abs(v[0] * d[0]) + Math.abs(v[1] * d[1]) + Math.abs(v[2] * d[2]);
+  return {x: (lo[0] + hi[0]) / 2, y: (lo[1] + hi[1]) / 2, z: (lo[2] + hi[2]) / 2, yaw, pitch, k: Math.min(wide() * w / Math.max(1, over(b.R)), tall() * h / Math.max(1, over(b.U)), 8)};
+}
+const TOP = Math.PI / 2 - 0.0001, place = (v, i) => { const a = v.at, b = v.pack.at[i], t = v === ver(S.o, S.v) ? cam.ap : 0; return a.map((x, j) => x + (b[j] - x) * t + (j === 1 ? Math.sin(t * Math.PI) * 420 : 0)); };
+const spanOf = v => [v.lo.map((x, i) => x + v.at[i]), v.hi.map((x, i) => x + v.at[i])];
+function aim(now) {
+  const v = shown(S.o); let t;
+  if (S.view === "object" && !v || S.view === "drawing" && !(v && v.sheet)) S.view = "room";
+  if (S.view === "plan") t = frameBox([0, 0, 0], [RX, RY, 0], 0, TOP, 0.92, 0.9);
+  else if (S.view === "front") t = frameBox([0, 0, 0], [RX, 0, RZ], 0, 0, 0.92, 0.9);
+  else if (S.view === "drawing") t = frameBox(v.sheet.lo, v.sheet.hi, 0, 0, 0.95, 0.9);
+  else if (S.view === "object" && S.apart) t = frameBox(v.pack.o, [v.pack.o[0] + v.pack.w, v.pack.o[1] + v.pack.d, v.pack.o[2] + 120], -0.5, 0.6, 0.72, 0.55);
+  else if (S.view === "object") t = frameBox(...spanOf(v), -0.62, 0.34, 0.66, 0.6);
+  else t = frameBox([0, 0, 0], [RX, RY, RZ], -0.62, 0.5, 0.96, 0.96);
+  t.ap = S.apart && v ? 1 : 0; to = t;
+  if (now || still.matches) Object.assign(cam, t);
+  wake();
+}
+function wake() { if (!run && gl) { run = 1; then = performance.now(); requestAnimationFrame(frame); } }
+function frame(now) {
+  const f = 1 - Math.exp(-Math.min(60, now - then) / 130); then = now; let far = 0;
+  for (const k in to) { const d = k === "k" ? Math.log(to.k / cam.k) : to[k] - cam[k]; far = Math.max(far, Math.abs(d) / ("xyz".includes(k) ? 800 : 1)); if (k === "k") cam.k *= Math.exp(d * f); else cam[k] += d * f; }
+  if (far < 0.001) Object.assign(cam, to);
+  paint();
+  if (far < 0.001) run = 0; else requestAnimationFrame(frame);
+}
+
+function paint() {
+  const d = Math.min(2, devicePixelRatio || 1), w = wide(), h = tall(), O = [0, 0, 0];
+  for (const c of [cv, ov]) if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
+  gl.clearColor(...hex(C.wash), 1); Vw = scene(cam, w, h, d, SPAN);
+  for (const x of W) if (dot(x.n, Vw.E) > 0.0005) draw(x, O, -1, C.rule, 1);
+  if (Vw.E[0] < -0.0005) draw(open3, O, 0);
+  draw(frame3, O, 0, C.ink); draw(bench, O, 1, C.ink); draw(rule, O, 0, C.ink);
+  OBJ.forEach((_o, i) => {
+    const v = shown(i); if (!v) return;
+    let k = 0;
+    for (const m of v.m) if (!m.ghost) draw(m, place(v, k++), m.tone, C.ink); else if (i !== S.o || cam.ap < 0.02) draw(m, v.at, 0, C.soft);
+  });
+  const v = shown(S.o), p = before();
+  if (S.cmp && v && p && cam.ap < 0.02) { gl.disable(gl.DEPTH_TEST); for (const m of p.m) if (!m.ghost) draw(m, p.at, 0, C.other, 3, false); gl.enable(gl.DEPTH_TEST); }
+  const s = v && v.sheet;
+  if (s && Vw.E[1] > 0) sheet(s);
+  o2.setTransform(d, 0, 0, d, 0, 0); o2.clearRect(0, 0, w, h); o2.font = "12px " + C.mono; labels();
+}
+
+/* ---- what is written over it */
+const num = x => String(Math.round(x * 10) / 10);
+function tag(t, x, y, al, c) { o2.textAlign = al || "center"; o2.textBaseline = "middle"; o2.lineWidth = 4; o2.lineJoin = "round"; o2.strokeStyle = C.paper; o2.strokeText(t, x, y); o2.fillStyle = c || C.ink; o2.fillText(t, x, y); }
+function dim(a, b, t) {
+  const A = scr(a), B = scr(b), l = Math.hypot(B[0] - A[0], B[1] - A[1]); if (l < 14) return;
+  const x = -(B[1] - A[1]) / l * 4, y = (B[0] - A[0]) / l * 4;
+  o2.strokeStyle = C.soft; o2.lineWidth = 1.2; o2.beginPath(); o2.moveTo(...A); o2.lineTo(...B); for (const q of [A, B]) { o2.moveTo(q[0] - x, q[1] - y); o2.lineTo(q[0] + x, q[1] + y); } o2.stroke();
+  tag(t, (A[0] + B[0]) / 2, (A[1] + B[1]) / 2);
+}
+function labels() {
+  if (S.view !== "plan" && S.view !== "object" && S.view !== "drawing") tag("1 m", ...scr([320, 20, 1070]), "center", C.soft);
+  if (S.view === "room" && Vw.E[0] < 0) tag(T("office"), ...scr([RX, DOOR.y, DOOR.h + 230]), "center", C.accent);
+  if (S.view !== "object") { OBJ.forEach((o, i) => { const v = shown(i); if (v && !(i === S.o && cam.ap > 0.02)) { const [a, b] = spanOf(v); tag(o.name + " v" + v.v, ...scr([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, b[2] + 90]), "center", i === S.o ? C.ink : C.soft); } }); return; }
+  const v = shown(S.o); if (!v) return;
+  if (cam.ap > 0.98) {
+    let k = 0; const taken = [];
+    for (const m of v.m) if (!m.ghost) {
+      const q = place(v, k++), [x, y0] = scr([q[0] + (m.lo[0] + m.hi[0]) / 2, q[1] + m.hi[1], q[2] + m.lo[2]]); let y = y0 + 16;
+      const t = S.sizes ? [0, 1, 2].map(i => num(m.hi[i] - m.lo[i])).join(" × ") : "", w = Math.max(o2.measureText(m.name).width, o2.measureText(t).width) / 2 + 6;
+      while (taken.some(b => Math.abs(b[0] - x) < b[2] + w && Math.abs(b[1] - y) < 34)) y += 17;      // names that would fall on one another go below
+      taken.push([x, y, w]); tag(m.name, x, y); if (t) tag(t, x, y + 16, "center", C.soft);
+    }
+    return;
+  }
+  if (cam.ap > 0.02) return;
+  const [a, b] = spanOf(v), g = 34 / cam.k;
+  if (S.sizes) { dim([a[0], b[1] + g, a[2]], [b[0], b[1] + g, a[2]], num(b[0] - a[0]) + " mm"); dim([a[0] - g, a[1], a[2]], [a[0] - g, b[1], a[2]], num(b[1] - a[1])); dim([b[0] + g, b[1], a[2]], [b[0] + g, b[1], b[2]], num(b[2] - a[2])); }
+  if (S.cmp && before()) tag(T("version {n} in outline", {n: before().v}), wide() / 2, 18, "center", C.other);
+}
+
+/* ---- the card and the buttons */
+function card() {
+  const o = OBJ[S.o], box = $("#card");
+  if (!o) { box.innerHTML = `<h2>${esc(T("Officina"))}</h2><p>${esc(T("Nothing in the officina yet."))}</p><p class="soft">${esc(T("Each object is a folder here, with its versions as OpenSCAD files: {folder}", {folder: BOOT.folder}))}</p>`; return; }
+  const v = ver(S.o, S.v), p = before(), was = new Map(p ? p.sizes.map(s => [s[0], s[1]]) : []), guess = v.sizes.filter(s => s[3]).length;
+  const file = n => BOOT.local ? `<button class="file" data-file="${esc(n)}">${esc(n)}</button>` : esc(n);
+  const says = {same: "exact file up to date", old: "exact file out of date", other: "exact file not made by Kustos", "": "no exact file"}[v.state];
+  box.innerHTML = `<h2>${esc(o.name)}</h2><p>${esc(T("Version {n}", {n: v.v}))}. ${esc(o.built ? T("Built: {what}", {what: o.built}) : T("Not built, as far as its notes say."))}</p>` +
+    (v.error ? `<p class="warn">${esc(T("This version is not drawn"))}: ${esc(v.error)}</p>` : "") +
+    (guess ? `<p class="warn">${esc(T("{n} of {total} sizes are assumed, not measured: do not cut or drill from this.", {n: guess, total: v.sizes.length}))}</p>` : v.sizes.length ? `<p class="soft">${esc(T("No size here is marked as assumed."))}</p>` : "") +
+    sizes(v, was) +
+    `<h3>${esc(T("Files"))}</h3><table><tr><td>${file(v.scad)}</td><td>${esc(T("measurements"))}</td></tr>` + (v.svg ? `<tr><td>${file(v.svg)}</td><td>${esc(T("drawing, 2D"))}</td></tr>` : "") +
+    (v.state ? `<tr><td>${file(v.step)}</td><td>${esc(T("exact 3D"))}</td></tr>` : "") + (o.notes ? `<tr><td>${file(o.notes)}</td><td>${esc(T("notes"))}</td></tr>` : "") + "</table>" +
+    (v.svg && !v.sheet ? `<p class="soft">${esc(T("the drawing has no size in mm, so it is not on the wall"))}</p>` : "") +
+    `<p class="${v.state === "old" ? "warn" : "soft"}">${esc(T(says))}</p>` +
+    (!E && !v.error && (v.drawn === "" || v.drawn === "old") ? (v.drawn ? `<p class="warn">${esc(T("The drawing is older than the sizes."))}</p>` : "") + `<button class="do" data-do="draw">${esc(T("Make the drawing"))}</button>` : "") +
+    (!E && BOOT.maker && v.state !== "same" && !v.error ? `<button class="do" id="make"${S.busy ? " disabled" : ""}>${esc(T(S.busy ? "FreeCAD is making it…" : "Make the exact 3D file"))}</button>` : "") + (S.said ? `<p>${esc(S.said)}</p>` : "") +
+    (E ? "" : `<p>${o.built ? "" : `<button class="do" data-do="built">${esc(T("It is built"))}</button>`}<button class="do" data-do="away">${esc(T("Put it away"))}</button></p>`) +
+    `<h3>${esc(T("The room"))}</h3><p class="soft">${esc(T("All at one scale. The room and the bench are invented, to give things a place; the stick by the wall is 1 m."))}</p><p class="soft">${esc(T("Drag to turn, wheel to come closer, click a thing, its drawing or the bench. Keys: 1–9 the version, Esc the room."))} ${esc(T("The door leads to the office."))}</p>` + `<div id="edits" hidden></div>`;
+  edits();
+}
+/* ---- changing it here: E holds what is not saved yet; each change is tried by the server, which draws it, and shown at once */
+let E = null, trying = 0, turn = 0;
+const put = (k, a, x) => { const v = ver(S.o, S.v); if (!E) E = {object: OBJ[S.o].name, version: v.v, sum: v.sum, sizes: {}, measured: {}, add: [], drop: [], bad: ""}; if (a) E[k][a] = x; else E[k] = x; };
+const keep = () => { try { if (E) sessionStorage.setItem("officina", JSON.stringify(E)); else sessionStorage.removeItem("officina"); } catch (e) { /* no storage: only the page holds it */ } };
+function sizes(v, was) {
+  const place = E && E.place || (v.error ? "" : seat(v)), high = E && E.height !== undefined ? E.height : v.height ?? (v.at ? v.at[2] : 1420), my = v.own.filter(n => !(E && E.drop.includes(n)));
+  const row = ([k, x, why, guess]) => { const old = was.get(k), ch = old !== undefined && old !== x, raw = E && k in E.sizes ? E.sizes[k] : num2(x), says = why.replace(/^\W*(suposto|suposta|assumed)\W*/i, ""), name = k.replace(/_/g, " ");
+    return `<tr title="${esc(why)}"><td>${esc(name)}${ch ? `<div class="soft">v${before().v}: ${esc(num(old))}</div>` : says ? `<div class="soft">${esc(says)}</div>` : ""}</td><td class="n"><input type="number" step="any" inputmode="decimal" data-size="${esc(k)}" value="${esc(raw)}" aria-label="${esc(name)}, mm"></td><td><input type="checkbox" data-known="${esc(k)}"${(E && k in E.measured ? E.measured[k] : !guess) ? " checked" : ""} aria-label="${esc(name + ": " + T("measured"))}"></td></tr>`; };
+  return (v.sizes.length ? `<h3>${esc(T("Sizes in mm"))}</h3><table><tr><th></th><th>${esc(T("mm"))}</th><th title="${esc(T("Tick a size once you have measured it."))}">${esc(T("measured"))}</th></tr>${v.sizes.map(row).join("")}</table>` : "") + (v.error ? "" :
+    `<h3>${esc(T("Where it stands"))}</h3><div class="line"><select data-place aria-label="${esc(T("Where it stands"))}">${[["wall", "on the wall"], ["floor", "on the floor"], ["bench", "on the bench"]].map(([k, l]) => `<option value="${k}"${k === place ? " selected" : ""}>${esc(T(l))}</option>`).join("")}</select>` +
+    (place === "wall" ? `<input type="number" step="any" min="0" data-height value="${esc(typeof high === "number" ? num2(high) : high)}" title="${esc(T("height from the floor"))}" aria-label="${esc(T("height from the floor"))}, mm">` : "") + `</div>` +
+    `<h3>${esc(T("Its parts"))}</h3>` + my.map(n => `<div class="line"><span>${esc(n.replace(/_/g, " "))}</span><button data-drop="${esc(n)}">${esc(T("Take {name} out", {name: n.replace(/_/g, " ")}))}</button></div>`).join("") +
+    `<div class="line"><input id="pname" maxlength="30" placeholder="${esc(T("name of the part"))}" aria-label="${esc(T("name of the part"))}"><select id="pshape" aria-label="${esc(T("Add a part"))}"><option value="block">${esc(T("a block"))}</option><option value="cylinder">${esc(T("a cylinder"))}</option></select></div><button class="do" data-do="part">${esc(T("Add a part"))}</button>`);
+}
+const num2 = x => String(Math.round(x * 100) / 100);
+function edits() {                                         // what is left to save, always in sight
+  const b = $("#edits"); if (!b) return;
+  b.hidden = !E; if (!E) return;
+  const o = OBJ[S.o], next = Math.max(...o.versions.map(x => x.v)) + 1, off = E.bad || trying ? " disabled" : "";
+  b.innerHTML = `<p class="${E.bad ? "warn" : ""}" role="status">${esc(E.bad || T("Not saved yet."))}</p><button class="do" data-save="new"${off}>${esc(T("Save as version {n}", {n: next}))}</button><button class="do" data-save="same"${off} title="${esc(T("Saving in this version keeps a copy of the one before."))}">${esc(T("Save in version {n}", {n: S.v}))}</button><button class="do" data-do="undo">${esc(T("Undo"))}</button>`;
+}
+const asked = () => { const s = {}; for (const k in E.sizes) { const x = Number(String(E.sizes[k]).replace(",", ".")); if (String(E.sizes[k]).trim() === "" || !isFinite(x)) throw new Error(T("A size is a number of millimetres, up to 20,000.")); s[k] = x; }
+  const h = E.height === undefined ? undefined : Number(E.height); if (h !== undefined && (String(E.height).trim() === "" || !isFinite(h))) throw new Error(T("A size is a number of millimetres, up to 20,000.")); return {...E, sizes: s, height: h, bad: undefined}; };
+const swap = v => { const l = OBJ[S.o].versions, i = l.findIndex(x => x.v === v.v); if (!l[i].was) v.was = l[i]; else v.was = l[i].was; l[i] = v; if (gl) { build(); aim(); } };
+let job = 0;
+function tryIt(whole, wait) { keep(); trying = 1; edits(); clearTimeout(job); const n = ++turn; job = setTimeout(async () => {
+  try { const j = await api("/api/officina/change", asked()); if (n !== turn || !E) return; E.bad = ""; swap(j.version); } catch (x) { if (n !== turn || !E) return; E.bad = x.message; }
+  trying = 0; keep(); if (whole) ui(); else edits(); }, wait); }
+function undo() { E = null; turn++; trying = 0; clearTimeout(job); keep(); const l = OBJ[S.o].versions; l.forEach((x, i) => { if (x.was) l[i] = x.was; }); if (gl) build(); }
+const land = (o, v, at) => { E = null; keep(); history.replaceState(null, "", "#" + new URLSearchParams({o, v, at: at || "object"})); location.reload(); };
+function form() {                                          // a new object, from a shape that is ready
+  $("#card").innerHTML = `<h2>${esc(T("New object"))}</h2><label>${esc(T("Its name"))}<input id="nname" maxlength="60" autocomplete="off"></label><label>${esc(T("What is it like?"))}<select id="nkind">${BOOT.kinds.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label>` +
+    `<p class="soft">${esc(T("Every size starts as a guess: change it here, and tick it once you have measured it."))}</p><button class="do" data-do="create">${esc(T("Make it"))}</button><button class="do" data-do="leave">${esc(T("Leave it"))}</button><p class="warn" id="nsaid" role="alert"></p>`;
+  $("#nname").focus();
+}
+$("#card").addEventListener("input", e => { const d = e.target.dataset;
+  if (d.size !== undefined) { put("sizes", d.size, e.target.value); tryIt(false, 350); } else if (d.height !== undefined) { put("height", "", e.target.value); tryIt(false, 350); } });
+$("#card").addEventListener("change", e => { const d = e.target.dataset;
+  if (d.known !== undefined) { put("measured", d.known, e.target.checked); tryIt(false, 0); } else if (d.place !== undefined) { put("place", "", e.target.value); delete E.height; tryIt(true, 0); } });
+$("#card").addEventListener("keydown", e => { if (e.key !== "Enter") return; const to = {nname: "create", pname: "part"}[e.target.id]; if (to) { e.preventDefault(); $(`[data-do="${to}"]`).click(); } });
+$("#card").addEventListener("click", async e => {
+  const b = e.target.closest("button"), o = OBJ[S.o]; if (!b || b.disabled) return;
+  const d = b.dataset, post = (what, body) => api("/api/officina/" + what, body), at = () => history.replaceState(null, "", location.hash);
+  try {
+    if (d.save) { b.disabled = true; const j = await post("change", {...asked(), save: d.save}); land(o.name, j.v, S.view); }
+    else if (d.drop) { const n = E && E.add.findIndex(p => p.id === d.drop); if (E && n >= 0) E.add.splice(n, 1); else { put("drop"); E.drop = [...(E.drop || []), d.drop]; }
+      for (const k of ["sizes", "measured"]) for (const q in E[k]) if (q.startsWith(d.drop + "_")) delete E[k][q]; tryIt(true, 0); }
+    else if (d.do === "part") { const name = $("#pname").value.trim(), had = E && JSON.stringify(E), own = ver(S.o, S.v).own; put("add", "", undefined); E.add = [...(had ? JSON.parse(had).add : []), {name, shape: $("#pshape").value}];
+      clearTimeout(job); turn++; try { const j = await post("change", asked()); E.add[E.add.length - 1].id = j.version.own.find(n => !own.includes(n)); E.bad = ""; trying = 0; swap(j.version); keep(); ui(); } catch (x) { E = had ? JSON.parse(had) : null; trying = 0; keep(); edits(); $("#pname").focus(); S.said = ""; warn(b, x.message); } }
+    else if (d.do === "undo") { undo(); S.said = ""; go({}); }
+    else if (d.do === "leave") card();
+    else if (d.do === "create") { b.disabled = true; try { const j = await post("new", {object: $("#nname").value, kind: $("#nkind").value}); land(j.object, j.v); } catch (x) { b.disabled = false; $("#nsaid").textContent = x.message; $("#nname").focus(); } }
+    else if (d.do === "draw") { b.disabled = true; await post("draw", {object: o.name, version: S.v}); land(o.name, S.v, "drawing"); }
+    else if (d.do === "built") { await post("built", {object: o.name}); land(o.name, S.v, S.view); }
+    else if (d.do === "away" && confirm(T("Put {name} away? Its folder goes to _kustos_old/officina, whole.", {name: o.name}))) { await post("away", {object: o.name}); land("", 0, "room"); }
+  } catch (x) { if (E) { E.bad = x.message; edits(); } else warn(b, x.message); }
+});
+function warn(b, t) { b.disabled = false; let p = b.nextElementSibling; if (!p || !p.classList.contains("said")) { p = document.createElement("p"); p.className = "warn said"; p.setAttribute("role", "alert"); b.after(p); } p.textContent = t; }
+function set(box, list) { $(box).replaceChildren(...list.map(([t, on, fn, off]) => { const b = document.createElement("button"); b.textContent = t; b.setAttribute("aria-pressed", !!on); b.disabled = !!off; b.onclick = fn; return b; })); }
+function ui() {
+  const v = shown(S.o), V = (k, off) => [T(k), S.view === k, () => go({view: k, apart: k === "object" && S.apart}), off];
+  set("#way", [["‹ " + T("office"), false, out]]); $("#way button").removeAttribute("aria-pressed");
+  set("#views", [V("room"), V("plan"), V("front"), V("object", !v), V("drawing", !(v && v.sheet))]);
+  set("#more", [[T("+ object"), false, () => { if (!E || confirm(T("Leave the changes that are not saved?"))) { if (E) { undo(); go({}); } form(); } }]]); $("#more button").removeAttribute("aria-pressed");
+  set("#vers", OBJ[S.o] ? OBJ[S.o].versions.map(x => ["v" + x.v, S.v === x.v, () => go({v: x.v, said: ""})]) : []);
+  set("#opts", [[T("compare"), S.cmp && before(), () => go({cmp: !S.cmp}), !v || !before()], [T("take apart"), S.apart, () => go({apart: !S.apart, view: "object"}), !v], [T("sizes"), S.sizes, () => go({sizes: !S.sizes})]]);
+  $("#what").value = S.o; card();
+}
+function go(x, now) {
+  if (E && ((x.o !== undefined && x.o !== S.o) || (x.v && x.v !== S.v))) { if (!confirm(T("Leave the changes that are not saved?"))) { ui(); return; } undo(); }
+  Object.assign(S, x);
+  if (OBJ[S.o] && !ver(S.o, S.v)) S.v = (last(S.o) || OBJ[S.o].versions[OBJ[S.o].versions.length - 1]).v;
+  if (!shown(S.o)) S.apart = false;
+  aim(now);
+  const a = document.activeElement, box = a && a.parentElement, i = box && box.className === "set" ? [box.id, [...box.children].indexOf(a)] : null;
+  ui(); if (i) { const b = $("#" + i[0]).children[i[1]]; if (b) b.focus(); }
+  if (OBJ[S.o]) history.replaceState(null, "", "#" + new URLSearchParams({o: OBJ[S.o].name, v: S.v, at: S.view, show: [S.cmp && "compare", S.apart && "apart", !S.sizes && "bare"].filter(Boolean).join(" ")}));
+}
+function out() { if (parent !== window) parent.location.hash = "lib"; else location.href = "/#lib"; }     // through the door, to the office
+async function api(path, body) {
+  const r = await fetch(path, {method: body ? "POST" : "GET", headers: {"X-Kustos-Token": BOOT.token, ...(body ? {"Content-Type": "application/json"} : {})}, body: body ? JSON.stringify(body) : undefined}), j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status); return j;
+}
+$("#card").addEventListener("click", async e => {
+  const f = e.target.closest("[data-file]"), o = OBJ[S.o];
+  if (f) { try { await api("/api/officina/open", {object: o.name, file: f.dataset.file}); } catch (x) { S.said = x.message; card(); } return; }
+  if (e.target.id !== "make" || S.busy) return;
+  const v = ver(S.o, S.v); S.busy = true; S.said = ""; card();
+  try { const j = await api("/api/officina/step", {object: o.name, version: v.v}); S.said = j.message; v.state = j.state; BOOT.stamp = j.stamp; } catch (x) { S.said = x.message; }
+  S.busy = false; card();
+});
+async function fresh() { if (S.busy || E || $("#nname") || document.hidden) return; try { const j = await api("/api/officina"); if (j.stamp !== BOOT.stamp && !S.busy && !E && !$("#nname")) location.reload(); } catch (e) { /* the server went: the page stays as it is */ } }
+addEventListener("focus", fresh); document.addEventListener("visibilitychange", fresh);
+
+/* ---- the hand */
+function hit(x, y, lo, hi) { const q = []; for (const a of [lo[0], hi[0]]) for (const b of [lo[1], hi[1]]) for (const c of [lo[2], hi[2]]) q.push(scr([a, b, c])); const X = q.map(p => p[0]), Y = q.map(p => p[1]); return x >= Math.min(...X) - 6 && x <= Math.max(...X) + 6 && y >= Math.min(...Y) - 6 && y <= Math.max(...Y) + 6; }
+const ptr = new Map(); let moved = 0, pinch = 0;
+const near = k => { to.k = Math.max(0.01, Math.min(20, to.k * k)); wake(); };
+room.addEventListener("pointerdown", e => { if (!gl) return; if (!ptr.size) moved = 0; ptr.set(e.pointerId, [e.clientX, e.clientY]); pinch = 0; room.setPointerCapture(e.pointerId); room.classList.add("on"); });
+room.addEventListener("pointermove", e => {
+  const p = ptr.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p[0], dy = e.clientY - p[1]; moved += Math.abs(dx) + Math.abs(dy); ptr.set(e.pointerId, [e.clientX, e.clientY]);
+  if (ptr.size > 1) { const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) { near(d / pinch); cam.k = to.k; } pinch = d; moved = 99; return; }
+  if (moved < 5) return;
+  cam.yaw = to.yaw += dx * 0.006; cam.pitch = to.pitch = Math.max(-0.3, Math.min(TOP, to.pitch + dy * 0.006)); wake();
+});
+const lift = e => { ptr.delete(e.pointerId); pinch = 0; if (!ptr.size) room.classList.remove("on"); };
+room.addEventListener("pointercancel", lift);
+room.addEventListener("pointerup", e => {
+  const was = ptr.has(e.pointerId); lift(e); if (!was || moved > 5 || ptr.size) return;
+  const b = room.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top, v = shown(S.o);
+  const o = OBJ.map((_o, i) => i).filter(i => shown(i) && hit(x, y, ...spanOf(shown(i)))).sort((i, j) => dot(shown(j).at, Vw.E) - dot(shown(i).at, Vw.E))[0];     // the nearest
+  if (o !== undefined && !(o === S.o && S.apart)) go({o, v: o === S.o ? S.v : 0, view: "object", apart: false, said: ""});
+  else if (v && v.sheet && hit(x, y, v.sheet.lo, v.sheet.hi)) go({view: "drawing", apart: false});
+  else if (Vw.E[0] < 0 && S.view === "room" && hit(x, y, [RX, DOOR.y - DOOR.w / 2, 0], [RX, DOOR.y + DOOR.w / 2, DOOR.h + 300])) out();
+  else if (v && hit(x, y, [BENCH.x, BENCH.y, 0], [BENCH.x + BENCH.w, BENCH.y + BENCH.d, BENCH.h])) go({view: "object", apart: true});
+});
+room.addEventListener("wheel", e => { e.preventDefault(); near(Math.exp(-e.deltaY * 0.0012)); }, {passive: false});
+addEventListener("keydown", e => { if (e.ctrlKey || e.metaKey || e.altKey || /^(SELECT|INPUT)$/.test(e.target.tagName)) return; if (/^[1-9]$/.test(e.key) && ver(S.o, +e.key)) go({v: +e.key, said: ""}); else if (e.key === "Escape") go({view: "room", apart: false}); });
+
+/* ---- start */
+$("#what").replaceChildren(...OBJ.map((o, i) => new Option(o.name, i))); $("#what").hidden = OBJ.length < 2; $("#what").setAttribute("aria-label", T("Object"));
+$("#what").onchange = e => go({o: +e.target.value, v: 0, view: S.view === "drawing" ? "room" : S.view, apart: false, said: ""});
+$("#views").setAttribute("aria-label", T("Look at")); $("#vers").setAttribute("aria-label", T("version")); $("#opts").setAttribute("aria-label", T("Show")); cv.setAttribute("aria-label", T("The workshop room in 3D"));
+{ const h = new URLSearchParams(location.hash.slice(1)), o = OBJ.findIndex(x => x.name === h.get("o")), show = (h.get("show") || "").split(" ");
+  S.o = Math.max(0, o); S.v = +h.get("v") || 0; if (["room", "plan", "front", "object", "drawing"].includes(h.get("at"))) S.view = h.get("at");
+  S.cmp = show.includes("compare"); S.apart = show.includes("apart"); S.sizes = !show.includes("bare"); }
+if (!OBJ.length) for (const x of ["#views", "#vers", "#opts"]) $(x).hidden = true;
+try { const w = JSON.parse(sessionStorage.getItem("officina") || "null"), o = w ? OBJ.findIndex(x => x.name === w.object) : -1;      // left without saving: it is still here
+  if (o >= 0 && (ver(o, w.version) || {}).sum === w.sum) { S.o = o; S.v = w.version; E = w; } else keep(); } catch (e) { keep(); }
+if (gl) { shader(); build(); go({}, true); if (E) tryIt(true, 0); new ResizeObserver(() => aim(true)).observe(room); }
+else { room.innerHTML = `<p>${esc(T("This browser cannot draw in 3D (WebGL 2 is off)."))}</p>`; if (OBJ[S.o] && !ver(S.o, S.v)) S.v = OBJ[S.o].versions[OBJ[S.o].versions.length - 1].v; ui(); if (E) tryIt(true, 0); }
+</script></body></html>
+"""
+
+
+def officina_page(boot, data, nonce):
+    """The room, as a page that #officina frames."""
+    _pal, css = web_theme(data)
+    html = OFFICINA_HTML.replace("/*__SOLIDS__*/", OFFICINA_SOLIDS_JS).replace("/*__THEME__*/", css).replace("@@NONCE@@", nonce)
+    html = html.replace("@@LANG@@", "pt-BR" if LANG == "pt" else "en")
+    boot = dict(boot, T={s: tr(s) for s in OFFICINA_STRINGS}, maker=not WEB_REMOTE and freecad_exe() is not None,
+                kinds=[[k, tr(v[0])] for k, v in OFFICINA_KINDS.items()], local=not WEB_REMOTE, folder=str(OFFICINA_DIR) if not WEB_REMOTE else "officina", **officina_data())
+    blob = json.dumps(boot, ensure_ascii=False, separators=(",", ":"))
+    blob = blob.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return html.replace("/*__BOOT__*/null", blob)
+
+
+def cmd_officina(rest=()):
+    """The workshop: alone, its room in the browser; `check` says what each
+    version is; `step [object] [version]` makes the exact files that are not
+    there or are out of date."""
+    rest = list(rest)
+    if not rest or rest[0].startswith("--"):
+        return cmd_web(rest + ["--page", "officina"])
+    if rest[0] not in ("check", "step") or len(rest) > 3:
+        raise SystemExit(tr("officina, officina check, or officina step [object] [version]"))
+    say = {"": tr("no exact file"), "same": tr("exact file up to date"),
+           "old": tr("exact file out of date"), "other": tr("exact file not made by Kustos")}
+    want_v = rest[2].lower().lstrip("v") if len(rest) > 2 else ""
+    bad = seen = 0
+    for name, versions in officina_list():
+        if len(rest) > 1 and rest[1].casefold() != name.casefold():
+            continue
+        for v, path in versions.items():
+            if want_v and str(v) != want_v:
+                continue
+            seen += 1
+            got = officina_solid(_officina_text(path))
+            state = step_state(path.with_suffix(".step"), got["mark"])
+            line = got["error"] or say[state]
+            if got["error"]:
+                bad += 1
+            elif rest[0] == "step" and state != "same" and (state != "other" or want_v):
+                try:
+                    line = officina_step(name, v)
+                except (ValueError, OSError) as exc:
+                    bad += 1
+                    line = str(exc)
+            print(f"  {name} v{v}  {line}")
+    if not seen:
+        print(tr("Nothing in {folder} yet.", folder=OFFICINA_DIR))
+    return 1 if bad else 0
+
+
 def web_api(method, path, query, body):
     """One call from the page: (status, answer). Writes reread the disk first,
     like every save; a stale stamp gets 409 with the record as it is now."""
@@ -16059,6 +18088,8 @@ def web_api(method, path, query, body):
             return 200, web_recorte(load_json(), arg("q"), arg("coll"), arg("step") == "1")
         if method == "GET" and path == "/api/office":
             return 200, web_office(load_json(), arg("q"), arg("coll"), arg("have"))
+        if method == "GET" and path == "/api/officina":     # whether a file of the workshop changed
+            return 200, {"stamp": officina_stamp()}
         if method == "GET" and path == "/api/timeline":
             return 200, web_timeline(load_json(), arg("q"), arg("coll"), arg("reg") == "1")
         if method == "GET" and path == "/api/book":
@@ -16128,6 +18159,13 @@ def web_api(method, path, query, body):
             return 200, web_checkpoint(str(body.get("name") or ""))
         if path == "/api/open-file":
             return 200, web_open_file(str(body.get("id") or ""), str(body.get("name") or ""))
+        if path == "/api/officina/open":
+            if WEB_REMOTE:
+                raise ValueError(tr("Files open only on the computer that serves Kustos."))
+            got = officina_file(str(body.get("object") or ""), str(body.get("file") or ""))
+            if got is None or not start_file(got):
+                raise ValueError(tr("Nothing on this computer opens this kind of address."))
+            return 200, {"ok": True}
         if path == "/api/mens/answer":
             return 200, mens_answer(load_json(), body)
         if path == "/api/mens/mark":           # to know by heart, or no longer
@@ -17291,7 +19329,8 @@ def cmd_web(rest=()):
                     raise SystemExit(tr("--port needs a number"))
             elif a == "--page":
                 first_page = {"skills": "skills", "practice": "#practice", "corpus": "#corpus",
-                              "health": "#health", "office": "#lib", "mens": "#mens"}.get(
+                              "health": "#health", "office": "#lib", "officina": "#officina",
+                              "mens": "#mens"}.get(
                     rest[i + 1].strip().lower(), "")
             else:
                 extra_hosts.add(rest[i + 1].strip().lower())
@@ -17329,6 +19368,7 @@ def cmd_web(rest=()):
         pass
     token = secrets.token_urlsafe(24)
     guard = threading.Lock()        # one call at a time: they all read and write the base
+    making = threading.Lock()       # one exact file of the officina at a time
     last = [time.monotonic()]
     held = [stay or leash]          # not stopped for being idle
     others = [0.0]                  # the last request of a browser, not of the window that holds it
@@ -17551,7 +19591,7 @@ def cmd_web(rest=()):
             if self.headers.get("Host", "").lower() not in hosts:
                 return self.answer(403, {"error": tr("Not found.")})
             url = urlsplit(self.path)
-            pages = ("/", "/index.html", "/skills", "/health", "/corpus")
+            pages = ("/", "/index.html", "/skills", "/health", "/corpus", "/officina")
             session = None
             if serve:                   # behind the login: nothing but it without a session
                 if method == "GET" and url.path == "/login":
@@ -17583,13 +19623,14 @@ def cmd_web(rest=()):
                                           "home": "/", "auth": serve}, data, nonce)
                             if url.path == "/skills" else web_page(web_boot(tok, serve, data), data, nonce))
                 return self.answer(200, page, "text/html; charset=utf-8", self.page_csp(nonce))
-            if method == "GET" and url.path in ("/health", "/corpus"):
-                # framed by the page's own #health and #corpus (same origin only),
+            if method == "GET" and url.path in ("/health", "/corpus", "/officina"):
+                # framed by the page's own #health, #corpus and #officina (same origin only),
                 # its one script allowed by a nonce
                 nonce = secrets.token_urlsafe(16)
                 with guard:
                     data = load_json()
-                    page = health_report(data) if url.path == "/health" else corpus_page(data)
+                    page = health_report(data) if url.path == "/health" else \
+                        corpus_page(data) if url.path == "/corpus" else officina_page({"token": tok}, data, nonce)
                 page = page.replace("<script>", f'<script nonce="{nonce}">')
                 return self.answer(200, page, "text/html; charset=utf-8",
                                    self.page_csp(nonce).replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
@@ -17631,6 +19672,34 @@ def cmd_web(rest=()):
                 access_log("logout", **self.who())
                 return self.answer(200, {"ok": True}, cookie=(
                     f"{SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"))
+            if method == "GET" and url.path == "/api/officina/room":       # the office's wing: files only, not the base
+                try:
+                    now = officina_stamp()
+                    same = (parse_qs(url.query).get("have") or [""])[0] == now
+                    return self.answer(200, {"stamp": now} if same else officina_data())
+                except (ValueError, OSError) as exc:
+                    return self.answer(400, {"error": str(exc)})
+            if method == "POST" and url.path in ("/api/officina/change", "/api/officina/new", "/api/officina/draw",
+                                                 "/api/officina/built", "/api/officina/away"):
+                try:
+                    name = str(body.get("object") or "")
+                    out = {"change": lambda: officina_change(name, body.get("version"), body),
+                           "new": lambda: officina_new(name, str(body.get("kind") or "")),
+                           "draw": lambda: officina_draw(name, body.get("version")),
+                           "built": lambda: officina_built(name), "away": lambda: officina_away(name)}[url.path.rsplit("/", 1)[1]]()
+                    return self.answer(200, out)
+                except (ValueError, OSError) as exc:
+                    return self.answer(400, {"error": str(exc)})
+            if method == "POST" and url.path == "/api/officina/step":      # FreeCAD takes a while: the base goes on
+                try:
+                    if WEB_REMOTE:
+                        raise ValueError(tr("Only on the computer that serves Kustos."))
+                    name, version = str(body.get("object") or ""), body.get("version")
+                    with making:
+                        said = officina_step(name, version)
+                    return self.answer(200, {"message": said, "state": "same", "stamp": officina_stamp()})
+                except (ValueError, OSError) as exc:
+                    return self.answer(400, {"error": str(exc)})
             try:
                 with guard:
                     if url.path.startswith("/api/skills/"):        # the skills panel's calls
@@ -18272,6 +20341,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 /* a card's field, edited from its name or by a double click on it */
 .card [data-f] > .lbl { cursor: pointer; } .card [data-f]:hover > .lbl::after { content: " \270e"; color: var(--accent); }
 @media (min-width: 900px) { body.lib #app { grid-template-columns: 180px 1fr; } body.lib #listpane { display: none; } }
+@media (min-width: 900px) { body.officina #app { grid-template-columns: 180px 1fr; } body.officina #listpane { display: none; } }
 @media (min-width: 1200px) {                               /* the index stands beside the room, one column of names */
   body.lib #app { grid-template-columns: 200px 250px 1fr; } body.lib #listpane { display: block; }
   body.lib.noindex #app { grid-template-columns: 200px 1fr; } body.lib.noindex #listpane { display: none; }
@@ -18285,7 +20355,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   <nav class="menubar" id="menubar"></nav>
   <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
     <span class="cnt" id="topcount"></span>
-    <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button></span>
+    <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button><button class="bx" data-act="officina" id="rcOfficina"></button></span>
     <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="loose" id="looseBtn"></button><button class="bx" data-act="mens" id="mensBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
 </header>
 <div id="app">
@@ -18480,6 +20550,10 @@ function go(hash, replace) {
 function route() {
   here = location.hash;
   const h = decodeURIComponent(location.hash.slice(1));
+  if (h !== "officina" && !h.startsWith("officina/") && document.body.classList.contains("officina")) {
+    document.body.classList.remove("officina");
+    $("#rcOfficina").setAttribute("aria-pressed", "false"); $("#rcList").setAttribute("aria-pressed", "true");
+  }
   if (!h.startsWith("tl")) stopTimeline();
   if (!h.startsWith("mo/")) stopMonads();
   if (h.startsWith("g/")) { stopMap(); stopLibrary(); return showGraph(h.slice(2)); }
@@ -18496,7 +20570,8 @@ function route() {
   stopMap();
   if (h === "links") return showLinks();
   if (h === "publish") return showPublish();
-  if (h === "health" || h === "corpus") return showFramed(h);
+  if (h === "health" || h === "corpus" || h === "officina") return showFramed(h);
+  if (h.startsWith("officina/")) return showFramed("officina", h.slice(9));
   if (h === "practice") return showPractice();
   if (h === "mens") { history.replaceState(null, "", location.pathname); here = ""; closeRecord(); mensOpen(); return; }
   if (h.startsWith("r/")) return showRecord(h.slice(2));
@@ -19453,7 +21528,7 @@ function rcHot(n) {
 const LB = {on: false, v: "", files: [], by: new Map(), domains: [], hits: null, order: "az", F: [], wall: [], room: [9, 7],
             lay: {room: null, at: {}, decor: []}, cam: null, to: null, level: 0, f: null, cell: -1, cur: 0, curf: 0,
             sel: null, dos: null, file: null, tie: null, point: null, going: false, job: 0, idx: "", trip: 0, edit: false, threads: null, spots: [], hot: null, drag: null, raf: 0, t: 0,
-            next: "", was: "", round: null, key: "", ptr: new Map()};
+            next: "", was: "", round: null, key: "", ptr: new Map(), wing: null, wa: 1, ofs: {objects: [], stamp: ""}};
 const LBH = 3.75, LBY = 0.6, LBP = 0.52;                    // the walls' height; the room's usual angles
 const lbCalm = matchMedia("(prefers-reduced-motion: reduce)");
 const lbWait = ms => new Promise(ok => setTimeout(ok, lbCalm.matches ? 0 : ms));
@@ -19544,6 +21619,7 @@ function lbLeave() {                                     // to the list, with th
 }
 async function lbFetch() {
   LB.key = S.q + "|" + S.coll;
+  lbWingFetch();
   let j;
   try { j = await api("api/office?" + new URLSearchParams({q: S.q, coll: S.coll, have: LB.v})); }
   catch (e) { toast(e.message, 4000); return; }
@@ -19673,7 +21749,7 @@ function lbBuild() {                                     // what stands along th
     {id: "skills", on: "w", from: lend + 0.5, y: 1.5, w: 0.7, h: 0.55, act: "@skills", name: T("Skills")},
     {id: "map", on: "e", from: rend + 0.15, y: 2.65, w: 1.7, h: 0.95, act: "map0", name: T("Map")},
     {id: "chart", on: "e", from: rend + 0.6, y: 1.4, w: 0.8, h: 1.15, act: "corpus", name: T("Body map")},
-    {id: "window", on: "e", from: rend + 2.15, y: 2.05, w: 1.3, h: 1.5}];
+    {id: "window", on: "s", u: 0, y: 2.05, w: 1.3, h: 1.5}];
   for (const o of LB.wall) if (o.u === undefined) o.u = past(o.from, o);
   for (const f of F) {
     const at = LB.lay.at[f.id];
@@ -19683,6 +21759,7 @@ function lbBuild() {                                     // what stands along th
     f.alpha = 1;
   }
   LB.F = F;
+  lbWing();
   LB.at = new Map();                                     // where each file is
   for (const f of F) {
     if (f.type === "case") f.files.forEach((e, i) => LB.at.set(e.id, {f, cell: -1, i}));
@@ -19694,8 +21771,101 @@ function lbBuild() {                                     // what stands along th
     if (LB.level === 2) { if (at && at.cell >= 0) { LB.cell = at.cell; LB.cur = LB.curf = at.i; LB.f.cells[at.cell].t = 1; } else LB.level = 1; }
     if (!LB.f) LB.level = 0;
   }
-  if (!F.some(f => f.id === LB.next)) LB.next = "";
+  if (!lbPieces().some(f => f.id === LB.next)) LB.next = "";
   lbAim(!LB.cam);
+}
+/* ---- the wing: the officina beyond the east wall, at the same scale. Its floor, bench and things are drawn by
+   the officina's own code in a depth buffer, laid over the page; a click walks in. No WebGL, no things in it: the
+   floor, the wall and the door are still there. Millimetres on its side: x from its far end back to the office */
+function lbSolids(gl, C, OBJ, wake) {
+/*__SOLIDS__*/
+  shader(); gl.clearColor(0, 0, 0, 0);
+  let rim;
+  const seam = () => { const line = (...p) => ({l: buf(p.flat()), nl: p.length}), a = [0, 0, 0], b = [RX, 0, 0], c = [RX, RY, 0], d = [0, RY, 0], A = [0, 0, RZ], B = [RX, 0, RZ], D = [0, RY, RZ];
+    return {floor: line(a, b, b, c, c, d, d, a), back: line(a, A, A, B, B, b), end: line(a, A, A, D, D, d)}; };       // lifted, so that a wall's own face does not nibble at them
+  return {build(...a) { build(...a); rim = seam(); }, size: () => ({w: RX / 1000, h: RZ / 1000, deep: deep0 / 1000}), things: () => OBJ.map((o, i) => [o.name, last(i)]).filter(x => x[1]),
+    paint(c, w, h, d, shared) {
+      const O = [0, 0, 0], V = scene(c, w, h, d, SPAN * 3);
+      for (const x of W.slice(0, 3)) if (dot(x.n, V.E) > 0.0005) draw(x, O, -1, C.rule, 1);
+      draw(rim.floor, O, 0, C.ink, 30); if (V.E[1] > 0.0005) draw(rim.back, O, 0, C.ink, 30); if (V.E[0] > 0.0005) draw(rim.end, O, 0, C.ink, 30);
+      if (shared) draw(frame3, O, 0, C.ink);
+      draw(bench, O, 1, C.ink); draw(rule, O, 0, C.ink);
+      const all = OBJ.map((_o, i) => last(i)).filter(Boolean), s = all.map(v => v.sheet).find(Boolean);
+      for (const v of all) for (const m of v.m) draw(m, v.at, m.ghost ? 0 : m.tone, m.ghost ? C.soft : C.ink);
+      if (s && V.E[1] > 0) sheet(s);
+    }};
+}
+const lbPieces = () => LB.wing ? LB.F.concat(LB.wing) : LB.F;
+function lbWing() {                                      // where it stands, and its door: in the first free stretch of the wall
+  const [w, d] = LB.room, busy = LB.wall.filter(o => o.on === "e").map(o => [o.u - o.w / 2, o.u + o.w / 2]);
+  for (const f of LB.F) { const [hx, hz] = lbFoot(f); if (f.type !== "rug" && f.x + hx > w / 2 - 0.5) busy.push([f.z - hz, f.z + hz]); }
+  let z = d / 2 - 0.65;
+  for (let q = z; q > -d / 2 + 0.6; q -= 0.05) if (!busy.some(b => b[0] < q + 0.53 && b[1] > q - 0.53)) { z = q; break; }
+  LB.door = {z, w: 0.9, h: 2.1};
+  if (!LB.gl && LB.gl !== null) {
+    const cv = document.createElement("canvas");
+    LB.gl = cv.getContext("webgl2", {antialias: true}) || null;
+    cv.addEventListener("webglcontextlost", () => { LB.gl = null; LB.solid = null; lbGo(); });
+  }
+  const key = [LB.ofs.stamp, d, z.toFixed(2)].join("|");
+  if (LB.gl && key !== LB.solidKey) {
+    try { LB.solid = lbSolids(LB.gl, LB.C, LB.ofs.objects, lbGo); LB.solid.build(d * 1000, LBH * 1000, (z + d / 2) * 1000); LB.solidKey = key; } catch (e) { LB.solid = null; }
+  }
+  const s = LB.solid ? LB.solid.size() : {w: 4.3, h: LBH, deep: 3};
+  LB.wing = {id: "officina", type: "wing", wing: true, name: T("Officina"), w: s.w, d, h: LBH, deep: s.deep, x: w / 2 + s.w / 2, z: 0, r: 0, a: 0, act: "officina"};
+}
+async function lbWingFetch() {                           // its files are read apart from the base: the office does not wait
+  let j;
+  try { j = await api("api/officina/room?have=" + LB.ofs.stamp); } catch (e) { return; }
+  if (!j.objects) return;
+  LB.ofs = j;
+  if (!LB.on || !LB.wing) return;
+  const was = LB.wing.w;
+  lbWing();
+  if (!LB.level && !LB.going && was !== LB.wing.w) lbAim();
+  lbGo();
+}
+addEventListener("focus", () => { if (LB.on) lbWingFetch(); });
+function lbWingPaint(shared) {
+  const q = LB.wing, g = LB.g, C = LB.C, c = LB.cam, [w, d] = LB.room, alpha = shared ? LB.wa : 1;
+  if (!q || alpha < 0.02) return;
+  g.globalAlpha = alpha;
+  if (LB.solid) {
+    const cv = LB.gl.canvas;
+    if (cv.width !== LB.cv.width || cv.height !== LB.cv.height) { cv.width = LB.cv.width; cv.height = LB.cv.height; }
+    LB.solid.paint({x: (w / 2 + q.w - c.x) * 1000, y: (c.z + d / 2) * 1000, z: c.y * 1000, yaw: -c.yaw, pitch: c.pitch, k: c.k / 1000}, LB.W, LB.H, Math.min(2, devicePixelRatio || 1), shared);
+    g.drawImage(cv, 0, 0, LB.W, LB.H);
+  }
+  lbAxes(q);
+  const x = q.w / 2, z = d / 2, hot = LB.next === q.id || (LB.hot && LB.hot.k === "w"), north = LX.f > 0.02 && c.pitch < 1.45;
+  if (!LB.solid) { lbFace("t", -x, -z, x, z, 0, C.paper, C.ink); if (north) lbFace("f", -x, 0, x, LBH, -z, C.paper, C.ink); }
+  if (hot) { g.beginPath(); [[-x, -z], [-x, z], [x, z], [x, -z]].forEach((p, i) => g[i ? "lineTo" : "moveTo"](lbX(p[0], 0, p[1]), lbYy(p[0], 0, p[1]))); g.strokeStyle = C.accent; g.lineWidth = 2.5; g.stroke(); }
+  if (shared && !LB.level) {
+    lbSpot([[-x, 0, -z], [x, 0, -z], [x, 0, z], [-x, 0, z]], {k: "w"});
+    if (north) lbSpot([[-x, 0, -z], [x, 0, -z], [x, LBH, -z], [-x, LBH, -z]], {k: "w"});
+    for (const [id, v] of LB.solid ? LB.solid.things() : []) {
+      const [X0, X1, Y0, Y1, Z0, Z1] = [x - (v.hi[0] + v.at[0]) / 1000, x - (v.lo[0] + v.at[0]) / 1000, (v.lo[2] + v.at[2]) / 1000, (v.hi[2] + v.at[2]) / 1000, (v.lo[1] + v.at[1]) / 1000 - z, (v.hi[1] + v.at[1]) / 1000 - z];
+      const s = LX.r > 0 ? X1 : X0, f = LX.f > 0 ? Z1 : Z0, o = {k: "w", id};
+      lbSpot([[s, Y0, Z0], [s, Y0, Z1], [s, Y1, Z1], [s, Y1, Z0]], o); lbSpot([[X0, Y1, Z0], [X1, Y1, Z0], [X1, Y1, Z1], [X0, Y1, Z1]], o); lbSpot([[X0, Y0, f], [X1, Y0, f], [X1, Y1, f], [X0, Y1, f]], o);
+    }
+  }
+  g.globalAlpha = 1;
+}
+async function lbWalk(id) {                              // in by the door: the officina, or the thing of it that was clicked
+  if (S.dirty && !confirm(T("Discard the changes made here?"))) return;
+  S.dirty = false;
+  if (LB.dos) lbShut(true);
+  const trip = ++LB.trip, q = LB.wing, [w, d] = LB.room, [W, H] = lbSize(), yaw = 0.62, p = 0.5, s = Math.sin(yaw), c = Math.cos(yaw);
+  clearTimeout(LB.job);
+  LB.going = true; LB.level = 0; LB.f = null; LB.cell = -1; LB.next = ""; LB.threads = null; $("#lbtip").hidden = true;
+  LB.to = {x: q.x, y: 1.25, z: q.deep / 2 - d / 2, yaw: lbTurn(yaw), pitch: p,
+           k: Math.min(W * 0.96 / (q.w * c + q.deep * s), H * 0.96 / ((q.w * s + q.deep * c) * Math.sin(p) + 2.5 * Math.cos(p)))};
+  lbGo();
+  await lbWait(620);
+  LB.going = false;
+  if (trip !== LB.trip || !LB.on) return;
+  LB.last = "lib";
+  go("officina" + (id ? "/" + encodeURIComponent(id) : ""));
 }
 function lbFoot(f) { return f.r % 2 ? [f.d / 2, f.w / 2] : [f.w / 2, f.d / 2]; }      // half sizes along x and z
 function lbInside(f) {
@@ -19719,8 +21889,8 @@ function lbTurn(a) {                                     // the same angle, the 
   return a + Math.round((now - a) / (2 * Math.PI)) * 2 * Math.PI;
 }
 function lbRoomCam(yaw, pitch) {
-  const [W, H] = lbSize(), [w, d] = LB.room, s = Math.abs(Math.sin(yaw)), c = Math.abs(Math.cos(yaw)), sp = Math.sin(pitch), cp = Math.cos(pitch);
-  return {x: 0, y: LBH / 2 * cp, z: 0, yaw: lbTurn(yaw), pitch,
+  const [W, H] = lbSize(), more = LB.wing ? LB.wing.w : 0, d = LB.room[1], w = LB.room[0] + more, s = Math.abs(Math.sin(yaw)), c = Math.abs(Math.cos(yaw)), sp = Math.sin(pitch), cp = Math.cos(pitch);
+  return {x: more / 2, y: LBH / 2 * cp, z: 0, yaw: lbTurn(yaw), pitch,
           k: Math.min(W * 0.94 / (w * c + d * s), H * 0.9 / ((w * s + d * c) * sp + LBH * cp))};
 }
 function lbAim(now) {                                    // the camera for the level, the piece and the drawer
@@ -19755,7 +21925,7 @@ function lbFrame(now) {
   let busy = lbEase(dt);
   const u = lbCalm.matches ? 1 : 1 - Math.exp(-dt / 95);
   const slide = (v, to) => { if (Math.abs(to - v) < 0.004) return to; busy = true; return v + (to - v) * u; };
-  LB.curf = slide(LB.curf, LB.cur);
+  LB.curf = slide(LB.curf, LB.cur); LB.wa = slide(LB.wa, LB.level ? 0 : 1);
   const cy = Math.cos(LB.cam.yaw), sy = Math.sin(LB.cam.yaw), near = f => f.x * sy + f.z * cy;
   for (const f of LB.F) {
     if (f.cells) f.cells.forEach((c, i) => { c.t = slide(c.t, LB.level === 2 && LB.f === f && LB.cell === i ? 1 : 0); });
@@ -19872,6 +22042,8 @@ function lbPaint() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.imageSmoothingEnabled = false; g.lineJoin = "round";
   g.fillStyle = C.wash; g.fillRect(0, 0, W, H);
+  const nearer = Math.sin(LB.cam.yaw) >= 0;              // the wing is on the eye's side of its wall, or behind it
+  if (!nearer) lbWingPaint(false);
   lbShell();
   const rugs = LB.F.filter(f => f.type === "rug"), rest = LB.F.filter(f => f.type !== "rug");
   const all = lbOrder(rest), ghosts = all.filter(f => f.ghost);
@@ -19888,6 +22060,7 @@ function lbPaint() {
       g.setLineDash([5, 4]); lbFace("t", -f.w / 2, -f.d / 2, f.w / 2, f.d / 2, 0, null, LB.drag.bad ? C.warn : C.accent, 0, 2); g.setLineDash([]);
     }
   }
+  if (nearer) lbWingPaint(true);
   g.globalAlpha = 1;
   if (!LB.level) { lbThreads(); lbLabels(); lbPoint(); } else lbPlan();
 }
@@ -19947,9 +22120,18 @@ function lbShell() {                                     // the floor and the wa
     const a = r * Math.PI / 2, off = r % 2 ? w / 2 : d / 2;
     lbAxes({x: -Math.sin(a) * off, z: -Math.cos(a) * off, a});
     g.globalAlpha = 1;
-    lbFace("f", -span / 2, 0, span / 2, LBH, 0, C.paper, C.ink);
+    const D = name === "e" && LB.door, a0 = D && D.z - D.w / 2, a1 = D && D.z + D.w / 2;
+    if (D) {
+      g.beginPath();
+      [[-span / 2, 0], [a0, 0], [a0, D.h], [a1, D.h], [a1, 0], [span / 2, 0], [span / 2, LBH], [-span / 2, LBH]].forEach((p, i) => g[i ? "lineTo" : "moveTo"](lbX(p[0], p[1], 0), lbYy(p[0], p[1], 0)));
+      g.closePath(); lbFill(C.paper, C.ink);
+    } else lbFace("f", -span / 2, 0, span / 2, LBH, 0, C.paper, C.ink);
     g.globalAlpha = dim;
-    lbFace("f", -span / 2, 0, span / 2, 0.14, 0, null, C.rule);
+    if (D) {
+      lbFace("f", -span / 2, 0, a0, 0.14, 0, null, C.rule); lbFace("f", a1, 0, span / 2, 0.14, 0, null, C.rule);
+      for (const q of [[a0 - 0.07, 0, a0, D.h + 0.07], [a1, 0, a1 + 0.07, D.h + 0.07], [a0, D.h, a1, D.h + 0.07]]) lbFace("f", ...q, 0, C.paper, LB.hot && LB.hot.k === "w" ? C.accent : C.ink);
+      if (!LB.level) lbSpot([[a0, 0, 0], [a1, 0, 0], [a1, D.h, 0], [a0, D.h, 0]], {k: "w"});
+    } else lbFace("f", -span / 2, 0, span / 2, 0.14, 0, null, C.rule);
     lbFace("f", -span / 2, LBH - 0.1, span / 2, LBH, 0, null, C.rule);
     for (const o of LB.wall) if (o.on === name) lbHang(o, r === 1 ? -o.u : o.u);
   }
@@ -20243,6 +22425,7 @@ function lbLabels() {
     const [X, Y] = lbAt(x, f.h + (f.look === "desk" ? 0.62 : 0.16), z);
     lbSay(lbName(f.coll) + " " + n, X, Y - 6, {taken, ink: n ? LB.C.ink : LB.C.faint, spot: {k: "f", f, label: true}});
   }
+  if (LB.wing) { const [X, Y] = lbAt(LB.wing.x, LBH + 0.16, -LB.room[1] / 2); lbSay(T("officina") + " " + LB.ofs.objects.length, X, Y - 6, {taken, spot: {k: "w"}}); }
 }
 function lbSpotOf(id) {                                  // where a file is in the room, in metres
   const at = LB.at.get(id);
@@ -20283,7 +22466,7 @@ function lbToward(a, list, way) {
 }
 const lbTitle = f => (f.name || lbName(f.coll)) + (f.label ? " · " + f.label : "");
 function lbChoose(way) {                                 // in the room: the piece that way, for Enter
-  const all = LB.F.filter(f => f.coll || f.act), mid = f => lbAt(f.x, f.h / 2, f.z), from = all.find(f => f.id === (LB.next || LB.was));
+  const all = lbPieces().filter(f => f.coll || f.act), mid = f => lbAt(f.x, f.h / 2, f.z), from = all.find(f => f.id === (LB.next || LB.was));
   const i = from ? lbToward(mid(from), all.map(mid), way) : 0;
   if (i >= 0) LB.next = all[i].id; else if (from) LB.next = from.id;
   lbHud(); lbGo();
@@ -20324,6 +22507,7 @@ function lbNext(by) {                                    // the drawer beside (t
   return false;
 }
 function lbFocus(f) {
+  if (f.wing) return lbWalk();
   if (f.act) return lbAct(f.act);
   if (!f.coll) return;
   LB.level = 1; LB.f = f; LB.threads = null; LB.was = f.id; LB.next = "";
@@ -20579,6 +22763,7 @@ function lbWire(cv) {
     const s = f > 1 && lbFind(x, y), fit = LB.level ? lbSize()[1] * 0.84 / LB.f.h : lbRoomCam(LB.to.yaw, LB.to.pitch).k, was = LB.level;
     if (f < 1 && LB.level && (LB.level === 2 || LB.to.k < 0.62 * Math.min(fit, lbSize()[0] * 0.9 / LB.f.w))) { LB.level === 2 ? (LB.level = 1, lbAim(), lbHud(), lbGo()) : lbHome(); }
     else if (s && !LB.level && s.k === "f" && s.f.coll && LB.to.k > 2.1 * fit) lbFocus(s.f);
+    else if (s && !LB.level && s.k === "w" && !LB.going && LB.to.k > 2.6 * fit) lbWalk(s.id);
     else if (s && LB.level === 1 && s.k === "c" && LB.to.k > 1.7 * Math.min(fit, lbSize()[0] * 0.9 / LB.f.w)) lbOpen(s.f, s.cell);
     if (LB.level !== was) LB.wait = performance.now() + 650;                       // the rest of the same gesture is not a second step
   }, {passive: false});
@@ -20648,6 +22833,7 @@ function lbHover(x, y) {
     else if (s.k === "i") say = s.name;
     else if (s.k === "t") say = LB.by.get(s.id).name;
     else if (s.k === "home") say = T("Office");
+    else if (s.k === "w") say = LB.edit ? "" : T("Officina") + (s.id ? " · " + s.id : "");
     else if (s.f.act) say = s.f.name;
     else if (s.f.coll) say = lbName(s.f.coll) + (s.f.label ? " · " + s.f.label : "") + " · " + T("{n} files", {n: s.f.cells ? s.f.cells.reduce((a, c) => a + c.files.length, 0) : s.f.files.length});
   }
@@ -20681,6 +22867,7 @@ function lbClick(s, x, y) {
   }
   if (s.k === "i") return lbAct(s.act);
   if (s.k === "home") return lbHome();
+  if (s.k === "w") return lbWalk(s.id);
   if (s.k === "t") {                                      // a thread's end: to that file, or, among the loose ends, tie it
     const i = LB.threads && LB.threads.rows && looseOn() ? LB.threads.rows.findIndex(x => x.id === s.id && !x.done) : -1;
     return i < 0 ? lbTravel(s.id) : looseTie(i);
@@ -20706,7 +22893,7 @@ function lbKey(e) {
   if (LB.level && (k === "[" || k === "]" || (LB.level === 1 && (k === "PageUp" || k === "PageDown")))) { lbNext(k === "]" || k === "PageDown" ? 1 : -1); return true; }
   if (LB.level === 0) {
     if (way) { lbChoose(way); return true; }
-    const f = k === "Enter" && LB.F.find(x => x.id === LB.next);
+    const f = k === "Enter" && lbPieces().find(x => x.id === LB.next);
     if (f) { lbFocus(f); return true; }
     return false;
   }
@@ -20767,7 +22954,7 @@ function lbHud() {
   lbSign();
   const left = lbLeft().length, all = (LB.round || []).length;
   $("#lbround").hidden = !all; $("#lbround").textContent = T("round") + " " + (all - left) + "/" + all;
-  $("#lbwho").textContent = LB.edit && LB.pick ? LB.pick.name || lbName(LB.pick.coll) || T({lamp: "floor lamp", shelf: "empty shelf"}[LB.pick.type] || LB.pick.type) : LB.level ? (e ? e.name : "") : LB.next ? lbTitle(LB.F.find(f => f.id === LB.next) || {}) + " · Enter" : "";
+  $("#lbwho").textContent = LB.edit && LB.pick ? LB.pick.name || lbName(LB.pick.coll) || T({lamp: "floor lamp", shelf: "empty shelf"}[LB.pick.type] || LB.pick.type) : LB.level ? (e ? e.name : "") : LB.next ? lbTitle(lbPieces().find(f => f.id === LB.next) || {}) + " · Enter" : "";
   $("#lbinfo").textContent = LB.level === 2 && c ? (c.files.length ? LB.cur + 1 : 0) + " / " + c.files.length
     : LB.hits ? T("{n} of {total} files", {n: LB.hits.size, total: LB.files.length}) : T("{n} files", {n: LB.files.length});
   $("#lbhint").textContent = LB.edit ? "" : LB.tie ? T("choose the file to tie it to: in a drawer, on a shelf, in the index or by the search · Esc: leave it") : LB.level === 2 ? T("wheel or arrows: thumb through · Enter: open · e: edit · [ ]: the drawer beside · Esc: back")
@@ -21852,7 +24039,7 @@ function newSheet() {
       `<span class="dot c-${c}"></span>${esc(BOOT.kinds[k])}</button>`).join("") + `</div>`);
 }
 function menuSheet() {
-  openSheet(`<div class="grid"><button class="btn" data-act="office">${esc(T("Office"))}</button><button class="btn" data-act="practice">${esc(T("Practice"))}</button>` +
+  openSheet(`<div class="grid"><button class="btn" data-act="office">${esc(T("Office"))}</button><button class="btn" data-act="officina">${esc(T("Officina"))}</button><button class="btn" data-act="practice">${esc(T("Practice"))}</button>` +
     `<button class="btn" data-act="graph0">${esc(T("Link graph"))}</button>` +
     `<button class="btn" data-act="monads0">${esc(T("Monads"))}</button>` +
     `<button class="btn" data-act="timeline">${esc(T("Timeline"))}</button>` +
@@ -22858,16 +25045,20 @@ function renderLinks() {
 }
 /* the health report and the body map: made by the server on request and framed
    here, so they live inside Kustos; Print prints the report's view on screen */
-function showFramed(which) {
+function showFramed(which, thing) {
   document.body.classList.add("open");
   S.rec = null; S.edit = null; S.sel = null;
   markSel();
-  const title = which === "health" ? T("Health report") : T("Body map");
+  const title = which === "health" ? T("Health report") : which === "corpus" ? T("Body map") : T("Officina");
+  if (which === "officina") {
+    document.body.classList.add("officina");
+    $("#rcOfficina").setAttribute("aria-pressed", "true"); $("#rcList").setAttribute("aria-pressed", "false");
+  }
   document.title = title + " · Kustos";
   $("#rec").innerHTML = `<div class="framed">` + head(
       (which === "health" ? `<button class="btn" data-act="fr-print">${esc(T("Print"))}</button>` : "") +
       `<a class="btn quiet" href="${which}" target="_blank" rel="noopener" title="${esc(T("Open in a tab"))}">${esc(T("New tab"))}</a>`) +
-    `<iframe id="frame" src="${which}" title="${esc(title)}"></iframe></div>`;
+    `<iframe id="frame" src="${which}${thing ? "#" + esc(new URLSearchParams({o: thing, at: "object"})) : ""}" title="${esc(title)}"></iframe></div>`;
 }
 function showLinks() {
   document.body.classList.add("open");
@@ -23569,7 +25760,7 @@ document.addEventListener("click", e => {
   else if (act === "lo-undo") looseUndo(+b.dataset.i);
   else if (act === "lo-no") looseNo(+b.dataset.i);
   else if (act === "maint-x") { S.maint = null; renderRecord(); }
-  else if (act === "health" || act === "corpus") { menuShut(); closeSheet(); S.fromList = true; go(act); }
+  else if (act === "health" || act === "corpus" || act === "officina") { menuShut(); closeSheet(); S.fromList = true; go(act); }
   else if (act === "fr-print") { try { $("#frame").contentWindow.print(); } catch (e) { toast(e.message, 5000); } }
 
   else if (act === "file") api("api/open-file", {id: S.rec.id, name: b.dataset.name}).catch(e => toast(e.message, 5000));
@@ -23589,7 +25780,7 @@ document.addEventListener("click", e => {
   else if (act.startsWith("lb-")) lbDo(act, b);
   else if (act === "office") { menuShut(); closeSheet(); lbEnter(); }
   else if (act === "rc-graph") { menuShut(); S.fromList = true; go("rc"); }
-  else if (act === "rc-list") { if (LB.on) lbLeave(); else if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
+  else if (act === "rc-list") { if (LB.on) lbLeave(); else if (document.body.classList.contains("officina")) go(""); else if (RC.on) go(S.sel ? "r/" + S.sel : ""); }
   else if (act === "rc-step") { RC.step = !RC.step; b.setAttribute("aria-pressed", String(RC.step)); rcFetch(); }
   else if (act === "railcoll") { S.coll = S.coll === b.dataset.coll ? "" : b.dataset.coll; loadList(false); if (LB.on) lbColl(S.coll); }
   else if (act === "mb") menuDrop(b);
@@ -23830,7 +26021,7 @@ const MENUS = () => [
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
                ["health", T("Health report")], ["corpus", T("Body map")], ["@skills", T("Skills")]]],
-  [T("View"), [["sw", T("Go to…")], ["office", T("Office")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
+  [T("View"), [["sw", T("Go to…")], ["office", T("Office")], ["officina", T("Officina")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
                ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
                ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
   [T("Help"), [["keys", T("Shortcuts")]]],
@@ -23889,6 +26080,7 @@ if (BOOT.notices && BOOT.notices.length) setTimeout(() => toast(BOOT.notices.joi
 $("#rcList").textContent = T("list");
 $("#rcGraph").textContent = T("graph");
 $("#rcOffice").textContent = T("office");
+$("#rcOfficina").textContent = T("officina");
 $("#rcList").setAttribute("aria-pressed", "true");
 $("#dustBtn").textContent = T("dust off");
 $("#maintBtn").textContent = T("maintenance");
@@ -41313,6 +43505,8 @@ def main():
         return cmd_web(list(rest) + ["--page", "mens"])
     if cmd == "office":
         return cmd_web(list(rest) + ["--page", "office"])
+    if cmd == "officina":
+        return cmd_officina(rest)
     if cmd == "search" and rest:
         return cmd_search(" ".join(rest))
     if cmd == "history" and rest:
@@ -41367,6 +43561,127 @@ def main():
 PT = {
     "Office": "Gabinete",
     "office": "gabinete",
+    "Officina": "Officina",
+    "officina": "officina",
+    "object": "objeto",
+    "drawing": "desenho",
+    "compare": "comparar",
+    "take apart": "desmontar",
+    "sizes": "medidas",
+    "version": "versão",
+    "Look at": "Olhar",
+    "Object": "Objeto",
+    "Version {n}": "Versão {n}",
+    "Built: {what}": "Construído: {what}",
+    "Not built, as far as its notes say.": "Não construído, pelo que dizem as notas.",
+    "{n} of {total} sizes are assumed, not measured: do not cut or drill from this.": "{n} de {total} medidas são supostas, não tomadas: não cortar nem furar por aqui.",
+    "No size here is marked as assumed.": "Nenhuma medida aqui está marcada como suposta.",
+    "Sizes in mm": "Medidas em mm",
+    "drawing, 2D": "desenho, 2D",
+    "exact 3D": "3D exato",
+    "exact file up to date": "arquivo exato em dia",
+    "exact file out of date": "arquivo exato desatualizado",
+    "exact file not made by Kustos": "arquivo exato não feito pelo Kustos",
+    "no exact file": "sem arquivo exato",
+    "Make the exact 3D file": "Fazer o arquivo 3D exato",
+    "FreeCAD is making it…": "O FreeCAD está fazendo…",
+    "The room": "A sala",
+    "+ object": "+ objeto",
+    "New object": "Novo objeto",
+    "What is it like?": "Como ele é?",
+    "Its name": "Nome",
+    "Make it": "Criar",
+    "Leave it": "Deixar",
+    "Every size starts as a guess: change it here, and tick it once you have measured it.": "Toda medida começa como um palpite: mude-a aqui e marque-a quando a tiver tomado.",
+    "Tick a size once you have measured it.": "Marque uma medida quando a tiver tomado.",
+    "Not saved yet.": "Ainda não salvo.",
+    "Save as version {n}": "Salvar como versão {n}",
+    "Save in version {n}": "Salvar na versão {n}",
+    "Undo": "Desfazer",
+    "Where it stands": "Onde fica",
+    "on the wall": "na parede",
+    "on the floor": "no chão",
+    "on the bench": "na bancada",
+    "height from the floor": "altura a partir do chão",
+    "Its parts": "Peças",
+    "Add a part": "Acrescentar uma peça",
+    "name of the part": "nome da peça",
+    "a block": "um bloco",
+    "a cylinder": "um cilindro",
+    "Take {name} out": "Tirar {name}",
+    "Leave the changes that are not saved?": "Deixar as mudanças que não foram salvas?",
+    "It is built": "Já está construído",
+    "Put it away": "Guardar fora da sala",
+    "Put {name} away? Its folder goes to _kustos_old/officina, whole.": "Guardar {name}? A pasta dele vai inteira para _kustos_old/officina.",
+    "Put away in {folder}.": "Guardado em {folder}.",
+    "Make the drawing": "Fazer o desenho",
+    "The drawing is older than the sizes.": "O desenho é mais antigo que as medidas.",
+    "Saving in this version keeps a copy of the one before.": "Salvar nesta versão guarda uma cópia da anterior.",
+    "A size is a number of millimetres, up to 20,000.": "Uma medida é um número de milímetros, até 20.000.",
+    "{name} is written twice in the file: change it there.": "{name} está escrito duas vezes no arquivo: mude-o lá.",
+    "Give the part a name that begins with a letter.": "Dê à peça um nome que comece com uma letra.",
+    "There is already something called {name} in it.": "Já existe algo chamado {name} ali.",
+    "The file changed meanwhile: open the officina again before changing it.": "O arquivo mudou nesse meio-tempo: abra a officina de novo antes de mudá-lo.",
+    "Give it a name that can also be a folder's: letters, numbers, spaces and hyphens.": "Dê um nome que sirva também para uma pasta: letras, números, espaços e hífens.",
+    "Millimetres: x along the wall, y out from it, z up.": "Milímetros: x ao longo da parede, y para fora dela, z para cima.",
+    "Shelf on brackets": "Prateleira com mãos-francesas",
+    "Bookcase or cupboard": "Estante ou armário",
+    "Table": "Mesa",
+    "Round stool": "Banco redondo",
+    "Open box": "Caixa aberta",
+    "One board": "Uma tábua",
+    "along the wall": "ao longo da parede",
+    "out from the wall": "da parede para fora",
+    "thickness": "espessura",
+    "height": "altura",
+    "across": "diâmetro",
+    "between the middles": "entre os meios",
+    "down the wall": "parede abaixo",
+    "under the board": "sob a tábua",
+    "how many shelves inside": "quantas prateleiras dentro",
+    "one side of a square leg": "um lado do pé quadrado",
+    "from the edge of the top": "a partir da borda do tampo",
+    "from the middle to each leg": "do meio a cada pé",
+    "how many legs": "quantos pés",
+    "where it starts, along the wall": "onde começa, ao longo da parede",
+    "where it starts, out from the wall": "onde começa, da parede para fora",
+    "where it starts, upward": "onde começa, para cima",
+    "measured": "medida",
+    "mm": "mm",
+    "The door leads to the office.": "A porta leva ao gabinete.",
+    "All at one scale. The room and the bench are invented, to give things a place; the stick by the wall is 1 m.": "Tudo numa escala só. A sala e a bancada são inventadas, para dar lugar às coisas; a régua junto à parede tem 1 m.",
+    "Drag to turn, wheel to come closer, click a thing, its drawing or the bench. Keys: 1–9 the version, Esc the room.": "Arraste para girar, roda para aproximar, clique numa coisa, no desenho ou na bancada. Teclas: 1–9 a versão, Esc a sala.",
+    "version {n} in outline": "versão {n} em contorno",
+    "This version is not drawn": "Esta versão não foi desenhada",
+    "Nothing in the officina yet.": "Ainda não há nada na officina.",
+    "Each object is a folder here, with its versions as OpenSCAD files: {folder}": "Cada objeto é uma pasta aqui, com as versões em arquivos do OpenSCAD: {folder}",
+    "This browser cannot draw in 3D (WebGL 2 is off).": "Este navegador não desenha em 3D (WebGL 2 desligado).",
+    "The workshop room in 3D": "A sala da officina em 3D",
+    "the drawing has no size in mm, so it is not on the wall": "o desenho não traz tamanho em mm, por isso não está na parede",
+    "this is not read: {what}": "isto não é lido: {what}",
+    "{op} expected before {what}": "falta {op} antes de {what}",
+    "a name expected before {what}": "falta um nome antes de {what}",
+    "the end": "o fim",
+    "too deep to follow": "fundo demais para seguir",
+    "too long to work out": "longo demais para calcular",
+    "{name} has no value": "{name} não tem valor",
+    "there is no such place in the list": "esse lugar não existe na lista",
+    "this is not a number: {what}": "isto não é um número: {what}",
+    "this is not a list: {what}": "isto não é uma lista: {what}",
+    "a sum here has no answer": "uma conta aqui não tem resposta",
+    "larger than a hundred metres": "maior que cem metros",
+    "too many values": "valores demais",
+    "a check of the file itself failed": "uma verificação do próprio arquivo falhou",
+    "a size here is not above zero": "uma medida aqui não é maior que zero",
+    "too many faces to draw": "faces demais para desenhar",
+    "the file is empty, or too large to read": "o arquivo está vazio, ou é grande demais",
+    "nothing in it makes a solid": "nada nele forma um sólido",
+    "FreeCAD is not on this computer: it is what makes the exact file (winget install FreeCAD.FreeCAD).": "O FreeCAD não está neste computador: é ele que faz o arquivo exato (winget install FreeCAD.FreeCAD).",
+    "FreeCAD did not make it: {why}": "O FreeCAD não o fez: {why}",
+    "read back, it is not the same solid": "relido, não é o mesmo sólido",
+    "{file} made: {n} solid(s), read back and the same.": "{file} feito: {n} sólido(s), relidos e iguais.",
+    "officina, officina check, or officina step [object] [version]": "officina, officina check, ou officina step [objeto] [versão]",
+    "Nothing in {folder} yet.": "Ainda nada em {folder}.",
     "plan": "planta",
     "room": "sala",
     "front": "frente",

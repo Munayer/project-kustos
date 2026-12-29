@@ -606,6 +606,49 @@ It refuses any folder it did not make, so it never touches a real base.
   *Arrange* moves and turns the furniture (`R`), sizes the room and adds
   pieces of your own; the layout is saved in the base, so every machine has
   the same office.
+- **The officina** (the *officina* box beside *office*, View › Officina,
+  `python _kustos.py officina`): the workshop, where a thing has its volume and
+  its measurements before it is made. Each object is a folder of `officina/` in
+  your base, each version a text of measurements in OpenSCAD's language:
+
+      officina/shelf/shelf-v1.scad      the measurements: the one file to change
+      officina/shelf/shelf-v1.svg       its 2D drawing, if there is one
+      officina/shelf/shelf-v1.step      its exact 3D, made by Kustos
+      officina/shelf/notes.md           notes (or notas.md)
+
+  Kustos reads the text and draws the solid itself, at true scale, in a room
+  with a bench and a stick of 1 m; the drawing is pinned to the wall at its own
+  size (its `width` and `height` must be in mm, cm or in).
+  None of it needs code: *+ object* starts one from a ready shape (shelf,
+  bookcase, table, stool, box, board), with every size a guess. In the card,
+  type a size and the solid follows; tick it once you have measured it, choose
+  where the thing stands, add a part (a block or a cylinder) or take out one you
+  added. Then save it as the next version, or in this one: the text before goes
+  to `_kustos_old/officina/`. Kustos draws the `.svg` of what it saves: three
+  views, to scale, hidden lines dashed; a drawing made by hand is copied there
+  too before it is replaced. *It is built* writes the day in the notes; *Put it
+  away* moves the whole folder to `_kustos_old/officina/`. This works from the
+  phone as well. For any other shape, write the `.scad`. *compare* lays the
+  version before over this one, *take apart* sets the parts side by side with
+  their sizes. Save a file and come back to the page: it is there. A size whose
+  comment says `ASSUMED` (or `SUPOSTO`) is counted, and the card says not to cut
+  from it; a line `Built: 2027-01-05` in the notes says the thing exists.
+  *Make the exact 3D file* has [FreeCAD](https://www.freecad.org), if it is on
+  the computer, write a STEP file: exact geometry in an open format, a solid per
+  part, read back and measured before it is kept. Kustos says when the
+  measurements have changed since. Everything else needs no other program.
+  Kustos reads the part of OpenSCAD that a plain object needs: numbers, vectors,
+  modules, `if`, `for`, `assert`; `cube`, `cylinder`, `sphere`; `translate`,
+  `rotate`, `mirror`, `color`; `union`, `difference`, `intersection`. What it
+  does not read it names, with its line, and leaves that version undrawn. Three
+  names are its own: `place_on = "wall";` (or `"floor"`, `"bench"`),
+  `place_height = 1420;` (how high z = 0 stands from the floor), and any
+  `show_…`, which it takes as false: what is there only to be looked at. A part
+  after `%` is drawn faintly and is no part of the object.
+  The officina is also a wing of the office: the last version of every object
+  stands beyond its east wall, at the same scale. Click the wing, its door or an
+  object (or choose it with the arrows, and Enter) to walk in; *office*, or the
+  door in the officina's wall, leads back.
 - **Geographic location (GEO)**: every card but the draft's has a GEO field.
   Write a point as a GPS or a map shows it, latitude then longitude in decimal
   degrees (WGS 84), with a label after it if you like, one point per line:
@@ -942,6 +985,8 @@ python _kustos.py merge <keep_id> <other_id> [--apply] [--force]   a repeated re
 python _kustos.py mirror | merge | history <id> | replay
 python _kustos.py corpus | health          the body map, the health report, inside Kustos
 python _kustos.py office                   the base as a room of files, inside Kustos
+python _kustos.py officina                 the workshop: the objects of officina/ in 3D, inside Kustos
+python _kustos.py officina check | step [<object>] [<version>]   what each version is; its exact .step, by FreeCAD
 python _kustos.py upgrade | migrate        an older base brought up to date; the old personne + verba files
 python _kustos.py reobserve <id>           a record's observations: who, when, what changed
 python _kustos.py observe                  how much is observed again; criteria without a concept
@@ -1177,6 +1222,30 @@ Ideas that span several sections:
   the open record between the list and the office. Colours come from `gColors`, shades are
   dithers of the ink (`lbTone`; fewer dots, not more, on a phosphor). Time a
   change on 5 000 invented records.
+- **The officina** (`# ---- the officina`, before `web_api`; the page is
+  `OFFICINA_HTML`, served at `/officina` and framed by `#officina`, as the health
+  report is). It never reads or writes the records. `Scad` parses and works out
+  a `.scad` with limits on steps, depth and size, since the files are read as
+  untrusted; a new word of the language goes in `Scad.call` and, if it makes a
+  shape, in `solid_faces` (flat faces, for the screen) and in `_STEP_SCRIPT`
+  (exact, for FreeCAD). `scad_read` gives trees, `solid_faces` cuts them by
+  planes (`_Cut`, a BSP walked without recursion), `solid_edges` finds the lines
+  to draw. `officina_solid` keeps what it worked out by the text's sum. A
+  `.step` made by Kustos has the sum of its solid in a comment on its second
+  line (`step_state`), so a changed comment does not age it; one without the
+  mark is copied to `_kustos_old/officina/` before it is replaced. FreeCAD runs
+  outside the server's lock. The room is WebGL 2 with the office's dither, in
+  millimetres, x along the wall, y out of it, z up. `OFFICINA_SOLIDS_JS` is what
+  draws it, put into both pages: the office's wing (`lbWing`, `lbWingPaint`,
+  `lbWalk`) paints with it on a canvas of its own, laid over the office's, from
+  `GET /api/officina/room`. `lbSolids` wraps it with `gl`, `C`, `OBJ` and `wake`;
+  a change there is a change in both rooms. The page changes an object by
+  `POST /api/officina/change` (`officina_change`): `officina_edit` rewrites only
+  the lines asked for, on the text whose sum the page saw; without `save` it is
+  a trial, which the page draws. A text that does not make a solid is never
+  written. `OFFICINA_KINDS` holds the ready shapes, `OFFICINA_PARTS` the parts,
+  each between `// ---- part:` and `// ---- end:` lines. `officina_drawing`
+  makes the `.svg`, marked with the sum of what it shows (`drawn_state`).
 - **Practice** (`# ==== practice`, the web app's `#practice`): `drill_items`
   makes an item of a concept in one language (its forms that `express` it) or
   of a gloss (forms linked to no concept, same language and gloss);
