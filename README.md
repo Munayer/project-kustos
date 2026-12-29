@@ -428,7 +428,9 @@ It refuses any folder it did not make, so it never touches a real base.
   phone, `https://<machine>.<tailnet>.ts.net` (Tailscale on there too; *https*,
   not http). `_kustos.cmd service status` says whether it runs and lists the
   last logins; `stop`, `start` and `remove` do what they say. Updating the
-  program (`tools\update-instance.cmd`) restarts it on the new version.
+  program (`tools\update-instance.cmd`) restarts it on the new version; a new
+  `_kustos.py` that comes any other way, as by Syncthing, is taken up by itself
+  in a few seconds, and nobody is logged out.
   Never `tailscale funnel`: that would open it to the internet.
 - **Encrypted backup, every day** (Windows: **`_kustos.cmd backup`** in the
   Kustos folder). It uses [restic](https://restic.net), installed once with
@@ -844,6 +846,31 @@ It refuses any folder it did not make, so it never touches a real base.
 
 - **Sync between machines**: each machine that you end up using and syncing will write its own diary of usage
   (`_kustos.log.<machine>.jsonl`); files `*.sync-conflict-*` are mixed register by register on opening. The complete history of each register comes out in the diaries.
+  Of two versions of a record, the one last typed in wins; what was proposed on
+  the other machine is kept and waits to be signed, what was signed on either
+  stays signed, and a deletion holds unless someone wrote in the record later.
+  Links to a deleted record go with it, and the report names them.
+- **Joining a repeated record**: `python _kustos.py merge <keep_id> <other_id>`
+  prints a plan, and with `--apply` makes the two one: the first keeps what it
+  has, its empty fields are filled from the second, the lists are united, and
+  links and files move over. Where the two differ the first's stays and the
+  other is printed. The second's id still finds the record. `merge` alone is
+  the merge of the conflict files.
+- **Proposing from a file**: `python _kustos.py propose <file>` takes what an
+  agent or a script brings, one JSON object a line, and prints a plan; with
+  `--apply` all of it comes in as proposals, to be read and signed on their
+  cards:
+
+  ```
+  {"new": "concept", "key": "@syc", "name": "Syriac", "gloss": "…"}
+  {"set": "s_3f9a2c1e", "fields": {"isbn": "…"}}
+  {"link": ["s_3f9a2c1e", "in_domain", "@syc"], "why": "…"}
+  ```
+
+  A `key` names a new record for the lines after it. A field already filled is
+  left alone unless the line says `"over": true`. Health records, things and
+  drafts are never proposed to. `propose --loose <file>` writes such a file
+  from what the loose ends suggest.
 
 ## Language
 
@@ -883,6 +910,9 @@ python _kustos.py import [zotero] <export.json|.bib|.ris>   sources, as proposal
 python _kustos.py sign-proposals [<id> … | --all]    sign proposals; alone, list them
 python _kustos.py export --observator [<p_id>] <file.json>   the observator's monad, for comparing
 python _kustos.py compare <file.json> [<file2.json>]   this base (or a file) against a monad (read-only)
+python _kustos.py propose <file> [--apply] [--force]   records, fields and links from a file, as proposals
+python _kustos.py propose --loose <file> [--least 0.6]   writes such a file from the loose ends
+python _kustos.py merge <keep_id> <other_id> [--apply] [--force]   a repeated record joined into another
 python _kustos.py mirror | merge | history <id> | replay
 python _kustos.py corpus | health          the body map, the health report, inside Kustos
 python _kustos.py office                   the base as a room of files, inside Kustos
@@ -977,7 +1007,19 @@ Ideas that span several sections:
   Changes to the stored shape bump `SCHEMA` and get a step in `upgrade_vault`,
   which runs on open.
 - **Sync conflicts** (`*.sync-conflict-*`) are merged record by record on open,
-  newest `updated_at` wins, deletions are kept as tombstones in `deleted`.
+  deletions are kept as tombstones in `deleted`. The version last *typed* in
+  wins (`last_typed`): a proposal, a signing and a rename move `updated_at`
+  too, and do not count. `merge_vault` depends on the two files alone, so two
+  machines that join the same pair write the same file (`join_record`,
+  `join_names`; the rules are in the comment at `# ==== conflicts`). A
+  proposal's `marks` say when it gave each field and link.
+- **Joined records** (`# ---- merge`): `merge_records` leaves a tombstone with
+  `into`, which `canon` follows as it follows a rename's `to`; `merge_known`
+  makes the same join in a copy that did not know of it.
+- **`web --serve` takes up a new program by itself** (`program_newer`, `run`):
+  once a changed `_kustos.py` has held still it is loaded beside the running
+  one, and takes its place in the same process, sessions and lockout with it.
+  One that does not load leaves the old one in charge; the access log says so.
 - **The register**: every record has a `reg` stamp and a `reg_n` number that
   never changes and is never reused (see the comment at `# ==== register`).
 - **Links** live in a top-level `edges` list (`from`, `to`, `rel`), not inside
@@ -1111,7 +1153,10 @@ Ideas that span several sections:
   to `DRILL_LOG` per machine (`_kustos.drill.<host>.jsonl`, ignored by git),
   never into records. `DRILL_LANGS` maps a base's language codes to names,
   browser speech tags and Piper locales -- not to be confused with `LANGS`,
-  the interface's languages. Piper (`cmd_voices`) is optional and imported
+  the interface's languages. `lang_code` is the one reading of a language's
+  code (three letters, ISO 639-3; `la` and `lat` are one language), and
+  `drill_letters` finds the letters of a romanization that no keyboard has, a
+  key each on the page. Piper (`cmd_voices`) is optional and imported
   only in `voices_make`; voices and recordings are under `LOCAL_DIR`
   (`VOICE_DIR`, `AUDIO_DIR`, `VOICE_CONF`), served by `/api/drill/audio`
   with the page's token; `voices_soon` starts `voices make` in its own

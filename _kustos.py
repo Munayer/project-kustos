@@ -29,8 +29,10 @@ FILES (all side by side, same prefix)
 
 HOW CONFLICTS ARE RESOLVED
     1. Every save rereads the JSON, applies only the record that changed, and writes.
-    2. On opening, *.sync-conflict-* files are merged record by record (the
-       newest `updated_at` wins; deletions are remembered as tombstones).
+    2. On opening, *.sync-conflict-* files are merged record by record: of two
+       versions the last typed in wins; what was proposed on the other machine is
+       kept and waits to be signed, what was signed on either stays signed;
+       deletions are remembered as tombstones (# ==== conflicts).
     3. If another machine left its lock, the status bar says so.
 
 IDS: p_ person · c_ concept · f_ form · s_ source · h_ measurement ·
@@ -128,6 +130,13 @@ USAGE
                                       file (a research agent's output too): as proposals
     python _kustos.py import <notes.md>   "- Name. Notes" -> people
     python _kustos.py merge           merge *.sync-conflict-* now
+    python _kustos.py merge <keep_id> <other_id> [--apply] [--force]
+                                      join a repeated record into the one that is kept:
+                                      its empty fields filled, the lists united, links
+                                      and files moved over; where the two differ, the
+                                      first's stays and the other is printed; without
+                                      --apply only the plan is printed, with it the
+                                      change is signed in the observator's name
     python _kustos.py history <id>    versions of a record, from the logs
     python _kustos.py reobserve <id>  the observations of a record, in order: who,
                                       when, by what distinction, what changed
@@ -161,6 +170,14 @@ USAGE
                                       change a record's fields from the shell, as a save
                                       in the window (observed, logged); lists take "a; b";
                                       without --apply only the plan is printed
+    python _kustos.py propose <file> [--apply] [--force]
+                                      what an agent or a script brings -- records, fields
+                                      and links, one JSON object a line -- all of it as
+                                      proposals to be signed, never in the observator's
+                                      name; without --apply only the plan is printed
+    python _kustos.py propose --loose <file> [--least 0.6]
+                                      writes such a file from what the loose ends suggest,
+                                      to be read, and cut, before it is proposed
     python _kustos.py replay          rebuild the JSON from the logs alone (.replay.json)
     python _kustos.py upgrade         bring an older base up to date (runs on open)
     python _kustos.py migrate         old personne + verba files -> _kustos.json
@@ -1182,7 +1199,7 @@ def parse_bulk_forms(text, default_lang=""):
         name = name.strip().rstrip(".,;:").strip()
         gloss = gloss.strip().removeprefix(":;").strip().rstrip(".").strip()
         if name:
-            out.append({"name": name, "lang": lang or heading or (default_lang or "").strip().lower(),
+            out.append({"name": name, "lang": lang_code(lang or heading or default_lang),
                         "gloss": gloss, "line": n})
     return out
 
@@ -1217,7 +1234,7 @@ def parse_bulk_concepts(text):
                 forms = None
                 break
             if fm:
-                forms.append((fm["name"].strip(), fm["lang"].lower()))
+                forms.append((fm["name"].strip(), lang_code(fm["lang"])))
         if not m or forms is None:
             bad.append(n)
             continue
@@ -1235,7 +1252,7 @@ def save_bulk_concepts(plan, source=""):
     data = load_json()
     key = lambda x: unicodedata.normalize("NFC", x or "").casefold().strip()
     concepts = {key(e.get("name")): e for e in data["entries"] if e.get("kind", "concept") == "concept"}
-    forms = {(key(e.get("name")), (e.get("lang") or "").lower()): e
+    forms = {(key(e.get("name")), lang_code(e.get("lang"))): e
              for e in data["entries"] if e.get("kind") == "form"}
     links = {(a["from"], a["to"]) for a in data["edges"] if a.get("rel") == "expresses"}
     taken = set(by_id(data)) | {d.get("id") for d in data.get("deleted", [])}
@@ -1282,7 +1299,7 @@ def bulk_form_repeats(items, data):
     """Which bulk forms are there already, by name and language: {index:
     "base" | "batch"} -- in the base, or earlier in the same batch."""
     def key(name, lang):
-        return (lang or "").lower(), unicodedata.normalize("NFC", name or "").casefold().strip()
+        return lang_code(lang), unicodedata.normalize("NFC", name or "").casefold().strip()
     base = {key(e.get("name"), e.get("lang")) for e in data.get("entries", []) if e.get("kind") == "form"}
     seen, out = set(), {}
     for i, it in enumerate(items):
@@ -1319,8 +1336,13 @@ def bulk_forms_summary(items, repeats, known):
     return " · ".join(bits)
 
 
-def new_id(kind, name, taken):
-    base = ("c_" if kind == "concept" else "f_") + slug(name)[:40]
+def new_id(kind, name, taken, roman=""):
+    """c_ or f_ and the name in Latin letters; a name that has none (Greek,
+    Syriac) goes by its romanization."""
+    word = slug(name)
+    if word == "entry" and roman:
+        word = slug(roman)
+    base = ("c_" if kind == "concept" else "f_") + word[:40]
     cand, n = base, 2
     while cand in taken:
         cand = f"{base}_{n}"
@@ -1804,7 +1826,7 @@ def fix_entry(e):
         e.setdefault("domain", False)
     e.setdefault("updated", TODAY())
     if e["kind"] == "form":
-        e.setdefault("lang", "")
+        e["lang"] = lang_code(e.get("lang"))        # one language, one code: it, la -> ita, lat
         e.setdefault("roman", "")
         e.setdefault("attested", "")
         e.setdefault("status", "attested")
@@ -4478,6 +4500,9 @@ def fix_observation(o):
     for k, kind in (("targets", list), ("changed", list), ("before", dict)):
         if not isinstance(o.get(k), kind):      # a malformed one must not stop a save
             o[k] = kind()
+    if "marks" in o:                            # ("proposals"); in one order, so that two copies are alike to the byte
+        marks = o["marks"] if isinstance(o["marks"], dict) else {}
+        o["marks"] = {k: marks[k] for k in sorted(marks) if isinstance(marks[k], str)}
     if not obs_value_kept("last4", o["before"].get("last4", "")):
         o["before"]["last4"] = None             # a full number is never kept, not even here
     o.setdefault("kind", "distinguo")
@@ -4562,7 +4587,7 @@ def obs_coalesces(o, want, who, day):
     one a later save that day updates. A proponho never is: what a save
     changes in a signed proposal is a reobservo of it."""
     return o.get("targets") == want and o.get("auto") and o.get("observator") == who \
-        and (o.get("t") or "")[:10] == day and o.get("kind") != "proponho"
+        and (o.get("t") or "")[:10] == day and o.get("kind") != "proponho" and not o.get("lost")
 
 
 def observe_save(data, coll, rid, old, new, old_edges, new_edges, who, text=None, at=None):
@@ -4604,6 +4629,7 @@ def observe_save(data, coll, rid, old, new, old_edges, new_edges, who, text=None
             oid = new_observation_id(mine["ids"])
     if found is not None:
         o = found
+        marks = obs_marks(o)
         if o.get("kind") == "reobservo":
             if not isinstance(o.get("changed"), list):
                 o["changed"] = []           # a malformed copy must not stop the save
@@ -4613,6 +4639,7 @@ def observe_save(data, coll, rid, old, new, old_edges, new_edges, who, text=None
                 if k not in o["changed"]:       # the earliest value stays
                     o["changed"].append(k)
                     o["before"][k] = before.get(k)
+        marks.update({k: now for k in changed if k != "text"})
         o["updated_at"] = now
         return o
     o = fix_observation({"id": oid,
@@ -5052,13 +5079,65 @@ def check_observations(data, idx, warnings):
 # and what it changed is a reobservo of the proposed version; a save that
 # changes nothing leaves it a proposal, and so does a link written to it from
 # another record's card (`aside`: an inverse line). What came in before this
-# stays as it was.
+# stays as it was. Two machines may each propose something for a record, or one
+# sign what the other adds to: the join makes one proposal of it (# ====
+# conflicts). For that an automatic observation, of a proposal or of what was
+# typed, says when it last gave a field or a link, if not at its `t` (`marks`:
+# {field, or link_mark: when}). With "-" before the time (mark_void) it is no
+# part of what was signed: typed over, or taken away, by then.
 
 PROPOSAL_DAYS = 30          # the doctor warns of a proposal pending longer than this
 
 
 def is_pending(o):
     return o.get("kind") == "proponho" and o.get("status") == "proposed"
+
+
+def link_mark(k):
+    """A link, (type, id), as `marks` names it."""
+    return " ".join(map(str, k))
+
+
+def obs_marks(o):
+    """The `marks` of automatic observation `o`, made when it has none: called
+    before a change of it moves its stamp."""
+    if "marks" not in o:
+        o["marks"] = {}
+        if stamp_of(o) != o.get("t"):           # changed already, by a program that kept no marks
+            links = o["links"] if isinstance(o.get("links"), list) else ()
+            but = ("links", "text") if o.get("kind") == "proponho" else ("text",)   # a proposal says it of each link
+            o["marks"] = dict.fromkeys([k for k in o.get("changed") or () if isinstance(k, str) and k not in but]
+                                       + [link_mark(k) for k in links if isinstance(k, list)], stamp_of(o))
+    return o["marks"]
+
+
+def mark_void(o, keys):
+    """`keys` of proposal `o`, fields and link_marks, are no part of what was signed."""
+    for k in keys:
+        at = o["marks"].get(k, o.get("t")) or ""
+        o["marks"][k] = at if at[:1] == "-" else "-" + at
+
+
+def proposed_at(o, k, void=False):
+    """When proposal `o` last gave the record its field `k`, or the link whose
+    link_mark it is; "" for one that is no part of what was signed (`void`:
+    when, all the same). One that an older program changed since does not say:
+    what it lists, at its stamp, and the rest of a record born with it, at its `t`."""
+    if "marks" in o:
+        at = o["marks"].get(k, o.get("t")) or ""
+        return at if at[:1] != "-" else at[1:] if void else ""
+    return (stamp_of(o) if is_pending(o) and (k in o["changed"] or " " in k) else o.get("t")) or ""
+
+
+def typed_at(o, k, value=None, late=False):
+    """When the saves of observation `o` last gave field `k`, which has `value`
+    now; "" for never, or when that version of the record lost to another
+    (`lost`, # ==== conflicts). One that an older program changed later that day
+    does not say: at its `t`, or as `late` as it can be."""
+    marks = o.get("marks") or {}
+    if o.get("lost") or not (k in (o.get("changed") or ()) or k in marks or o.get("kind") == "distinguo" and not _blank(value)):
+        return ""
+    return marks.get(k) or (stamp_of(o) if late and "marks" not in o else o.get("t")) or ""
 
 
 def proposal_of(data, rid):
@@ -5118,6 +5197,7 @@ def propose_save(data, coll, rid, old, new, old_edges=None, new_edges=None):
             o["before"] = {}
         if not isinstance(o.get("links"), list):
             o["links"] = []
+        obs_marks(o).update({k: now for k in [k for k in changed if k not in ("links", "text")] + [link_mark(k) for k in brought]})
         for k in changed:
             if k not in o["changed"]:       # the earliest value stays
                 o["changed"].append(k)
@@ -5162,8 +5242,15 @@ def sign_brought(data, o, rid, who):
 def seal_proposal(data, o, rid, who):
     """Signs a pending proposal in `data`: the observation, and the links it
     brought that are still unsigned. True when a link was signed."""
-    signed = sign_brought(data, o, rid, who)
-    now = NOW()
+    own = {"edges": edges_from(data, rid)}
+    waited = {(a.get("rel"), a.get("to")) for a in own["edges"] if not a.get("observator")}
+    signed = sign_brought(own, o, rid, who)
+    now, fields = NOW(), [k for k in o["changed"] if k not in ("links", "text")]
+    obs_marks(o)                # and what of it was taken away, or typed in, by now
+    mark_void(o, [link_mark(k) for k in sorted(proposal_brought(o, own, rid) - waited, key=str)])
+    for x in data["observations"] if fields else ():
+        if x.get("auto") and x.get("kind") not in ("proponho", "alinho") and rid in (x.get("targets") or ())[:1]:
+            mark_void(o, [k for k in fields if typed_at(x, k) > proposed_at(o, k, True)])
     o.update(observator=who, status="signed", signed_at=now, updated_at=now)
     obs_forget()
     return signed
@@ -5186,9 +5273,9 @@ def no_observator_text():
 def proposals_astray(data, idx=None):
     """Records whose proposal was signed, but the signing did not take: two
     machines, one signing while the other saved the record, whose copy won --
-    the record unsigned, or links the proposal brought still unsigned (not
-    brought again by one pending now). {id: that proponho}; sign-proposals
-    signs them."""
+    the record unsigned, or links the proposal brought still unsigned (unless
+    one pending now holds the record, or brings the links again). {id: that
+    proponho}; sign-proposals signs them."""
     idx = by_id(data) if idx is None else idx
     unsigned = {}
     for a in data.get("edges") or ():
@@ -5206,7 +5293,7 @@ def proposals_astray(data, idx=None):
         keys = o.get("links") if isinstance(o.get("links"), list) else ()
         brought = {tuple(k) for k in keys if isinstance(k, list) and len(k) == 2}
         for t in o.get("targets") or ():
-            if t in idx and (not idx[t].get("observator")
+            if t in idx and (not idx[t].get("observator") and t not in waiting
                              or brought & unsigned.get(t, set()) - waiting.get(t, set())):
                 out[t] = o
     return out
@@ -5531,15 +5618,17 @@ def touch(rec):
     rec["updated_at"] = NOW()
 
 
-_WENT = {"key": None, "map": {}}
+_WENT = {"key": None, "map": {}, "renames": {}}
 
 
-def went_map(data):
-    """{old id: new id} from the renames' tombstones (`to`), cached per list."""
+def went_map(data, renames=False):
+    """{old id: new id} from the tombstones of what was renamed (`to`) and of
+    what was joined into another record (`into`, # ---- merge), cached per list;
+    with `renames`, of the first alone."""
     dead = data.get("deleted") or []
     key = (id(dead), len(dead))
     if _WENT["key"] != key:
-        found = {}
+        found, joined = {}, {}
         for d in dead:
             to = d.get("to")
             if not to:          # a rename of before `to`: its name says where it went
@@ -5547,14 +5636,17 @@ def went_map(data):
                 to = m.group(1) if m else None
             if d.get("id") and to:
                 found[d["id"]] = to
-        _WENT["key"], _WENT["map"] = key, found
-    return _WENT["map"]
+            elif d.get("id") and d.get("into"):
+                joined[d["id"]] = d["into"]
+        _WENT["key"], _WENT["map"], _WENT["renames"] = key, {**found, **joined}, found
+    return _WENT["renames" if renames else "map"]
 
 
-def canon(data, rid):
-    """The id a record goes by now: an old id is followed through its rename's
-    tombstone to the end, so it still finds the record wherever it is typed."""
-    went, seen = went_map(data), set()
+def canon(data, rid, renames=False):
+    """The id a record goes by now: an old id is followed through the tombstone
+    of its rename -- and, unless `renames`, of the merge that joined it into
+    another -- to the end, so it still finds the record wherever it is typed."""
+    went, seen = went_map(data, renames), set()
     while rid in went and rid not in seen:
         seen.add(rid)
         rid = went[rid]
@@ -5838,7 +5930,7 @@ def register_new(data):
             if not r.get("id", "").startswith("__")]
     clash = [r for r in live if r.get("reg_n") and owner[r["reg_n"]] is not r]
     fresh = [r for r in live if not r.get("reg_n")]
-    for r in clash:
+    for r in sorted(clash, key=lambda r: (r.get("reg") or "", r["id"])):    # alike on both machines
         n += 1
         r["reg_n_anterior"] = r["reg_n"]
         r["reg_n"] = n
@@ -5899,6 +5991,8 @@ def put_record(data, coll, rec, edges=None, proposed=False, sign=False, aside=Fa
     (an inverse link): what it writes is signed, the record's proposal stays one."""
     rid = rec["id"]
     clean = {k: v for k, v in rec.items() if not k.startswith("_")}
+    if clean.get("kind") == "form" and clean.get("lang"):
+        clean["lang"] = lang_code(clean["lang"])        # as fix_entry reads it
     src = " ".join((clean.get("source") or "").split())
     if src.startswith("s_"):
         clean["source"] = canon(data, src)
@@ -5990,7 +6084,7 @@ def put_record(data, coll, rec, edges=None, proposed=False, sign=False, aside=Fa
                 # (proposals_astray): what that signing did not reach is signed now
                 if signer:
                     clean["observator"] = signer        # signing never changes who signed it
-                stray = proposal_signed_of(data, rid)
+                stray = proposals_astray(data).get(rid) or proposal_signed_of(data, rid)
                 if stray is not None:
                     if concept:
                         aligned += [a for a in align_unsigned(data, rid, stray) if a not in aligned]
@@ -6068,87 +6162,737 @@ def save_ui(patch):
 
 
 # ================================================================ conflicts
+# When both machines saved before either had the other's file, Syncthing keeps
+# one version as the base and puts the other beside it, *.sync-conflict-*. The
+# two become one, record by record (merge_vault):
+# - Only what someone types makes a newer version of a record; of two typed
+#   versions the newer one wins, whole. A proposal, a signing and a new id move
+#   the record's stamp too, so last_typed asks what each of them left behind.
+# - What was proposed on the other machine, links and fields, is kept on top of
+#   the version that wins, unsigned, in the one proposal the record has. But a
+#   field typed here since stays, and a link of that same proposal that was
+#   taken away here stays away: the observations say when each was given
+#   (`marks`), and those of a version that lost say so (`lost`). What was signed
+#   on either machine stays signed, and a signature covers what was there when
+#   it was made: what the proposal got on the other machine besides waits in
+#   one of its own, whose id both machines make alike (rest_id).
+# - Proposed on both: one proposal, with the links of the two; of one field, or
+#   of a source's domain, the later one.
+# - Renamed on both: one record, under the later id; the others lead to it
+#   (join_names).
+# - A deletion holds, and the links to the record go with it (`unlinked` in the
+#   report), unless someone typed in the record, signed it or renamed it later.
+# The outcome depends on the two files alone, neither on which one is the base
+# nor on the clock: both machines may join the same pair and write the same
+# file, and a file joined twice changes nothing. What either of the two held
+# otherwise goes into the log again (log_joined), so `replay` rebuilds the same.
+
+JOIN_SECONDS = 5        # at most this between the stamp of a save and that of the signing it made
+JOIN_NUMBERS = ("reg", "reg_n", "reg_origem", "reg_n_anterior")
+
+
+def vault_text(x):
+    """A record, or any part of a vault, as text: to compare, or to settle a tie alike everywhere."""
+    return json.dumps(x, sort_keys=True, ensure_ascii=False)
+
+
+def last_typed(data):
+    """{id: (when someone last typed in the record; when someone last typed in
+    it, signed it or renamed it)}, "" for never. A typed save leaves its
+    observation, and a proposal keeps the stamp it found (`prev`). The record's
+    own stamp is that of a typed save too, unless a proposal or a signing is as
+    late, or it is a rename's or a join's (a fraction of a second); a `prev` that
+    is none says so in the `marks`. `typed` in the tombstone of a rename, or of a
+    merge that left the record as it was, is what this said just before, and
+    stands for all until then; in an observation, a time that a join found and
+    that nothing else says any more (join_typed)."""
+    seen, props, went, out = {}, {}, {}, {}
+    for o in data.get("observations") or ():
+        for rid in (o.get("targets") or ())[:1]:
+            if o.get("kind") == "proponho":
+                props.setdefault(rid, []).append(o)
+            elif o.get("auto") and o.get("kind") != "alinho" and not o.get("lost"):
+                seen.setdefault(rid, []).append(stamp_of(o) or o.get("t") or "")
+            if isinstance(o.get("typed"), str):
+                seen.setdefault(rid, []).append(o["typed"])
+    for d in data.get("deleted") or ():
+        if "typed" in d:
+            went.setdefault(canon(data, d.get("to") or d.get("into"), True), []).append(d)
+
+    def signing(at, ps):            # whether the save of stamp `at` signed one of the proposals
+        try:
+            until = datetime.fromisoformat(at[:19]) + timedelta(seconds=JOIN_SECONDS)
+        except ValueError:
+            return False
+        return any(at <= (o.get("signed_at") or "") <= until.isoformat(timespec="seconds") for o in ps)
+
+    for rid, rec in by_id(data).items():
+        ps, ds, at = props.get(rid, ()), went.get(rid, ()), stamp_of(rec)
+        since, last = max(((d.get("at") or "", str(d["typed"] or "")) for d in ds), default=("", ""))
+        told = [last] + [x for x in seen.get(rid, ()) if x >= since]
+        if at > since and "." not in at and not any(max(stamp_of(o), o.get("signed_at") or "") >= at for o in ps):
+            told.append(at)
+        told += [o["prev"] for o in ps if (o.get("prev") or "") > since and "." not in o["prev"]
+                 and (o.get("marks") or {}).get("prev") != "-" + o["prev"]
+                 and not signing(o["prev"], [x for x in ps if x is not o])]
+        out[rid] = max(told), max(told + [o.get("signed_at") or "" for o in ps]
+                                  + [d.get("at") or "" for d in ds if d.get("to")])
+    return out
+
+
+def join_stamp(at):
+    """A stamp just after `at` that no save gives: a fraction of a second more."""
+    m = re.fullmatch(r"(.*)\.(\d+)", at)
+    head = m.group(1) if m else at if "T" in at else (at or "2000-01-01") + "T00:00:00"
+    return f"{head}.{int(m.group(2)) + 1 if m else 1:03}"
+
+
+def rest_id(oid):
+    """The id of what waits on after proposal `oid` was signed on one machine and
+    added to on the other: made from it, so that both machines make the same."""
+    return oid[:17] + hashlib.sha1(oid.encode("utf-8")).hexdigest()[:6]
+
+
+def same_proposal(a, b):
+    """Whether one of the two ids is the other, or of what waited on after it."""
+    for x, y in ((a, b), (b, a)):
+        for _ in range(8):
+            if x == y:
+                return True
+            x = rest_id(x)
+    return False
+
+
+def proposes(o, k, at=""):
+    """Whether proposal `o` gave the record its field `k`, at `at` or later. One
+    the record was born with (no `prev`) gave it every field."""
+    return (k in o["changed"] or not o.get("prev")) and proposed_at(o, k) >= at
+
+
+def brings(o, k):
+    """Whether proposal `o` stands for link `k` ([type, id]): it brought it, and
+    it was neither gone when `o` was signed nor signed by other means."""
+    return k in (o.get("links") or ()) and bool(proposed_at(o, link_mark(k)))
+
+
+def proposed_fields(side, rid, but=()):
+    """{field: (when, id, the proposal)}: what proposals (`but` for some) gave a
+    record on one side (join_side), each field by the last that did, unless it
+    was typed over there since."""
+    rec, seen, out = side["recs"].get(rid) or {}, side["seen"].get(rid, ()), {}
+    for o in side["props"].get(rid, {}).values() if rec else ():
+        some = is_pending(o) and rec.get("observator")          # the record is signed: this waits for what it lists alone
+        for k in dict.fromkeys(o["changed"] + [k for k, v in rec.items() if not some and not _blank(v) and v is not False]):
+            at = proposed_at(o, k)
+            if o["id"] in but or k in OBS_IGNORED or k in ("links", "text") or not at or not proposes(o, k):
+                continue
+            if (k not in out or (at, o["id"]) > out[k][:2]) and not any(typed_at(x, k, rec.get(k)) > at for x in seen):
+                out[k] = at, o["id"], o
+    return out
+
+
+def proposal_form(o):
+    """Proposal `o`, made of two, in one form whichever of them came first."""
+    names, links = sorted(o["changed"], key=lambda k: (k in ("links", "text"), k)), sorted(o["links"], key=vault_text)
+    marks = o.get("marks") or {}
+    given = [k for k in names if k not in ("links", "text")] + [link_mark(k) for k in links] + ["prev"] * ("prev" in marks)
+    return {**{k: v for k, v in o.items() if k != "marks"}, "links": links, "changed": names,
+            "before": {k: o["before"][k] for k in names if k in o["before"]},
+            "marks": {k: marks.get(k) or proposed_at(o, k) for k in sorted(given)}}
+
+
+def add_proposal(o, more):
+    """Proposal `o` with what `more` brings besides."""
+    was, now = proposal_form(o)["marks"], proposal_form(more)["marks"]
+    late, first = sorted((more, o), key=lambda x: x.get("t") or "", reverse=True)
+
+    def last(k):                    # the later time; no part of what was signed when it is none in either
+        at = [m[k] for m in (was, now) if m.get(k)]
+        return "-" * (at != [] and all(t[:1] == "-" for t in at)) + max((t.lstrip("-") for t in at), default="")
+
+    return proposal_form(dict(
+        o, links=o["links"] + [k for k in more["links"] if k not in o["links"]],
+        changed=o["changed"] + [k for k in more["changed"] if k not in o["changed"]],
+        before={**late["before"], **first["before"]},           # the earliest value stays
+        marks={k: last(k) for k in {**was, **now}},
+        t=min(o.get("t") or "", more.get("t") or ""), updated_at=max(stamp_of(o), stamp_of(more)),
+        prev=max(o["prev"], more.get("prev") or "") if o.get("prev") else ""))
+
+
+def lost_fields(o, names):
+    """Signed proposal `o`, saying of these fields that they are no part of what
+    is signed: the join kept another value, though it is not a later one."""
+    marks = o.get("marks") or {}
+    o = proposal_form(o) if isinstance(o.get("links"), list) else dict(
+        o, marks={**marks, **{k: marks.get(k) or proposed_at(o, k) for k in names}})
+    mark_void(o, names)
+    return o
+
+
+def join_side(data):
+    """One of the two vaults as join_record reads it, by record."""
+    side = {"recs": by_id(data), "links": {}, "props": {}, "seen": {}, "obs": {}, "typed": {}, "acted": {}, "dead": {},
+            "ended": {}}
+    for coll in COLLS:
+        for r in data[coll]:
+            side["typed"][r["id"]], side["acted"][r["id"]] = r.pop("_typed", ""), r.pop("_acted", "")
+    for e in data["edges"]:
+        side["links"].setdefault(e["from"], []).append(e)
+    for o in data["observations"]:
+        side["obs"][o["id"]] = o
+        for rid in (o.get("targets") or ())[:1]:
+            if o.get("kind") == "proponho":
+                side["props"].setdefault(rid, {})[o["id"]] = o
+                o["changed"] = [k for k in o["changed"] if isinstance(k, str)]          # a malformed one must not stop the join
+                if isinstance(o.get("links"), list):
+                    o["links"] = [k for k in o["links"] if isinstance(k, list) and len(k) == 2]
+                    for k in [k for k in o.get("marks") or () if " " in k]:         # an older program renames a link's end, not its mark
+                        rel, to = k.split(" ", 1)
+                        if canon(data, to, True) != to:
+                            o["marks"].setdefault(link_mark((rel, canon(data, to, True))), o["marks"].pop(k))
+                            o["marks"] = dict(sorted(o["marks"].items()))
+            elif o.get("auto") and o.get("kind") != "alinho":
+                side["seen"].setdefault(rid, []).append(o)
+    went = went_map(data)
+    for d in data["deleted"]:
+        if d.get("id") and d["id"] not in went:         # deleted, neither renamed nor joined into another
+            side["dead"][d["id"]] = max(side["dead"].get(d["id"], ""), d.get("at") or "")
+        if d.get("id") and d["id"] not in side["obs"]:
+            side["ended"][d["id"]] = d                  # of a proposal: nothing of it waited, or it went on in another
+    return side
+
+
+def join_record(rid, one, two):
+    """The two versions of a record (join_side) made one: (the record, its links,
+    {id: its proposal, or observation of what was typed}, [tombstones of its
+    proposals that are no more]). A side may have these alone: it deleted the
+    record."""
+    key = lambda e: [e.get("rel"), e.get("to")]
+    same = lambda x, y: x == y or all(_blank(v) or v is False for v in (x, y))
+    rank = lambda s: (s["typed"].get(rid, ""), stamp_of(s["recs"].get(rid) or {}),
+                      vault_text([s[k].get(rid) for k in ("recs", "links", "props", "seen")]))
+    a, b = sorted((one, two), key=rank, reverse=True)       # a wins: the last typed in, or else the last saved
+
+    def listed(o, s):               # one of before proposals listed their links: it brought every unsigned one
+        return o if not is_pending(o) or isinstance(o.get("links"), list) else dict(
+            o, links=[key(e) for e in s["links"].get(rid, ()) if not e.get("observator")])
+
+    (ra, la, pa), (rb, lb, pb) = ((s["recs"].get(rid) or {}, s["links"].get(rid, []),
+                                   {pid: listed(o, s) for pid, o in s["props"].get(rid, {}).items()}) for s in (a, b))
+    typed = bool(rb) and rank(a)[0] > rank(b)[0]            # someone typed in a since
+    # b's proposals that ended in a, with nothing left of them that waited
+    past = {pid for pid, o in pb.items() if is_pending(o) and stamp_of(o) <= (a["ended"].get(pid) or {}).get("at", "")}
+
+    def knew(o, k):                 # whether a had link `k` of b's proposal `o`, and took it away
+        at = proposed_at(o, link_mark(k))
+        return any(k in (d.get("links") or ()) and at <= (d.get("at") or "") and same_proposal(o["id"], pid)
+                   for pid, d in a["ended"].items()) or any(
+            k in (x.get("links") or ()) and (at == t or at <= t and same_proposal(o["id"], x["id"]))     # (at one time: it went on in x)
+            for x in pa.values() for t in [proposed_at(x, link_mark(k), True)])
+
+    # ---- links: a's, and those that b's proposals brought and a never had. When someone typed in a since, what was
+    # typed in b went with the version that lost, its links too; a signature there still counts (below)
+    links, came, goes, had, there = [dict(e) for e in la], [], [], [key(e) for e in la], [key(e) for e in lb]
+    for e in lb if rb else ():
+        if key(e) in had:
+            for x in links:
+                if key(x) == key(e) and e.get("observator") and not x.get("observator") and not typed:
+                    x.update(e)                             # its words too: they were signed
+        elif e["to"] in a["dead"] or any(                   # (deleted here, and back)
+                brings(o, key(e)) and pid not in past and not knew(o, key(e))
+                and not (typed and is_pending(o) and e.get("observator")) for pid, o in pb.items()):    # (typed there since)
+            came.append(dict(e))
+    if coll_of(rid) == "sources":                           # one domain, of two that came apart
+        def shelf(es, ps, other):
+            es = [e for e in es if e.get("rel") == "in_domain" and key(e) not in other]
+            return es, any(e.get("observator") for e in es), max((      # "~": it was typed
+                proposed_at(o, link_mark(key(e))) for o in ps.values() for e in es if brings(o, key(e))), default="~")
+        (mine, sa, t), (theirs, sb, u) = shelf(links, pa, there), shelf(came, pb, had)
+        if mine and theirs and "~" in (t, u):
+            goes = theirs if sa and sb else []
+        elif mine and theirs:                               # the later proposed; a signed one goes for a signed one alone
+            goes = (theirs if sa or not sb else []) if t >= u else mine if sb or not sa else []
+    links = [e for e in links + came if e not in goes]
+    signed = sorted(((o.get("signed_at") or "", o["id"], i) for i, ps in enumerate((pa, pb))
+                     for o in ps.values() if not is_pending(o)))
+    waits = [[o for o in pa.values() if is_pending(o)],
+             [o if pid not in past else dict(o, links=[k for k in o["links"] if k[1] in a["dead"]])     # a link may lead to a record that is back
+              for pid, o in pb.items() if is_pending(o)]]
+
+    def signature(k):               # whose, of the last proposal that brought link `k` and was signed with it, and the side; or ("", 0)
+        m, by, still = link_mark(k), [[], []], [any(key(e) == k and e.get("observator") for e in es) for es in (la, lb)]
+        for at, pid, i in signed:
+            o, x = (pa, pb)[i][pid], (pb, pa)[i].get(pid)
+            if brings(o, k) or still[i] and not isinstance(o.get("links"), list) and x and is_pending(x) and brings(x, k):
+                by[i].append((at, pid, i, proposed_at(o, m) if "marks" in o else at, o))        # (without marks it does not say)
+
+        def stands(x, pid):         # whether x, that waits in a, is proposal `pid`, or what waited of it, or took it in there
+            for _ in range(8):
+                if same_proposal(x["id"], pid):
+                    return True
+                pid = (a["ended"].get(pid) or {}).get("into") or pid
+            return False
+
+        def parted(x):              # whether x, that waits in a, brought it on its own: a did not take away what was signed in b
+            since, pid = max(((since, pid) for _, pid, _, since, _ in by[1]), default=("", ""))
+            return still[1] and by[1] and not (
+                any(k in (d.get("links") or ()) and since <= (d.get("at") or "") and same_proposal(pid, tid) and not stands(x, tid)
+                    for tid, d in a["ended"].items())
+                or any(k in (y.get("links") or ()) and (since == t or since <= t and same_proposal(pid, y["id"]))
+                       for y in pa.values() if not is_pending(y) for t in [proposed_at(y, m, True)])
+                or stands(x, pid) and any((y.get("t") or "") <= proposed_at(x, m) and since <= typed_at(y, "links", "any", True)
+                                          for y in a["seen"].get(rid, ())))         # (it may have, between the two times)
+
+        for i in (0, 1):            # it stands though the link went from there since, or its record did; not when it waits there
+            for x in waits[i]:      # again, nor when it was brought on the other side since
+                by[i] = [] if brings(x, k) else by[i]
+            for x in waits[1 - i]:
+                if brings(x, k) and not any(at == since or i and still[1] and at <= since
+                                            for at in [proposed_at(x, m)] for *_, since, _ in by[i]) and not (i and parted(x)):
+                    by[i] = []
+        _, _, i, _, o = max(by[0] + by[1], key=lambda t: t[:3], default=("", "", 0, "", {}))
+        return o.get("observator") or "", i
+
+    for n, e in enumerate(links):
+        k, (who, i) = key(e), ("", 0) if e.get("observator") else signature(key(e))
+        theirs = next((x for x in lb if i and key(x) == k and x.get("observator")), None)
+        if who and theirs and dict(theirs, observator="") != dict(e, observator=""):
+            # other words there: those were signed; but when its links were typed in here since, these may be someone's, and wait
+            at = max((proposed_at(x, link_mark(k)) for x in waits[0] if brings(x, k)), default="")
+            if not any(typed_at(y, "links", "any", True) >= at for y in a["seen"].get(rid, ())):
+                links[n] = dict(theirs)
+        elif who:
+            e["observator"] = who
+    loose = [key(e) for e in links if not e.get("observator")]
+    before = obs_elide(format_edges(                        # all but what waits: what a proposal found, for its card
+        [e for e in links if e.get("observator") or not any(brings(x, key(e)) for x in waits[0] + waits[1])]))
+
+    # ---- fields: a's, but for those proposed in b later, which a did not know and did not type in
+    new, fa, fb = dict(ra), proposed_fields(a, rid), proposed_fields(b, rid, past)
+
+    def stays(k, at, o):
+        if any(same_proposal(o["id"], x["id"]) and proposes(x, k, at) for x in pa.values()):
+            return True
+        if k in fa:
+            return fa[k][0] >= at
+        # typed in a, and b did not know
+        return any(typed_at(x, k, ra.get(k), True) > typed_at(b["obs"].get(x["id"]) or {"lost": True}, k, ra.get(k), True)
+                   for x in a["seen"].get(rid, ()))
+
+    took = [k for k, (at, _, o) in fb.items() if not same(ra.get(k), rb.get(k)) and not stays(k, at, o)]
+    for k in took:
+        new[k] = rb.get(k)
+        if k not in rb:
+            del new[k]
+    new["observator"] = ra.get("observator") or rb.get("observator") or (
+        "" if rb else max([pb[pid].get("observator") or "" for _, pid, i in signed if i], default=""))  # signed there, and then deleted
+
+    # what was signed in b, and is no part of the record: another value stays, though it was not given later
+    for pid, o in pb.items():
+        lost = [k for k in o["changed"] if k not in took + ["links", "text"] and not same(ra.get(k), rb.get(k)) and proposes(o, k) and (
+            proposed_at(o, k) > fa[k][0] if k in fa else proposed_at(o, k) >= max(
+                (typed_at(x, k, ra.get(k)) for x in a["seen"].get(rid, ())), default=""))] if not is_pending(o) else []
+        pb[pid] = lost_fields(o, lost) if lost else o
+
+    # ---- proposals: signed on either side is signed, and one alone waits
+    here = [max(s[k].get(rid, "") for s in (a, b)) for k in ("typed", "acted")]
+
+    def rest(o, s, seal=None):
+        """What of pending proposal `o`, of side `s`, waits on top of the other
+        side's version (`seal`: its signed copy there), or None."""
+        was = {}
+        born = not o.get("prev") and not typed and not new["observator"] and any(not x.get("prev") for x in pa.values())
+        over = s is a or bool(seal) or typed or not o.get("prev") and not born
+        value = lambda k, v: obs_elide("" if v is None else v) if obs_value_kept(k, v or "") else None
+        for k, (at, oid, _) in (fa if s is a else fb).items():
+            if oid != o["id"] or born and k not in o["changed"]:
+                continue
+            theirs, r, mine = (fb, rb, pa) if s is a else (fa, ra, pb)
+            p = theirs[k][2] if k in theirs and is_pending(theirs[k][2]) else None      # one that waits on the other side
+            alike, done = same(ra.get(k), rb.get(k)), bool(seal) and proposes(seal, k, at)
+            holds = k in took if s is b else not alike and k not in took and not done   # `o`'s value is the one that stays
+            if p and (holds or alike and not done):     # what was before that one, unless that one was signed on this side
+                was[k] = p["before"][k] if k in p["before"] and not (
+                    p["id"] in mine and not is_pending(mine[p["id"]])) else o["before"].get(k, "")
+            elif holds:
+                was[k] = value(k, r.get(k)) if r else o["before"].get(k, "")
+        keys = [k for k in o["links"] if not seal or k in loose or k not in (seal.get("links") or ())]
+        if not was and not any(k in loose for k in keys):
+            return None
+        if any(k in loose for k in keys) and not born:
+            was["links"] = o["before"]["links"] if not over and "links" in o["before"] else before
+        found = max(o.get("prev") or "", here[0]) or here[1] or stamp_of(ra or rb) if over else o.get("prev") or ""
+        return proposal_form(dict(o, links=keys, changed=list(was), before=was, prev=found))
+
+    def both(o, more):              # one of the two; when `more` brings nothing new, on top of what it was
+        if all(k in o[part] for part in ("links", "changed") for k in more[part]):
+            more = dict(more, prev=(pb.get(more["id"]) or pa.get(more["id"]) or more).get("prev"))
+        # one the record was born with, and which an older join left waiting though the record is signed
+        return add_proposal(o if o.get("prev") or not new["observator"] else dict(o, prev=more.get("prev") or ""), more)
+
+    def end(pid, **into):           # the tombstone of one of which nothing waits: what it had, for `knew`
+        its = [p[pid] for p in (pa, pb) if pid in p]
+        return {"id": pid, "at": max(map(stamp_of, its)), "name": f"→ {rid}",
+                "links": [list(k) for k in dict.fromkeys(tuple(k) for o in its for k in o.get("links") or ())], **into}
+
+    out, wait, dead = {}, [], []
+    for pid in sorted({*pa, *pb}):
+        x, y, more = pa.get(pid), pb.get(pid), None
+        if y is None or x == y:
+            if is_pending(x) and not x.get("prev") and rb.get("observator") and not ra.get("observator"):
+                x = rest(x, a)              # the record was born with it here, and signed there by another's
+        elif x is None:
+            if pid in past:                 # but a link of it may lead to a record that is back
+                y = dict(y, links=[k for k in y["links"] if k in loose and k[1] in a["dead"]])
+            x = rest(y, b) if is_pending(y) else y
+        elif is_pending(x) and is_pending(y):
+            x = both(x, rest(y, b) or dict(y, links=[], changed=[], before={}))
+        elif is_pending(x):
+            x, more = y, rest(x, a, y)
+        elif is_pending(y):
+            more = rest(y, b, x)
+        else:
+            last = max(x, y, key=lambda o: (o.get("signed_at") or "", stamp_of(o), vault_text(o)))
+            x = dict(add_proposal(x, y) if all(isinstance(o.get("links"), list) for o in (x, y)) else last,
+                     **{k: last.get(k) for k in ("observator", "signed_at", "updated_at")})
+        if x is None:                       # nothing of it waits
+            dead += [end(pid)] if pid not in past else []
+        elif is_pending(x):
+            wait.append(x)
+        else:
+            out[pid] = x
+        if more:
+            nid = rest_id(pid)
+            while nid in pa or nid in pb:
+                nid = rest_id(nid)
+            wait.append(dict(more, id=nid, t=stamp_of(more)))
+    wait.sort(key=lambda o: (o["id"] not in pa and o["id"] not in pb, o.get("t") or "", o["id"]))
+    for o in wait[1:]:
+        wait[0] = both(wait[0], o)
+        if o["id"] in pa or o["id"] in pb:
+            dead.append(end(o["id"], into=wait[0]["id"]))
+    for o in wait[:1]:                      # but for what a signature on the other side covers
+        done = [k for k in o["changed"] if k != "links" and any(
+            (k in x["changed"] or same_proposal(x["id"], o["id"])) and proposes(x, k, proposed_at(o, k)) for x in out.values())]
+        if done:
+            o = proposal_form(dict(o, changed=[k for k in o["changed"] if k not in done]))
+        done = [k for k in o["links"] if k not in loose and k in map(key, links) and brings(o, k)]
+        if done:
+            o = proposal_form(o)
+            mark_void(o, map(link_mark, done))
+        if any(k in loose for k in o["links"]) or any(k != "links" for k in o["changed"]) \
+                or not o.get("prev") and not new["observator"]:
+            out[o["id"]] = o
+        elif o["id"] in pa or o["id"] in pb:
+            dead.append(end(o["id"]))
+
+    # ---- the observations of what was typed: a's; one that a had not is of a version that lost, and says so
+    out.update({x["id"]: x for x in a["seen"].get(rid, ())})
+    alike = ra == rb and sorted(map(vault_text, la)) == sorted(map(vault_text, lb))         # none lost
+    for x in b["seen"].get(rid, ()):
+        if x["id"] not in a["obs"]:
+            out[x["id"]] = x if alike else dict(x, lost=True)
+        elif alike:
+            out[x["id"]] = max(x, a["obs"][x["id"]], key=lambda o: (bool(o.get("lost")), stamp_of(o), vault_text(o)))
+
+    # ---- the stamp: the later one, and a fraction more when that version said something else, so that
+    # neither a card open on it saves over what came, nor does the join pass for typing. The number: the
+    # higher, which one of the two got when it was found to be another record's (register_new)
+    stamps = ("updated", "updated_at")
+    says = lambda r, es: ({k: v for k, v in r.items() if k not in stamps + JOIN_NUMBERS}, sorted(map(vault_text, es)))
+    late = [(r, es) for r, es in ((ra, la), (rb, lb)) if r and stamp_of(r) == max(stamp_of(ra), stamp_of(rb))]
+    number = lambda r: r["reg_n"] if isinstance(r.get("reg_n"), int) else 0
+    last = max((r for r in (ra, rb) if r), key=lambda r: (number(r), vault_text([r.get(k) for k in JOIN_NUMBERS])))
+    for k, r in [(k, late[0][0]) for k in stamps] + [(k, last) for k in JOIN_NUMBERS]:
+        new[k] = r.get(k)
+        if k not in r:
+            del new[k]
+    if any(says(*x) != says(new, links) for x in late):
+        new["updated_at"] = join_stamp(stamp_of(new))
+    return new, links, out, dead
+
+
+def join_names(base, other):
+    """One id for each record in both vaults: what a machine renamed goes by its
+    new id in the other's version too. Renamed on both, each to another id, the
+    later one holds. A deletion follows the record to the id it got there. Two
+    records stay two: an older join may have left both of a double rename."""
+    names = lambda data: {o: canon(data, o, True) for o in went_map(data, True)}
+    ours, theirs = names(base), names(other)
+    one, two = by_id(base), by_id(other)
+    for x, y in sorted({(ours[o], theirs[o]) for o in ours.keys() & theirs.keys() if ours[o] != theirs[o]}):
+        if x in theirs or y in ours or x in two or y in one:
+            continue                    # one of them only went on from the other's id, or has both
+        last = []
+        for side, rid in ((base, x), (other, y)):
+            went = went_map(side, True)
+            last.append(max((d for d in side["deleted"] if went.get(d.get("id")) == rid), key=lambda d: d.get("at") or ""))
+        later = ((last[1].get("at") or "", y) > (last[0].get("at") or "", x))
+        side, old, new = (base, x, y) if later else (other, y, x)
+        repoint(side, old, new)
+        side["deleted"] = side["deleted"] + [dict(last[later], id=old)] + [
+            dict(d, id=new) for d in side["deleted"] if d.get("id") == old and not d.get("to")]
+    for side, knows in ((base, other), (other, base)):
+        mine, known, went = names(side), names(knows), went_map(knows, True)
+        named, live = strings_in({k: v for k, v in side.items() if k != "deleted"}), by_id(side)
+        for old, new in known.items():
+            if old != new and old not in mine and old in named and not (old in live and new in live):
+                repoint(side, old, new)
+                live = by_id(side)
+        dead = {d.get("id") for d in side["deleted"]}
+        side["deleted"] = side["deleted"] + [dict(d) for d in knows["deleted"] if d.get("id") in went and d["id"] not in dead]
+        went = went_map(side)
+        side["deleted"] = side["deleted"] + [dict(d, id=known[d["id"]]) for d in side["deleted"]
+                                             if d.get("id") in known and d["id"] not in went]
+
+
+def join_back(side, knows):
+    """A record that `knows` joined into another is back when someone wrote in it
+    on `side` since (merge_known): the links that led to it there lead to it
+    again, and so say the proposals."""
+    idx, live, key = by_id(side), by_id(knows), lambda e: (e["from"], e["rel"], e["to"])
+    back = {d["id"]: canon(knows, d["id"]) for d in knows["deleted"] if d.get("into") and d["id"] in idx and d["id"] not in live}
+    if not back:
+        return
+    here, there, turn = set(map(key, knows["edges"])), set(map(key, side["edges"])), {}
+    for rid, rel, to in sorted(there):
+        k = rid, rel, back.get(to)
+        if k in here and k not in there and (rid, rel, to) not in here:
+            turn.setdefault(k, []).append(to)
+    knows["edges"] = [dict(e, to=to) for e in knows["edges"] for to in turn.get(key(e), [e["to"]])]
+    for o in knows["observations"]:
+        if o.get("kind") == "proponho" and isinstance(o.get("links"), list) and o["targets"]:
+            o["links"] = [[k[0], to] for k in o["links"] for to in turn.get((o["targets"][0], *k), [k[1]])]
+
+
+def join_buried(side, knows):
+    """The skills, link types and observations that the other machine deleted
+    since go from `side`. Not a proposal that waits: it ended there, with
+    nothing left of it, but here something may be (join_record); one that became
+    part of another there goes by that one's id. Returns what went, [(coll, id,
+    name)]."""
+    gone, tombs, ended = [], {d.get("id"): d.get("at") or "" for d in knows["deleted"]}, {d.get("id") for d in side["deleted"]}
+    for coll in SATELLITES:
+        there, mine, rows = {r.get("id") for r in knows[coll]}, {r.get("id") for r in side[coll]}, []
+        for r in side[coll]:
+            rid = r.get("id")
+            if rid in tombs and rid not in there:
+                if stamp_of(r) <= tombs[rid] and not is_pending(r):
+                    gone.append((coll, rid, r.get("name", "")))
+                    continue
+                if coll == "observations" and canon(knows, rid) not in mine | ended:
+                    r = dict(r, id=canon(knows, rid))
+            rows.append(r)
+        side[coll] = rows
+    return gone
+
+
+def join_tombstones(rows, live):
+    """One tombstone for each id that is not `live`: the newest of those that
+    lead to a record still there, or else of those of a new id, or of all."""
+    order = lambda d: (d.get("at") or "", vault_text(d))
+    to, by, step = lambda d: d.get("to") or d.get("into"), {}, {}
+    for d in rows:
+        if d.get("id") and d["id"] not in live:
+            by.setdefault(d["id"], []).append(d)
+    for rid, ds in by.items():
+        step[rid] = to(max((d for d in ds if to(d)), key=order, default={}))
+
+    def leads(rid):
+        seen = set()
+        while rid in step and rid not in seen:
+            seen.add(rid)
+            rid = step[rid]
+        return rid in live
+
+    return [dict(max(ds, key=lambda d: (leads(to(d)), bool(d.get("to")), *order(d)))) for ds in by.values()]
+
+
+def join_typed(data, want):
+    """What last_typed says of a record after a join is what it said of the two
+    versions, the later: a stamp that nothing explains any more becomes a
+    join's, or its proposal says that nobody typed then (`marks`); and what was
+    typed and nothing shows any more is said (`typed`) by the tombstone that
+    hides it, or by the record's last observation."""
+    off = dict(want)
+    while off:
+        told, idx, went, own = last_typed(data), by_id(data), {}, {}
+        off = {rid: idx[rid] for rid in off if rid in idx and told[rid][0] != want[rid]}
+        for d in data["deleted"] if off else ():
+            to = d.get("to") or d.get("into")
+            if to and canon(data, to, True) in off:
+                went.setdefault(canon(data, to, True), []).append(d)
+        for o in data["observations"] if off else ():
+            for rid in (o.get("targets") or ())[:1] if o.get("auto") and o.get("kind") != "alinho" and not o.get("lost") else ():
+                own.setdefault(rid, []).append(o)
+        for rid, r in list(off.items()):
+            now, at = told[rid][0], want[rid]
+            if now > at and now == stamp_of(r):
+                r["updated_at"] = join_stamp(now)
+                continue
+            odd = [o for o in own.get(rid, ()) if now > at and o.get("kind") == "proponho" and o.get("prev") == now
+                   and obs_marks(o).get("prev") != "-" + now]
+            for o in odd:
+                o.update(proposal_form(o) if isinstance(o.get("links"), list) else {})
+                o["marks"] = dict(sorted({**o["marks"], "prev": "-" + now}.items()))
+            tomb = max(went.get(rid, ()), key=lambda d: (d.get("at") or "", d["id"]), default=None)
+            last = max(own.get(rid, ()), key=lambda o: (o["kind"] != "proponho", stamp_of(o), o["id"]), default=None)
+            if odd:
+                continue
+            if tomb and (tomb.get("at") or "") >= max(now, at) and tomb.get("typed") != at:
+                tomb["typed"] = at
+            elif now < at and last and last.get("typed") != at:
+                marks = last.pop("marks", None)
+                last.update({"typed": at} if marks is None else {"typed": at, "marks": marks})     # in one order
+            else:
+                del off[rid]            # nothing more to say
+
 
 def merge_vault(base, other):
-    """Merges `other` into `base`, record by record. Returns a report.
-
-    Rule: the newer timestamp wins. A record that exists on one side only gets
-    in -- unless the other side has a tombstone newer than it (it was deleted
-    after being created). Links follow the source record that won."""
-    report = {"added": [], "replaced": [], "kept": 0, "skipped_deleted": []}
-    # renames on either side first: an old id that comes from the other machine
-    # is repointed to its new one, never brought back as a record of its own
-    mine, theirs, live = dict(went_map(base)), dict(went_map(other)), set(by_id(base))
-    here = {o: canon(other, o) for o in theirs if o not in mine and o in live}
-    if here:
-        rename_many(base, here)
-    named = strings_in({k: v for k, v in other.items() if k != "deleted"})
-    there = {o: canon(base, o) for o in went_map(base) if o in named}
-    for o, n in there.items():
-        if o != n:
-            repoint(other, o, n)
-    tomb_base = {d["id"]: d.get("at", "") for d in base.get("deleted", [])}
-    tomb_other = {d["id"]: d.get("at", "") for d in other.get("deleted", [])}
-    winners_from_other = set()
-
-    for coll in COLLS + SATELLITES:
-        base.setdefault(coll, [])
-        idx = {r["id"]: i for i, r in enumerate(base[coll])}
-        for rec in other.get(coll, []):
-            rid = rec.get("id")
-            if not rid:
+    """Joins `other`, another machine's version, into `base` (see above), and
+    changes both. Returns a report: records `added`, `replaced` (changed here),
+    `kept` (a count) and `skipped_deleted`, [(coll, id, name)]; `unlinked`, the
+    links that went with a deleted record, [(id, type, id, name, name)], but for
+    those that the deletion itself had taken there."""
+    report = {"added": [], "replaced": [], "kept": 0, "skipped_deleted": [], "unlinked": []}
+    for data in (base, other):
+        for coll in COLLS + SATELLITES:
+            data.setdefault(coll, [])
+        idx = by_id(data)
+        for rid, (typed, acted) in last_typed(data).items():
+            idx[rid].update(_typed=typed, _acted=acted)     # they follow the record; join_side takes them out
+    join_names(base, other)
+    gone = merge_known(other, base, copy=True)              # joined into another on either side (# ---- merge)
+    gone += merge_known(base, other)
+    join_back(base, other)
+    join_back(other, base)
+    report["skipped_deleted"] += dict.fromkeys(gone + join_buried(base, other) + join_buried(other, base))
+    one, two = join_side(base), join_side(other)
+    dead = {rid for s, o in ((one, two), (two, one)) for rid in s["recs"]
+            if rid not in o["recs"] and rid in o["dead"] and s["acted"][rid] <= o["dead"][rid]}
+    recs = {**two["recs"], **one["recs"]}
+    dead |= {rid for s in (one, two) for rid in s["dead"] if rid not in recs}       # a link to it may be left from before
+    sources = [recs[rid] for rid in sorted(recs, reverse=True) if coll_of(rid) == "sources" and rid not in dead]
+    relink_sources(base, sources)
+    relink_sources(other, sources)
+    cut, called = set(), {d["id"]: d.get("name") or "" for data in (other, base) for d in data["deleted"] if d.get("id")}
+    for s in (one, two):
+        for rid, es in s["links"].items():
+            if not any(e["to"] in dead for e in es):
                 continue
-            if rid in idx:
-                mine = base[coll][idx[rid]]
-                if stamp_of(rec) > stamp_of(mine):
-                    base[coll][idx[rid]] = rec
-                    winners_from_other.add(rid)
-                    report["replaced"].append((coll, rid, rec.get("name", "")))
-                else:
-                    report["kept"] += 1
-            else:
-                if rid in tomb_base and tomb_base[rid] >= stamp_of(rec):
-                    report["skipped_deleted"].append((coll, rid, rec.get("name", "")))
-                    continue
-                base[coll].append(rec)
-                winners_from_other.add(rid)
-                report["added"].append((coll, rid, rec.get("name", "")))
-        # tombstones from the other side delete here what was created before them
-        # (looked up by id: each deletion moves the positions of what follows)
-        here, dead = {r.get("id"): r for r in base[coll]}, set()
-        for rid, at in tomb_other.items():
-            mine = here.get(rid)
-            if mine is not None and rid not in winners_from_other and at > stamp_of(mine):
-                dead.add(rid)
-                report["skipped_deleted"].append((coll, rid, mine.get("name", "")))
-        if dead:
-            base[coll] = [r for r in base[coll] if r.get("id") not in dead]
-    if winners_from_other:
-        base["edges"] = [a for a in base["edges"]
-                         if a["from"] not in winners_from_other]
-        base["edges"] += [a for a in other.get("edges", [])
-                          if a["from"] in winners_from_other]
+            s["links"][rid] = [e for e in es if e["to"] not in dead]
+            cut.add(rid)
+            if rid in recs and rid not in dead:
+                apart = stamp_of(one["recs"].get(rid) or {}) != stamp_of(two["recs"].get(rid) or {})
+                report["unlinked"] += [(rid, e["rel"], e["to"], label_any(recs[rid], base),
+                                        label_any(recs[e["to"]], base) if e["to"] in recs else called[e["to"]] or e["to"])
+                                       for e in es if e["to"] in dead and (apart or e["to"] in s["dead"])]
+    report["unlinked"] = list(dict.fromkeys(report["unlinked"]))
+    links, props, tombs = {}, {}, []
+    for coll in COLLS:
+        mine, rows = {r["id"] for r in base[coll]}, []
+        for new in base[coll] + [r for r in other[coll] if r.get("id") and r["id"] not in mine]:
+            rid = new["id"]
+            if rid in dead:
+                report["skipped_deleted"].append((coll, rid, new.get("name", "")))
+                continue
+            here, there = ([s["recs"].get(rid), s["links"].get(rid, []), s["props"].get(rid, {}), s["seen"].get(rid, [])]
+                           for s in (one, two))
+            links[rid], pend = (here if here[0] else there)[1], {**here[2], **there[2]}
+            # on both, and not alike; or deleted on one, which had other observations of it; or a proposal's link went
+            differ = here != there if here[0] and there[0] else any((there if here[0] else here)[2:]) and here[2:] != there[2:]
+            if differ or sum(map(is_pending, pend.values())) > (0 if rid in cut else 1):
+                new, links[rid], out, more = join_record(rid, one, two)
+                props.update({**dict.fromkeys(pend), **out})
+                tombs += more
+            rows.append(new)
+            if not here[0]:
+                report["added"].append((coll, rid, new.get("name", "")))
+            elif new != here[0] or links[rid] != here[1]:
+                report["replaced"].append((coll, rid, new.get("name", "")))
+            elif there[0]:
+                report["kept"] += 1
+        base[coll] = rows
+    newer = lambda r: (not is_pending(r), stamp_of(r), vault_text(r))       # (the proposal of a deleted record: signed stays signed)
+    rows = {}
+    for e in base["edges"]:
+        if e["from"] not in dead and e["to"] not in dead:
+            rows.setdefault(e["from"], []).append(e)
+    base["edges"] = [e for es in {**rows, **links}.values() for e in es]
+    for coll in SATELLITES:
+        was, there, rows = {r["id"]: r for r in base[coll]}, {r.get("id") for r in other[coll]}, {}
+        for r in base[coll] + [r for r in other[coll] if r.get("id")]:
+            x = rows.setdefault(r["id"], r)
+            if r != x and newer(r) > newer(x):
+                rows[r["id"]] = r
+        if coll == "observations":
+            rows = {k: o for k, o in {**rows, **props}.items() if o is not None}
+        for rid, r in rows.items():
+            if rid not in was or r != was[rid]:
+                report["replaced" if rid in was else "added"].append((coll, rid, r.get("name", "")))
+            elif rid in there:
+                report["kept"] += 1
+        base[coll] = list(rows.values())
     # Peritia's settings (parameters, order of the domains): the newer wins
     mine, theirs = base.get("peritia") or {}, other.get("peritia") or {}
-    if theirs and (theirs.get("updated_at") or "") > (mine.get("updated_at") or ""):
+    if theirs and theirs != mine and (theirs.get("updated_at") or "", vault_text(theirs)) > (
+            mine.get("updated_at") or "", vault_text(mine)):
         base["peritia"] = theirs
         report["replaced"].append(("peritia", "peritia", "Peritia"))
-    # tombstones: union, the newest per id
-    tombs = {}
-    for d in base.get("deleted", []) + other.get("deleted", []):
-        if d.get("id") and d.get("at", "") >= tombs.get(d["id"], {}).get("at", ""):
-            tombs[d["id"]] = d
-    live = set(by_id(base)) | {k.get("id") for coll in SATELLITES for k in base.get(coll, [])}
-    base["deleted"] = [d for d in tombs.values() if d["id"] not in live]
+    base["deleted"] = join_tombstones(base["deleted"] + other["deleted"] + tombs,
+                                      set(by_id(base)) | {r["id"] for coll in SATELLITES for r in base[coll]})
+    # renamed on one machine and deleted or joined on the other: one number, once
+    numbers = {(r.get("reg"), r.get("reg_n")) for coll in COLLS for r in base[coll]}
+    for d in sorted(base["deleted"], key=lambda d: d["id"]):
+        n = d.pop("reg", None), d.pop("reg_n", None)
+        if n[1] and n not in numbers:
+            d["reg"], d["reg_n"] = n
+            numbers.add(n)
+    join_typed(base, {rid: max(s["typed"].get(rid, "") for s in (one, two)) for rid in recs})
+    obs_forget()
     return report
 
 
-def relink_sources(data):
-    """A free-text SOURCE field that matches an existing source's `raw` is
-    repointed to that source. Runs after every merge, because the other machine
-    may have saved the text while this one already had the source."""
-    by_raw = {" ".join(s["raw"].split()): s["id"] for s in data.get("sources", [])
-              if s.get("raw")}
+def unlinked_text(x):
+    """One of a report's `unlinked`, as the lists of what was joined show it."""
+    rid, rel, to, a, b = x
+    return f"{a} — {rel_label(rel)} — {b}  ({rid} -> {to}, " + tr("link to a deleted record") + ")"
+
+
+def log_joined(data, sides):
+    """The log lines of a join, [(op, coll, payload)]: whatever either of the two
+    versions, `sides`, did not have, or had otherwise. The log of each machine
+    says how its own came to be; after these lines both lead to `data`."""
+    gone, puts, idx = [], [], by_id(data)
+    tombs = {d.get("id"): d for d in data["deleted"]}
+    for coll in COLLS + SATELLITES:
+        now = {r["id"]: r for r in data[coll]}
+        was = [{r.get("id"): r for r in s.get(coll) or ()} for s in sides]
+        for rid in dict.fromkeys(k for w in was for k in w if k and k not in now):
+            d = tombs.get(rid) or {}
+            gone.append(("del", coll, {"id": rid, "name": d.get("name") or "",
+                                       **{k: d[k] for k in ("to", "into") if d.get(k)}}))
+        puts += [("put", coll, {"id": rid, "rec": {k: v for k, v in r.items() if not k.startswith("_")}})
+                 for rid, r in now.items() if any(w.get(rid) != r for w in was)]
+    if data.get("peritia") and any((s.get("peritia") or {}) != data["peritia"] for s in sides):
+        puts.append(("put", "peritia", {"id": "peritia", "rec": data["peritia"]}))
+
+    def by_from(v):
+        out = {}
+        for e in v.get("edges") or ():
+            out.setdefault(e["from"], []).append(e)
+        return out
+
+    now, was = by_from(data), [by_from(s) for s in sides]
+    return gone + puts + [("edges", "edges", {"id": rid, "edges": now.get(rid, [])}) for rid in idx
+                          if any(w.get(rid, []) != now.get(rid, []) for w in was)]
+
+
+def relink_sources(data, sources):
+    """A free-text SOURCE field that matches the `raw` of one of `sources` is
+    repointed to that source. Runs in every merge, on both versions, because
+    one machine may have saved the text while the other had the source."""
+    by_raw = {" ".join(s["raw"].split()): s["id"] for s in sources if s.get("raw")}
     n = 0
     for coll in ("people", "entries", "corpus", "res"):
         for r in data.get(coll, []):
@@ -6172,27 +6916,15 @@ def absorb_conflicts():
         if other is None:
             continue
         data = load_json()
+        sides = load_json(), marshal.loads(marshal.dumps(other))        # as they were: the join changes both
         report = merge_vault(data, other)
-        relink_sources(data)
         write_json(data)
         log_append("merge", "vault", {"file": path.name,
                                        "added": len(report["added"]),
                                        "replaced": len(report["replaced"])})
         # what the merge changed goes into the log as if typed here, so that
         # `replay` rebuilds the same state
-        idx = by_id(data)
-        side = {k.get("id"): k for coll in SATELLITES for k in data.get(coll, [])}
-        for coll, rid, _ in report["added"] + report["replaced"]:
-            if coll in SATELLITES and rid in side:
-                log_put(coll, side[rid])
-            elif coll == "peritia":
-                log_append("put", "peritia", {"id": "peritia", "rec": data.get("peritia")})
-            elif rid in idx:
-                log_put(coll, idx[rid])
-                log_edges(rid, edges_from(data, rid))
-        for coll, rid, name in report["skipped_deleted"]:
-            if rid not in idx and rid not in side:
-                log_del(coll, rid, name)
+        log_many(log_joined(data, sides))
         CONFLICT_DIR.mkdir(exist_ok=True)
         try:
             shutil.move(str(path), str(CONFLICT_DIR / path.name))
@@ -6218,6 +6950,8 @@ def describe_merge(reports):
                added=len(r["added"]), replaced=len(r["replaced"]))
         if r["skipped_deleted"]:
             b += tr(", {n} deleted", n=len(r["skipped_deleted"]))
+        if r["unlinked"]:
+            b += tr(", {n} link(s) to deleted records dropped", n=len(r["unlinked"]))
         bits.append(b)
     return " · ".join(bits)
 
@@ -6710,7 +7444,7 @@ def cmd_doctor_observe(rest):
 # through rename_record. The old id's tombstone and its `del` line say where
 # it went (`to`), so `history` follows a record across its renames. `set` is a
 # save_record with the fields typed, so it is observed and signed as a save in
-# the window.
+# the window. `propose` and `merge`, further down, keep the same guards.
 
 EDIT_BACKUP_AT = 50             # records touched: from here, a copy goes to _kustos_old/
 EDIT_FIXED = {"id", "kind", "rtype", "reg", "reg_n", "reg_origem", "reg_n_anterior",
@@ -6973,7 +7707,13 @@ def cmd_files(rest):
 
 def edit_report(before, data):
     """The doctor's errors the edit brought, against those the base had before."""
-    errors = [x for x in check(data)[0] if x not in before]
+    bare = lambda x: re.sub(r"^(\w+) \d+:", r"\1:", x)      # a link's number is its place in the list: it shifts
+    had, errors = [bare(x) for x in before], []
+    for x in check(data)[0]:
+        if bare(x) in had:
+            had.remove(bare(x))
+        else:
+            errors.append(x)
     for x in errors:
         print("  " + tr("ERROR") + "  ", x)
     print("  " + tr("doctor: {n} new error(s), {b} already there", n=len(errors), b=len(before)))
@@ -6984,8 +7724,10 @@ ID_IN_TEXT = r"(?<![A-Za-z0-9_]){}(?![A-Za-z0-9_])"
 
 
 def repoint(data, old, new):
-    """Everything that names `old` now names `new`. Returns ({coll: [records
-    changed]}, {from ids whose links changed}, [other places, as text])."""
+    """Everything that names `old` now names `new`; a list that named both names
+    it once. Returns ({coll: [records changed]}, {from ids whose links changed},
+    [other places, as text]). No stamp moves, for changing a code is not
+    observing again; every copy of the base comes to the same by itself."""
     changed, froms, places = {}, set(), []
     pat = re.compile(ID_IN_TEXT.format(re.escape(old)))
 
@@ -6999,10 +7741,13 @@ def repoint(data, old, new):
             if r.get("id") == old:
                 r["id"] = new
                 mark(coll, r)
-            for key in ("source", "observator", "institution"):
+            for key in ("source", "observator", "institution", "prescriber", "doctor"):
                 if r.get(key) == old:
                     r[key] = new
                     mark(coll, r)
+            if coll == "sources" and old in (r.get("authors") or []):
+                r["authors"] = list(dict.fromkeys(new if a == old else a for a in r["authors"]))
+                mark(coll, r)
             if coll == "res" and r.get("entries"):
                 for e in r["entries"]:
                     for key in ("text", "raw"):
@@ -7023,14 +7768,21 @@ def repoint(data, old, new):
     for o in data.get("observations", []):
         hit = False
         if old in (o.get("targets") or []):
-            o["targets"] = [new if t == old else t for t in o["targets"]]
+            o["targets"] = list(dict.fromkeys(new if t == old else t for t in o["targets"]))
             hit = True
-        for key in ("criterion", "observator"):
+        for key in ("criterion", "observator", "source"):
             if o.get(key) == old:
                 o[key] = new
                 hit = True
+        if isinstance(o.get("links"), list) and any(isinstance(k, list) and old in k[1:] for k in o["links"]):
+            keys = [[k[0]] + [new if x == old else x for x in k[1:]] if isinstance(k, list) and k else k
+                    for k in o["links"]]
+            o["links"] = [k for i, k in enumerate(keys) if k not in keys[:i]]
+            hit = True
+        if any(k.endswith(" " + old) for k in o.get("marks") or ()):
+            o["marks"] = dict(sorted((k[:-len(old)] + new if k.endswith(" " + old) else k, at) for k, at in o["marks"].items()))
+            hit = True
         if hit:
-            o["updated_at"] = NOW()
             mark("observations", o)
     for s in data.get("skills", []):
         hit = False
@@ -7039,7 +7791,11 @@ def repoint(data, old, new):
             hit = True
         for key in ("requires", "links"):
             if old in (s.get(key) or []):
-                s[key] = [new if t == old else t for t in s[key]]
+                s[key] = list(dict.fromkeys(new if t == old else t for t in s[key]))
+                hit = True
+        for e in s.get("log") or []:
+            if e.get("ref") == old:
+                e["ref"] = new
                 hit = True
         if hit:
             mark("skills", s)
@@ -7071,15 +7827,20 @@ def rename_plan(data, old, new):
 def rename_record(data, old, new):
     """`old` becomes `new` in a vault in memory: repointed everywhere (repoint),
     the record touched, and a tombstone that keeps `old` from being given again
-    and says where it went. Returns (coll, changed, froms, places, log lines);
-    the caller writes the vault, logs the lines, then calls rename_note_file."""
+    and says where it went -- and when the record was last typed in, which the
+    stamp of the rename hides (`typed`, for last_typed). Returns (coll, changed,
+    froms, places, log lines); the caller writes the vault, logs the lines, then
+    calls rename_note_file."""
     coll = rename_plan(data, old, new)
+    typed = last_typed(data).get(old, ("",))[0]
     changed, froms, places = repoint(data, old, new)
     tomb = {"id": old, "at": NOW(), "name": tr("renamed to {new}", new=new), "to": new}
+    if coll in COLLS:
+        tomb["typed"] = typed
     data.setdefault("deleted", []).append(tomb)
     for r in data[coll] if coll in data else []:
         if r.get("id") == new:
-            touch(r)
+            r.update(updated=tomb["at"][:10], updated_at=tomb["at"])
     lines = [("del", coll, {"id": old, "name": tomb["name"], "to": new})]
     for c, rows in changed.items():
         for r in rows:
@@ -7209,9 +7970,11 @@ def renamed_to(line):
     return m.group(1) if m else None
 
 
-def renamed_ids(rid, lines):
-    """The ids a record had before `rid`, from the logs' rename lines."""
-    went = {l["id"]: renamed_to(l) for l in lines if l.get("id") and renamed_to(l)}
+def renamed_ids(rid, lines, joined=False):
+    """The ids a record had before `rid`, from the logs' rename lines; with
+    `joined`, also those of the records a merge joined into it."""
+    went = {l["id"]: l["into"] for l in lines if joined and l.get("op") == "del" and l.get("id") and l.get("into")}
+    went.update({l["id"]: renamed_to(l) for l in lines if l.get("id") and renamed_to(l)})
     for l in lines:
         if l.get("op") == "rename":
             went.update(l.get("map") or {})
@@ -7332,6 +8095,728 @@ def cmd_set(rest):
         return 1
     log_many(lines)
     print(tr("Written: {n} field(s).", n=len(diff)))
+    return 1 if edit_report(before, load_json()) else 0
+
+
+# ---- propose: what someone else brings
+# `set` is the observator typing in the shell, so it signs. What an agent or a
+# script brings -- the title pages of four hundred files, a round of links --
+# comes in here, from a file, and is born a proposal (# ---- proposals): the
+# observator reads it and signs it, or does not. One JSON object a line:
+#   {"new": "concept", "key": "@syc", "name": "Syriac", "gloss": "…"}
+#        a record, its fields beside it: a concept, a form, a source, a person,
+#        an org. One of the same name (a form: and language; a source: DOI, or
+#        first author, year and title) that is there already is used instead
+#   {"set": "s_3f9a2c1e", "fields": {"isbn": "…"}}
+#        fields of a record: only the empty ones, unless "over": true
+#   {"link": ["s_3f9a2c1e", "in_domain", "@syc"], "why": "…", "source": "…"}
+#        a link of a type that fits its two ends, with its reason or source
+# A "key" names a record for the lines after it, before it has an id; other
+# keys ("w", "is") are for whoever reads the file. Health, the things of the
+# house and the drafts are never proposed to. What cannot be proposed is said,
+# line by line, and the rest goes on. --apply writes it all in one save.
+
+PROPOSE_COLLS = ("entries", "sources", "people")
+PROPOSE_NEW = {"concept": "entries", "form": "entries", "source": "sources", "person": "people", "org": "people"}
+PROPOSE_LEAST = 0.6             # how sure a loose end must be to be written down
+
+
+def source_key(s):
+    """What makes two sources one: the DOI, the URL, or the first author, year and title."""
+    if s.get("doi"):
+        return "doi:" + s["doi"].lower()
+    if s.get("url"):
+        return "url:" + s["url"].lower().rstrip("/")
+    au = author_names(s)
+    return "k:" + slug((au[0] if au else "") + year_of_source(s) + s.get("name", ""))
+
+
+def propose_read(path):
+    """[(line number, object)] of a proposals file; refused whole when a line does not read."""
+    rows = []
+    for n, raw in enumerate(Path(path).read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        try:
+            o = json.loads(raw)
+        except ValueError as exc:
+            raise EditRefused(tr("line {n}: {why}", n=n, why=exc))
+        if not isinstance(o, dict) or sum(k in o for k in ("new", "set", "link")) != 1:
+            raise EditRefused(tr("line {n}: one of new, set or link", n=n))
+        rows.append((n, o))
+    return rows
+
+
+def propose_plan(data, rows):
+    """What the lines come to: {"recs": {id: the record as it would be}, "keys":
+    {key: id}, "made": [ids], "links": {id: [new links]}, "left": [(line, why)]}."""
+    idx, taken = by_id(data), set(by_id(data)) | {d.get("id") for d in data.get("deleted", [])}
+    plan = {"recs": {}, "keys": {}, "made": [], "links": {}, "left": []}
+    recs, keys, same = plan["recs"], plan["keys"], {}
+    have = {(a["from"], a["rel"], a["to"]) for a in data["edges"]}
+    fold = lambda x: unicodedata.normalize("NFC", str(x or "")).casefold().strip()
+
+    def who(r):
+        k = kind_of(r)
+        return (k, source_key(r)) if k == "source" else \
+            (k, fold(r.get("name")), lang_code(r.get("lang")) if k == "form" else "")
+
+    for c in PROPOSE_COLLS:
+        for r in data[c]:
+            if not r["id"].startswith("__"):
+                same.setdefault(who(r), r["id"])
+
+    def ref(x):
+        rid = keys.get(str(x), "") or canon(data, str(x or ""))
+        rec = recs.get(rid) or idx.get(rid)
+        if rec is None:
+            raise ValueError(tr("{id} does not exist.", id=x))
+        if coll_of(rid) not in PROPOSE_COLLS:
+            raise ValueError(tr("{id}: nothing is proposed to this collection", id=x))
+        return rid, rec
+
+    def put(rec, fields, over=False):
+        """The fields that go in, on a copy of the record; None when none does."""
+        out = dict(rec)
+        for k, v in fields.items():
+            if k in EDIT_FIXED or k not in rec:
+                raise ValueError(tr("{field} is not a field it can have", field=k))
+            was = rec[k]
+            if isinstance(was, list):
+                v = [x for x in (v if isinstance(v, list) else [v]) if x]
+                v = v if over or not was or k not in ("tags", "extra", "links", "aliases") else \
+                    was + [x for x in v if x not in was]
+            elif isinstance(was, bool):
+                v = bool(v)
+            else:
+                v = lang_code(v) if k == "lang" and kind_of(rec) == "form" else str(v or "").strip()
+            if v != was and (over or not was or isinstance(was, list) and v[:len(was)] == was):
+                out[k] = v
+        return out if out != rec else None
+
+    for n, o in rows:
+        try:
+            if "new" in o:
+                kind = str(o["new"])
+                if kind not in PROPOSE_NEW:
+                    raise ValueError(tr("a new record is one of: {names}", names=", ".join(PROPOSE_NEW)))
+                name = " ".join(str(o.get("name") or "").split())
+                if not name:
+                    raise ValueError(tr("It needs a name."))
+                fields = {k: v for k, v in o.items() if k not in ("new", "key", "name", "w", "is")}
+                blank = {"concept": lambda: fix_entry({"kind": "concept", "name": name}),
+                         "form": lambda: fix_entry({"kind": "form", "name": name}),
+                         "source": lambda: fix_source({"name": name}),
+                         "person": lambda: fix_person(blank_person(name)),
+                         "org": lambda: fix_person(blank_person(name, True))}[kind]()
+                blank["id"] = "s_" if kind == "source" else "p_" if kind in ("person", "org") else "c_"
+                rec = put(blank, fields, over=True) or blank
+                rid = same.get(who(rec))
+                if rid:                                     # there already: only what it lacks
+                    was = recs.get(rid) or idx[rid]
+                    new = put(was, {k: v for k, v in fields.items() if k in was})
+                    if new:
+                        recs[rid] = new
+                else:
+                    rid = new_source_id(rec, taken) if kind == "source" else \
+                        make_id(name, taken) if kind in ("person", "org") else \
+                        new_id(kind, name, taken, rec.get("roman", ""))
+                    taken.add(rid)
+                    recs[rid] = dict(rec, id=rid)
+                    same[who(rec)] = rid
+                    plan["made"].append(rid)
+                if o.get("key"):
+                    keys[str(o["key"])] = rid
+            elif "set" in o:
+                rid, rec = ref(o["set"])
+                new = put(rec, o.get("fields") or {}, bool(o.get("over")))
+                if new is None:
+                    raise ValueError(tr("Nothing changes."))
+                recs[rid] = new
+            else:
+                a, rel, b = (list(o["link"]) + ["", "", ""])[:3]
+                (a, ra), (b, rb) = ref(a), ref(b)
+                why = " ".join(str(o.get("why") or "").replace("#", " ").split())
+                source = " ".join(str(o.get("source") or "").split())
+                if a == b:
+                    raise ValueError(tr("A link needs two different records."))
+                if rel not in typical_rels(ra, rb):
+                    raise ValueError(tr("A “{rel}” link does not fit these two records.", rel=rel_label(rel)))
+                if not why and not source:
+                    raise ValueError(tr("a link says its reason, or its source"))
+                if (a, rel, b) in have or rel in SYMMETRIC_RELS and (b, rel, a) in have:
+                    raise ValueError(tr("This link already exists."))
+                have.add((a, rel, b))
+                plan["links"].setdefault(a, []).append(
+                    {"from": a, "rel": rel, "to": b, "when": "", "why": why, "source": source,
+                     "certainty": "established"})
+        except ValueError as exc:
+            plan["left"].append((n, str(exc)))
+    return plan
+
+
+def propose_apply(data, plan):
+    """The plan on a vault in memory, every record through put_record as a proposal; the log lines."""
+    at, lines, idx = put_index(data), [], by_id(data)
+    for rid in dict.fromkeys(plan["made"] + list(plan["recs"]) + list(plan["links"])):
+        rec = dict(plan["recs"].get(rid) or idx[rid])
+        touch(rec)
+        links = plan["links"].get(rid)
+        lines += put_record(data, coll_of(rid), rec, proposed=True, at=at,
+                            edges=[dict(a) for a in edges_from(data, rid)] + links if links else None)
+    return lines
+
+
+def propose_loose(path, least):
+    """What the loose ends suggest and can say how -- a type, a reason -- as a proposals file."""
+    data = load_json()
+    web_prepare(data)
+    kin, adj, marks, idx = kin_of(data), graph_adjacency(data), seen_read("loose"), by_id(data)
+    rows, seen = [], set()
+    for one in sorted({x for l in kin.of.values() for x in l}, key=lambda x: (-x[0], x[1], x[3])):
+        w, a, rel, b, why = one
+        if not rel or w < least or b in adj.get(a, ()) or pair_key(a, b) in marks \
+                or coll_of(a) not in PROPOSE_COLLS or coll_of(b) not in PROPOSE_COLLS:
+            continue
+        rows.append({"link": [a, rel, b], "why": why, "w": round(w, 2),
+                     "is": [one_liner(label_any(idx[x], data), 110) for x in (a, b)]})
+    for _w, kind, name, ids in sorted(set((w, k, n, tuple(i)) for w, k, n, i in kin.makes.values()), reverse=True):
+        key = f"@{slug(name)}"
+        if kind == "concept" or key in seen:
+            continue                                        # what a word means is not a script's to say
+        seen.add(key)
+        rows.append({"new": kind, "key": key, "name": name})
+        rows += [{"link": [key, "author_of", i], "why": tr("named as its author"),
+                  "is": [name, one_liner(label_any(idx[i], data), 110)]} for i, _only in ids]
+    Path(path).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    print(tr("{n} line(s) in {name}: read it, take out what is not so, then propose it.",
+             n=len(rows), name=Path(path).name))
+    return 0
+
+
+def cmd_propose(rest):
+    args = [a for a in rest if a not in EDIT_FLAGS and a not in ("--loose", "--least")]
+    least = PROPOSE_LEAST
+    if "--least" in rest:
+        try:
+            given = rest[rest.index("--least") + 1]
+            least = float(given)
+            args.remove(given)
+        except (IndexError, ValueError):
+            args = []
+    if len(args) != 1:
+        print(tr("usage: propose <file> [--apply] [--force] | propose --loose <file> [--least 0.6]"))
+        return 2
+    if "--loose" in rest:
+        if Path(args[0]).resolve().parent == BASE.resolve():
+            print(tr("Write it somewhere else: this folder is the base's own."))
+            return 2
+        return propose_loose(args[0], least)
+    try:
+        edit_guard("--force" in rest)
+        rows = propose_read(args[0])
+        stamp = _disk_stamp()
+        data = load_json()
+        before = check(data)[0]
+        plan = propose_plan(data, rows)
+    except (EditRefused, OSError) as exc:
+        print(tr("refused: {why}", why=exc))
+        return 1
+    n_links = sum(len(v) for v in plan["links"].values())
+    touched = len(set(plan["recs"]) | set(plan["links"]))
+    print(tr("{m} new record(s), {c} changed, {l} new link(s); {x} line(s) left out.", m=len(plan["made"]),
+             c=len(set(plan["recs"]) - set(plan["made"])), l=n_links, x=len(plan["left"])))
+    for n, why in plan["left"]:
+        print("  " + tr("line {n}: {why}", n=n, why=why))
+    for key, rid in plan["keys"].items():
+        if rid not in plan["made"]:
+            print(f"  {key}\t{rid}\t" + tr("already there"))
+    if "--apply" not in rest:
+        print(tr("A plan only. Add --apply to write it."))
+        return 0
+    if not touched:
+        print(tr("Nothing changes."))
+        return 0
+    if touched >= EDIT_BACKUP_AT:
+        print("  " + tr("copy before: {name}", name=edit_backup("propose").name))
+    lines = propose_apply(data, plan)
+    try:
+        guarded_write(data, stamp)
+    except EditRefused as exc:
+        print(tr("refused: {why}", why=exc))
+        return 1
+    log_many(lines)
+    for key, rid in plan["keys"].items():
+        if rid in plan["made"]:
+            print(f"  {key}\t{rid}")
+    print(tr("Proposed: {n} record(s), {l} link(s). On the page, is:proposed shows them; sign each on its card.",
+             n=touched, l=n_links))
+    return 1 if edit_report(before, load_json()) else 0
+
+
+# ---- merge: a repeated record joined into the one that is kept
+# `merge <keep_id> <other_id>` makes two records of one thing one. The first
+# keeps what it has; its empty fields are filled from the second, the lists are
+# united, and the second's name stays as an alias. Where both have a value and
+# the two differ, the first's stays and the plan prints the other's: nothing is
+# chosen in silence. Every link and field that named the second names the first
+# (repoint). A link goes when it would repeat one or tie the record to itself;
+# of two that say the same, the signed one stays, in its own words. A source is
+# in one domain: when the first has one, the second's is printed, not carried.
+# What a proposal of the second brought and nobody signed yet goes on waiting,
+# in the first's own proposal. The change to the first is the observator's, who
+# read the plan: signed and observed as a save in the window, except that a
+# record that is still a proposal stays one. So the plan marks what nobody had
+# signed on the second (merge_unsigned). The second leaves a tombstone that
+# says where it went (`into`), so its id still finds the record (canon), as
+# after a rename, and a copy of the base that comes from a machine that did not
+# know of the merge is joined too (merge_known); when the first changed in
+# nothing, also when that one was last typed in (`typed`, for last_typed: the
+# second's observations are the first's now). Its files in NOTUS take the
+# kept id and the next free number. Health records, drafts (each a file) and
+# accounts (the entries would count twice) are not joined, nor is a person who
+# signs records (keep that one), nor what another observator signed. `merge`
+# alone is the conflict merge (cmd_merge).
+
+MERGE_SHOWN = 12                # links the plan prints of each sort; the rest are counted
+LINK_SAYS = ("when", "why", "source", "circle")
+
+
+def merge_plan(data, keep, other):
+    """The two ids as they are now, or EditRefused: what is not joined, and why."""
+    idx, ids = by_id(data), []
+    for rid in (keep, other):
+        ids.append(canon(data, rid))
+        if ids[-1] not in idx or ids[-1].startswith("__"):
+            raise EditRefused(tr("{id} does not exist.", id=rid))
+    if ids[0] == ids[1]:
+        raise EditRefused(tr("{a} and {b} are one record already.", a=keep, b=other))
+    a, b = (idx[x] for x in ids)
+    x, y = ("organization" if r.get("org") else KIND_TAG[kind_of(r)] for r in (a, b))
+    if x != y:
+        raise EditRefused(tr("{a} ({x}) and {b} ({y}): only two records of one kind are joined.",
+                             a=ids[0], x=tr(x), b=ids[1], y=tr(y)))
+    if coll_of(ids[0]) == "corpus":
+        raise EditRefused(tr("Health records are not joined."))
+    if coll_of(ids[0]) == "notes":
+        raise EditRefused(tr("Drafts are not joined: each is a file of its own."))
+    if kind_of(a) == "account":
+        raise EditRefused(tr("Accounts are not joined: their entries would count twice."))
+    if observator_id(data) == ids[1] or any(r.get("observator") == ids[1] for rows in (
+            *(data[c] for c in COLLS), data["edges"], data["observations"], data["skills"]) for r in rows):
+        raise EditRefused(tr("{id} signs records: it is kept, not joined into another; two "
+                             "observators are never merged.", id=ids[1]))
+    who = observator_id(data) or a.get("observator")
+    for r in (a, b):
+        if who and (r.get("observator") or who) != who:
+            raise EditRefused(tr("{id} is signed by {who}: what another observator signed is not joined.",
+                                 id=r["id"], who=observator_name(data, r["observator"])))
+    return ids
+
+
+def merge_fields(a, b):
+    """`a` with what it lacks from `b`, neither changed: (record, {"filled":
+    {field: value}, "united": {field: [items added]}, "differ": [(field, what
+    stays, what does not)]})."""
+    out = json.loads(json.dumps(a, ensure_ascii=False))
+    said = {"filled": {}, "united": {}, "differ": []}
+    flat = lambda v: " ".join(str("" if v is None else v).split())
+
+    def empty(r, k):
+        v = r.get(k)
+        return _blank(v) or v is False or isinstance(v, str) and (not v.strip() or (k, v) == ("type", "outro"))
+
+    def item(k, v):                 # what makes two items of a list one: spacing and case aside, but in an address
+        return json.dumps(v, sort_keys=True, ensure_ascii=False) if isinstance(v, dict) else \
+            flat(v) if k == "links" else flat(v).casefold()
+
+    for k, v in b.items():
+        if k in EDIT_FIXED or k.startswith("_") or k in ("name", "aliases") or empty(b, k):
+            continue
+        mine = out.get(k)
+        lists = isinstance(mine, list) and isinstance(v, list)
+        if empty(a, k):
+            out[k] = said["filled"][k] = v
+        elif lists and k != "authors":
+            has, told, new = {item(k, x) for x in mine}, extra_dict(a) if k == "extra" else {}, []
+            for x in v:
+                key, sep, value = flat(x).partition(":")
+                was = told.get(key.strip().lower()) if sep else None
+                if was:                             # EXTRA: one value to a key
+                    if flat(value) and flat(value) != flat(was):
+                        said["differ"].append((f"extra · {key.strip().lower()}", was, value.strip()))
+                elif item(k, x) not in has:
+                    has.add(item(k, x))
+                    new.append(x)
+            if new:
+                said["united"][k] = new
+                out[k] = parse_circles(mine + new) if k == "circles" else mine + new
+                if k in ("interactions", "log"):    # dated lines: in order, when the first's were
+                    when = lambda x: x.get("date") or ""
+                    out[k] = sorted(out[k], key=when) if mine == sorted(mine, key=when) else out[k]
+        elif [flat(x) for x in mine] != [flat(x) for x in v] if lists else flat(mine) != flat(v):
+            said["differ"].append((k, mine, v))
+    # the other names it goes by, the second's own among them
+    own, also = flat(a.get("name")), [x for x in a.get("aliases") or [] if isinstance(x, dict)]
+    if not own and flat(b.get("name")):
+        out["name"] = said["filled"]["name"] = b["name"]
+        own = flat(b["name"])
+    names, new = {own.casefold()} | {flat(x.get("name")).casefold() for x in also}, []
+    for x in [{"lang": "", "name": b.get("name")}] + [x for x in b.get("aliases") or [] if isinstance(x, dict)]:
+        name = flat(x.get("name"))
+        if name and name.casefold() not in names:
+            names.add(name.casefold())
+            new.append({"lang": x.get("lang") or "", "name": name})
+    if new:
+        out["aliases"] = (a.get("aliases") or []) + new
+        said["united"]["aliases"] = new
+    return out, said
+
+
+def merge_unsigned(data, a, b, said):
+    """What of `said` (merge_fields) nobody signed on `b` yet: {field: (the value,
+    or the items of the list; whether a proposal brought it)}. The rest is what
+    `b` gives as it was last signed, without what its proposals changed since."""
+    waits = [o for o in data["observations"] if is_pending(o) and b["id"] in (o.get("targets") or ())]
+    was = dict(b) if b.get("observator") else {}
+    for o in reversed(waits):                   # the earliest value is the one signed
+        was.update({k: (o.get("before") or {}).get(k) for k in o.get("changed") or () if k in was})
+    sure, out = merge_fields(a, was)[1], {}
+    for k, v in said["filled"].items():
+        if sure["filled"].get(k) != v:
+            out[k] = v
+    for k, v in said["united"].items():
+        out[k] = [x for x in v if x not in sure["united"].get(k, [])]
+    came = {k for o in waits for k in o.get("changed") or ()}
+    return {k: (v, k in came or any(not o.get("prev") for o in waits)) for k, v in out.items() if v}
+
+
+def merge_twins(stays, goes):
+    """Two links that say the same: an unsigned one gives way to a signed one,
+    words and all; of two of one observator, or of nobody, what one leaves empty
+    the other fills. Returns (the words filled, the words that go), {field:
+    words} each."""
+    if goes.get("observator") and not stays.get("observator"):
+        for k in LINK_SAYS + ("certainty", "observator"):
+            stays[k], goes[k] = goes.get(k) or "", stays.get(k) or ""
+    alike = (stays.get("observator") or "") == (goes.get("observator") or "")
+    flat, filled, lost = lambda e, k: " ".join(str(e.get(k) or "").split()), {}, {}
+    for k in LINK_SAYS:
+        if flat(goes, k) and flat(goes, k) != flat(stays, k):
+            if alike and not flat(stays, k):
+                stays[k] = filled[k] = goes[k]
+            else:
+                lost[k] = goes[k]
+    if not stays.get("circle"):
+        stays.pop("circle", None)
+    return filled, lost
+
+
+def merge_links(data, keep, other):
+    """The links of `other` become `keep`'s, in `data`. Returns ({the records
+    whose links changed}, {"carried", "self": [links], "same": [(link, the words
+    filled, the words that go)], "domain": [(the one that stays, the other)]})."""
+    froms, rows, tail, here = set(), [], [], {}
+    said = {"carried": [], "same": [], "self": [], "domain": []}
+    for e in data["edges"]:
+        if other not in (e["from"], e["to"]):
+            here.setdefault((e["from"], e["rel"], e["to"]), e)
+    shelf = next((e for e in data["edges"] if e["from"] == keep and e["rel"] == "in_domain"), None)
+    for e in data["edges"]:
+        if other not in (e["from"], e["to"]):
+            rows.append(e)
+            continue
+        e = {k: keep if k in ("from", "to") and v == other else v for k, v in e.items()}
+        a, rel, b = e["from"], e["rel"], e["to"]
+        froms.add(a)
+        twin = here.get((a, rel, b))
+        if twin is None and rel in SYMMETRIC_RELS and not e.get("circle"):
+            twin = here.get((b, rel, a))        # said from the other end; a circle is one end's own
+        if a == b:
+            said["self"].append(e)
+        elif twin is not None:
+            froms.add(twin["from"])
+            said["same"].append((twin, *merge_twins(twin, e)))
+        elif shelf is not None and a == keep and rel == "in_domain" and coll_of(keep) == "sources":
+            said["domain"].append((shelf, e))
+        else:
+            shelf = e if a == keep and rel == "in_domain" and shelf is None else shelf
+            here[a, rel, b] = e
+            said["carried"].append(e)
+            (tail if a == keep else rows).append(e)
+    data["edges"] = rows + tail
+    return froms, said
+
+
+def merge_records(data, keep, other, quiet=False):
+    """`other` joined into `keep` in a vault in memory. Returns (what became of
+    it, for the plan; the log lines): the caller writes the vault, logs the
+    lines, then renames the files. `quiet` (merge_known): the same join, on
+    another machine's copy, with nothing touched, observed or buried."""
+    coll, idx, who = coll_of(keep), by_id(data), observator_id(data)
+    typed = "" if quiet else last_typed(data)[keep][0]
+    a, b = idx[keep], idx[other]
+    tomb = {"id": other, "at": NOW(), "name": f"{one_liner(label_any(b, data), 120)} → {keep}", "into": keep}
+    if b.get("reg_n"):
+        tomb.update(reg=b.get("reg"), reg_n=b["reg_n"])     # the number stays in the sequence, as cancelled
+    theirs, had = proposal_of(data, other), [dict(e) for e in edges_from(data, keep)]
+    waits = proposal_brought(theirs, data, other) if theirs else set()
+    waits = [k for k in ((e["rel"], e["to"]) for e in edges_from(data, other) if not e.get("observator")) if k in waits]
+    new, said = merge_fields(a, b)
+    said["unsigned"] = {} if quiet else merge_unsigned(data, a, b, said)
+    froms, said["links"] = merge_links(data, keep, other)
+    now, seen = edges_from(data, keep), None
+    what, was = obs_diff(coll, a, new, had, now)
+    changes = bool(what)
+    if changes and not quiet:
+        if who:
+            if proposal_of(data, keep) is None:
+                new["observator"] = who         # what waits to be signed is signed on its card, not by a merge
+            seen = observe_save(data, coll, keep, a, new, had, now, who)
+        touch(new)
+    elif changes:                   # the second had been saved there since, maybe: not lost to a tie
+        if stamp_of(b) > stamp_of(a):
+            new.update({k: b[k] for k in ("updated", "updated_at") if b.get(k)})
+        new.update({k: max(a.get(k) or "", b.get(k) or "") for k in ("_typed", "_acted")})      # merge_vault's
+    else:
+        tomb["typed"] = typed
+    data[coll] = [new if r is a else r for r in data[coll] if r is not b]
+    mine = proposal_of(data, keep)
+    changed, more, said["places"] = repoint(data, other, keep)
+    froms |= more
+    # the second's proposal: what it brought and still waits goes with the kept one's
+    left = [k for k in waits if any((e["rel"], e["to"]) == k and not e.get("observator") for e in now)]
+    gone, wrote = None, [seen] if seen is not None else []
+    if theirs is not None and left and mine is None:        # (the first was not born with it)
+        theirs.update(links=[list(k) for k in left], changed=["links"], before={"links": was.get("links")},
+                      prev=theirs.get("prev") or stamp_of(a))
+    elif theirs is not None:
+        gone = theirs
+        data["observations"] = [o for o in data["observations"] if o is not gone]
+        if left and isinstance(mine.get("links"), list):    # without the list, it brought every unsigned link
+            obs_marks(mine).update({link_mark(k): proposed_at(theirs, link_mark(k)) for k in left if list(k) not in mine["links"]})
+            mine["links"] += [list(k) for k in left if list(k) not in mine["links"]]
+            wrote.append(mine)
+            if not quiet:
+                mine["updated_at"] = NOW()
+    obs_forget()
+    said.update(waits=left, changed=changed, froms=froms, gone=gone,
+                signed=(a.get("observator") or "", new.get("observator") or ""))       # the first, before and after
+    puts = {(c, r["id"]): r for c, rows in changed.items() for r in rows if r is not gone}
+    puts.update({("observations", o["id"]): o for o in wrote})
+    if changes:
+        puts[coll, keep] = new
+    said["puts"] = puts
+    if quiet:
+        return said, []
+    data["deleted"].append(tomb)
+    lines = [("del", coll, {"id": other, "name": tomb["name"], "into": keep})]
+    lines += [("put", c, {"id": rid, "rec": {k: v for k, v in r.items() if not k.startswith("_")}})
+              for (c, rid), r in puts.items()]
+    lines += [("edges", "edges", {"id": f, "edges": edges_from(data, f)}) for f in sorted(froms | {keep})]
+    if gone is not None:
+        data["deleted"].append({"id": gone["id"], "at": NOW(), "name": f"→ {keep}"})
+        lines.append(("del", "observations", {"id": gone["id"], "name": f"→ {keep}"}))
+    return said, lines
+
+
+def merge_known(side, knows, copy=False):
+    """The records `knows` joined into another and `side` still has are joined
+    in `side` as well, so that what was written there since keeps its ends. One
+    saved there after the merge stays, as after a deletion; of two merges, each
+    the other way round, the later holds. `copy`: `side` is what came from the
+    other machine, which loses a tie. Returns [(coll, id, name)]: what is gone
+    from `side`."""
+    gone, idx, there = [], by_id(side), by_id(knows)
+    # what this side joined, under the ids the other has given since, too
+    new = lambda rid: canon(knows, rid, renames=True)
+    side["deleted"] = [dict(d, into=new(d["into"])) if d.get("into") else d for d in side["deleted"]]
+    side["deleted"] += [dict(d, id=new(d["id"])) for d in side["deleted"] if d.get("into") and new(d["id"]) != d["id"]]
+    buried = {d["id"]: d.get("at") or "" for d in side["deleted"] if d.get("id")}
+    knew = {(d.get("id"), d.get("at")) for d in side["deleted"] if d.get("into")}
+    for d in list(knows.get("deleted") or []):
+        if not d.get("into") or d["id"].startswith("o_") or (d["id"], d.get("at")) in knew and d["id"] not in idx:
+            continue                            # no merge of records, or one both know of
+        old, to = canon(side, d["id"], renames=True), canon(knows, d["id"])
+        on, rec = canon(side, to), idx.get(old)
+        if to not in idx and on in idx and on != old:
+            to = on                             # it went on from there, on this side
+        if rec is None or to == old or to not in idx and to not in there:
+            continue
+        turned = buried.get(to, "") if on == old else ""        # when this side joined the two the other way round
+        since = stamp_of(there[to]) if to in there else ""
+        if since > turned or since == turned and copy:
+            turned = ""                         # but the other went on writing in the one that went
+        at = max(stamp_of(rec), turned)
+        if at > d["at"] or at == d["at"] and not copy:
+            if old != d["id"]:
+                knows["deleted"].remove(d)      # renamed on this side: the old id leads to it, not to the kept one
+            continue
+        if to in idx:
+            said = merge_records(side, to, old, quiet=True)[0]
+            gone += [("observations", said["gone"]["id"], f"→ {to}")] if said["gone"] else []
+        else:                                   # the kept one comes from the other side, with what this one had
+            side[coll_of(old)] = [r for r in side[coll_of(old)] if r is not rec]
+            side["edges"] = [e for e in side["edges"] if e["from"] != old]
+            merge_links(side, to, old)
+            repoint(side, old, to)
+            obs_forget()
+            if any(x.get("id") == to for x in side["deleted"]):     # deleted here, by who did not know that it held both
+                side["deleted"] = [x for x in side["deleted"] if x.get("id") != to]     # a new list: went_map knows it by that
+        side["deleted"].append(dict(d, id=old, into=to))        # the next in the chain finds its way
+        gone.append((coll_of(old), old, d.get("name") or ""))
+        idx = by_id(side)
+    return gone
+
+
+def merge_files(data, keep, other):
+    """[(path, its new name, the kept record's file with the same bytes, or
+    None)] of the second's files: the kept id, the tag, the next free number."""
+    try:
+        there = {p.name.lower() for p in NOTUS.iterdir()}
+    except OSError:
+        return []
+
+    def same(p, q):
+        try:
+            return p.stat().st_size == q.stat().st_size and p.read_bytes() == q.read_bytes()
+        except OSError:                 # held by another program: not known
+            return False
+
+    found, out, have = [], [], record_files(data, keep)
+    for p in record_files(data, other):
+        tag = FILE_NAME_RE.match(p.name).group("tag") or ""
+        m = re.search(r"(?:^|-)(\d+)$", tag)            # <id>-2.pdf, <id>-notes-2.md: a number, not a tag
+        found.append((tag[:m.start()] if m else tag, int(m.group(1)) if m else 1, p))
+    for tag, _was, p in sorted(found, key=lambda x: x[:2]):
+        stem, n = keep + (f"-{tag}" if tag else ""), 1
+        while (stem + (f"-{n}" if n > 1 else "") + p.suffix).lower() in there:
+            n += 1
+        name = stem + (f"-{n}" if n > 1 else "") + p.suffix
+        there.add(name.lower())
+        out.append((p, name, next((q for q in have if same(p, q)), None)))
+    return out
+
+
+def merge_say(data, keep, said):
+    """What a merge comes to, printed: what the first gets, what of the second
+    is not kept, what names the first from now on."""
+    idx, links = by_id(data), said["links"]
+
+    def text(v):
+        if isinstance(v, list):
+            return "; ".join(text(x) for x in v)
+        for key, as_text in (("lang", format_aliases), ("state", format_tasks), ("date", format_log)):
+            if isinstance(v, dict) and key in v:
+                return as_text([v])
+        return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+
+    def end(rid):
+        return tr("a health record") if coll_of(rid) == "corpus" else \
+            f"{rid} {one_liner(label_any(idx.get(rid), data), 60)}"
+
+    def link(e):
+        return f"{e['rel']} -> {end(e['to'])}" if e["from"] == keep else f"{e['rel']} <- {end(e['from'])}"
+
+    def rows(title, items, most=None):
+        if items:
+            print("  " + title)
+        for x in items[:most]:
+            print("    " + x.replace("\n", "\n      "))
+        if most and len(items) > most:
+            print("    " + tr("… and {n} more", n=len(items) - most))
+
+    def signed(e):
+        return tr("signed") if e.get("observator") else tr("unsigned")
+
+    def mark(k):                    # nobody signed it on the second: the merge does, unless the first still waits
+        state = tr("only proposed") if said["unsigned"][k][1] else tr("unsigned")
+        return "  (" + (tr("{state}: the merge signs it", state=state) if said["signed"][1] else state) + ")"
+
+    rows(tr("empty in the first, filled from the second:"),
+         [f"{k}: {text(v)}" + (mark(k) if k in said["unsigned"] else "") for k, v in said["filled"].items()])
+    united = []
+    for k, v in said["united"].items():
+        loose = said["unsigned"].get(k, ([],))[0]
+        sure = [x for x in v if x not in loose]
+        united += [f"{k}: {text(sure)}"] * bool(sure) + ([f"{k}: {text(loose)}" + mark(k)] if loose else [])
+    rows(tr("lists united, what the second adds:"), united)
+    rows(tr("different in the two; the first's stays (set {id} FIELD=value changes it):", id=keep),
+         [f"{k}: {one_liner(text(a))}\n" + tr("not kept: {value}", value=text(b)) for k, a, b in said["differ"]])
+    rows(tr("one domain for a source; the first's stays (its LINKS change it):"),
+         [f"in_domain -> {end(a['to'])} ({signed(a)})\n" + tr("not kept: {value}", value=f"{end(b['to'])} ({signed(b)})")
+          for a, b in links["domain"]])
+    rows(tr("links it takes:"), [f"{link(e)} ({signed(e)})" for e in links["carried"]], MERGE_SHOWN)
+    rows(tr("links both had:"), [f"{link(e)} ({signed(e)})" + "".join(f"\n+ {k}: {v}" for k, v in filled.items())
+                                 + "".join("\n" + tr("not kept: {value}", value=f"{k}: {v}") for k, v in lost.items())
+                                 for e, filled, lost in links["same"]], MERGE_SHOWN)
+    rows(tr("links between the two, which go (are they really one?):"),
+         [f"{e['rel']}" + (f" — {e['why']}" if e.get("why") else "") for e in links["self"]])
+    named = {c: [r["id"] for r in rs if r["id"] != keep] for c, rs in said["changed"].items()}
+    rows(tr("other records that named the second:"),
+         [(f"{tr(COLL_LABEL[c])}: {len(ids)}" if c in COLL_LABEL else tr("{n} " + c, n=len(ids)))
+          + ("" if c in ("corpus", "observations") else f"  ({', '.join(ids[:8])}{'…' if len(ids) > 8 else ''})")
+          for c, ids in named.items() if ids] + said["places"])
+    if said["waits"]:
+        print("  " + tr("{n} of the links it takes still wait to be signed, in the first's proposal.", n=len(said["waits"])))
+    if said["signed"][1] and not said["signed"][0]:
+        print("  " + tr("Nobody had signed the first: the merge signs it."))
+
+
+def cmd_merge_records(rest):
+    """`merge <keep_id> <other_id>`: the second record joined into the first."""
+    args = [a for a in rest if a not in EDIT_FLAGS]
+    if len(args) != 2 or any(a.startswith("-") for a in args):      # never the conflict merge by a slip
+        print(tr("usage: merge <keep_id> <other_id> [--apply] [--force], or merge alone, for the conflict files"))
+        return 2
+    apply, force = "--apply" in rest, "--force" in rest
+    try:
+        edit_guard(force)
+        stamp = _disk_stamp()
+        data = load_json()
+        before = check(data)[0]
+        keep, other = merge_plan(data, *args)
+    except EditRefused as exc:
+        print(tr("refused: {why}", why=exc))
+        return 1
+    for word, rid in ((tr("stays"), keep), (tr("goes"), other)):
+        r = by_id(data)[rid]
+        state = [tr("signed") if r.get("observator") else tr("unsigned")] + \
+            ([tr("a proposal waits to be signed")] if rid in obs_proposed(data) else [])
+        print(f"{word:6} {rid}  {locus_label(r.get('reg_n'))}  {one_liner(label_any(r, data), 90)}  ({', '.join(state)})")
+    called = {label_any(by_id(data)[x]) for x in (keep, other)} - {""}
+    files = merge_files(data, keep, other)
+    said, lines = merge_records(data, keep, other)
+    merge_say(data, keep, said)
+    if files:
+        print("  " + tr("files:"))
+    for p, name, twin in files:
+        print(f"    {p.name} -> {name}" + ("  " + tr("(the same bytes as {name})", name=twin.name) if twin else ""))
+    # an error either had is the kept one's now, under its id and its label: not a new one
+    pat, label = re.compile(ID_IN_TEXT.format(re.escape(other))), label_any(by_id(data)[keep])
+    was = re.compile(rf"(?<=[ (])(?:{'|'.join(map(re.escape, sorted(called, key=len, reverse=True)))})(?=\)| -> )")
+    before = [was.sub(lambda _: label, pat.sub(keep, x)) if called else pat.sub(keep, x) for x in before]
+    if not apply:
+        edit_report(before, data)
+        print(tr("A plan only. Add --apply to write it."))
+        return 0
+    if len(lines) >= EDIT_BACKUP_AT:
+        print("  " + tr("copy before: {name}", name=edit_backup("merge").name))
+    try:
+        guarded_write(data, stamp)
+    except EditRefused as exc:
+        print(tr("refused: {why}", why=exc))
+        return 1
+    log_many(lines)
+    for p, name, _twin in files:
+        try:
+            if (NOTUS / name).exists():
+                raise FileExistsError(name)
+            p.rename(NOTUS / name)
+        except OSError:
+            print("  " + tr("{name} could not be renamed: it keeps its name, and is still found from {id}.",
+                            name=p.name, id=keep))
+    print(tr("Written: {b} is part of {a} now, and its id still finds it.", a=keep, b=other))
     return 1 if edit_report(before, load_json()) else 0
 
 
@@ -7855,6 +9340,8 @@ MONAD_NAMED = 6             # ids named per line of `compare`; the rest are coun
 MONAD_RECORD_PREFIX = {"entries": ("c_", "f_"), "sources": ("s_",)}
 MONAD_KEPT_HOME = ("reg", "reg_n", "reg_origem", "reg_n_anterior")   # the register's gaps would
                                                                       # count what stays home
+MONAD_OBS_HOME = ("before", "marks", "lost", "typed")   # an observation's earlier values, and what the join of two
+                                                        # machines' versions keeps in it (# ==== conflicts)
 MONAD_MAX_BYTES = 64 * 1024 * 1024
 MONAD_TEXT = {"id", "name", "gloss", "kind", "lang", "from", "rel", "to", "why", "when", "source",
               "criterion", "distinction", "observator", "t", "updated_at", "status", "notes"}
@@ -7927,7 +9414,7 @@ def monad_of(data, pid):
     for o in data.get("observations", []):
         targets = o.get("targets") or []
         if o.get("observator") == pid and targets and all(t in ids for t in targets):
-            observations.append({k: v for k, v in o.items() if k != "before" and not k.startswith("_")})
+            observations.append({k: v for k, v in o.items() if k not in MONAD_OBS_HOME and not k.startswith("_")})
     m = {"kustos_monad": MONAD_FILE_VERSION, "observator": stub, "made": NOW(), "schema": SCHEMA,
          "counts": {"concepts": sum(1 for e in entries if e.get("kind", "concept") == "concept"),
                     "forms": sum(1 for e in entries if e.get("kind") == "form"),
@@ -7958,7 +9445,7 @@ def monad_guard(m):
     for a in m["alignments"]:
         must(a.get("from") in ids and str(a.get("to")).startswith("c_"), (a.get("from"), a.get("to")))
     for o in m["observations"]:
-        must("before" not in o and all(t in ids for t in o.get("targets") or ()), o.get("id"))
+        must(not set(o) & set(MONAD_OBS_HOME) and all(t in ids for t in o.get("targets") or ()), o.get("id"))
     must(set(m["observator"]) <= {"id", "name", "gpg"}, sorted(m["observator"]))
     must(set(m) == {"kustos_monad", "observator", "made", "schema", "counts", "entries", "sources",
                     "edges", "alignments", "observations"}, sorted(m))
@@ -8917,8 +10404,9 @@ def search_field_ok(r, fields, data=None):
         alts = {v, v.replace("_", " ")}
         if k == "tag" and not any(a in t.lower() for a in alts for t in r.get("tags", [])):
             return False
-        if k == "lang" and (r.get("lang") or "").lower() != v:
-            return False
+        if k == "lang" and lang_code(v) not in {lang_code(x.partition("-")[0]) for x in
+                                                re.split(r"[;,]", r.get("lang") or "")}:
+            return False                    # "pt-BR" and "por" are one language, "syc; en" is two
         if k == "type" and not any(a in x.lower() for a in alts for x in
                                    ((r.get("type") or ""), type_label(r.get("type")))):
             return False
@@ -9150,7 +10638,8 @@ def cmd_history(rid):
     every = read_logs()
     rid = canon(load_json(), rid)           # an old id shows the record it became
     before = renamed_ids(rid, every)        # a renamed record: its lines under its old ids too
-    ids = {rid, *before}
+    joined = [x for x in renamed_ids(rid, every, joined=True) if x not in before]      # and those joined into it
+    ids = {rid, *before, *joined}
     lines = [l for l in every if l.get("id") in ids
              or (l.get("op") == "rename" and ids & set(l.get("map") or {}))]
     if not lines:
@@ -9158,6 +10647,8 @@ def cmd_history(rid):
         return 1
     if before:
         print(tr("{id} was before: {ids}", id=rid, ids=", ".join(before)) + "\n")
+    if joined:
+        print(tr("joined into {id}: {ids}", id=rid, ids=", ".join(joined)) + "\n")
     for l in lines:
         op = l.get("op")
         if op == "rename":
@@ -9174,6 +10665,8 @@ def cmd_history(rid):
                 print(f"{'':36}{one_liner(body, 90)}")
         elif op == "del" and renamed_to(l):
             print(f"{l['t']}  {l.get('host'):12} id    {l['id']} -> {renamed_to(l)}")
+        elif op == "del" and l.get("into"):
+            print(f"{l['t']}  {l.get('host'):12} merge {l['id']}: {l.get('name', '')}")
         elif op == "del":
             print(f"{l['t']}  {l.get('host'):12} del   {l.get('name','')}")
         elif op == "edges":
@@ -9209,11 +10702,13 @@ def cmd_replay():
             idx[rid] = coll
         elif op == "put" and coll == "peritia":
             data["peritia"] = l.get("rec") or {}
-        elif op == "del" and rid in idx:
-            data[idx[rid]] = [r for r in data[idx[rid]] if r["id"] != rid]
+        elif op == "del":
+            # gone already, maybe, and its links written since by who did not know
             data["edges"] = [a for a in data["edges"]
                              if a["from"] != rid and a["to"] != rid]
-            del idx[rid]
+            if rid in idx:
+                data[idx[rid]] = [r for r in data[idx[rid]] if r["id"] != rid]
+                del idx[rid]
         elif op == "edges":
             data["edges"] = [a for a in data["edges"] if a["from"] != rid] \
                 + l.get("edges", [])
@@ -9388,6 +10883,8 @@ def cmd_merge():
             print(f"  ~ {nm}  ({rid})")
         for coll, rid, nm in r["skipped_deleted"]:
             print(f"  - {nm}  ({rid}, " + tr("deleted") + ")")
+        for x in r["unlinked"]:
+            print("  - " + unlinked_text(x))
         print("  " + tr("{n} kept as they were", n=r["kept"]))
     write_mirror(load_json())
     print("\n" + tr("conflicts stored in {dir}/", dir=CONFLICT_DIR.name) + "\n")
@@ -9577,20 +11074,13 @@ def import_sources(items, data, proposed=False):
     URL or the same (first author, year, title) is the same source. Each is put
     as save_record puts it (put_record) and logged; the caller writes the
     vault. `proposed`: they come in as proposals (# ---- proposals)."""
-    def key_of(s):
-        if s.get("doi"):
-            return "doi:" + s["doi"].lower()
-        if s.get("url"):
-            return "url:" + s["url"].lower().rstrip("/")
-        au = author_names(s)
-        return "k:" + slug((au[0] if au else "") + year_of_source(s) + s.get("name", ""))
-    have = {key_of(s): s for s in data["sources"]}
+    have = {source_key(s): s for s in data["sources"]}
     taken = set(by_id(data))
     added = skipped = 0
     lines = []
     at = put_index(data)
     for s in items:
-        k = key_of(s)
+        k = source_key(s)
         if k in have:
             skipped += 1
             continue
@@ -11203,7 +12693,7 @@ ul.log .ref span { color: var(--faint) }
       <dl>
         <dt>@@What it says@@</dt><dd>@@The essay on local-first software argues that data should live first on the device of whoever uses it: the program works without a network, syncs between devices, keeps the data for the long term and leaves control with the user.@@</dd>
         <dt>@@What Peritia takes@@</dt><dd>@@The source is <code>_kustos.json</code>, on disk, synced by Syncthing. The panel is served by <code>_kustos.py</code> itself on 127.0.0.1 only, with no outside network and no dependencies. The parameters on this page live in the same file, beside the data.@@</dd>
-        <dt>@@Where it adapts@@ <i class="nat adaptado">@@adapted@@</i></dt><dd>@@The essay bets on data structures that merge by themselves (CRDTs). Here the merge is Kustos's own: an append-only log per machine and, on opening, the merge of <code>sync-conflict</code> files record by record, the newest <code>updated_at</code> winning. The panel refuses to save over a version that changed on disk after it was read, and reloads the current one.@@</dd>
+        <dt>@@Where it adapts@@ <i class="nat adaptado">@@adapted@@</i></dt><dd>@@The essay bets on data structures that merge by themselves (CRDTs). Here the merge is Kustos's own: an append-only log per machine and, on opening, the merge of <code>sync-conflict</code> files record by record: the version last typed in wins, and what was proposed or signed on the other machine is kept. The panel refuses to save over a version that changed on disk after it was read, and reloads the current one.@@</dd>
       </dl>
     </article>
 
@@ -11723,7 +13213,9 @@ if (location.hash === '#fundamentos') showView('fund');
 # linked to no concept, a gloss, whose forms (same language, same gloss) are
 # the answers; reconstructed forms (*…) are not asked. Spaced in five boxes
 # (DRILL_BOXES: days until asked again): right moves up a box, almost (accents,
-# ł/ß, punctuation or an article missing) stays, wrong goes back to the first.
+# ł/ß, ʾ/ʿ, a space, punctuation or an article missing) stays, wrong goes back
+# to the first. The page has a key for each letter of a romanization that no
+# keyboard has (drill_letters).
 # A day brings at most DRILL_NEW_PER_DAY new items. The answers go to
 # DRILL_LOG, one per machine, append-only, read all together -- never into a
 # record, so practising saves, logs and syncs nothing of the base.
@@ -11758,6 +13250,7 @@ DRILL_LANGS = {
     "kor": ("Korean", "ko-KR", ""), "vie": ("Vietnamese", "vi-VN", "vi_VN"),
     "isl": ("Icelandic", "is-IS", "is_IS"), "slk": ("Slovak", "sk-SK", "sk_SK"),
     "srp": ("Serbian", "sr-RS", "sr_RS"), "slv": ("Slovenian", "sl-SI", "sl_SI"),
+    "syc": ("Classical Syriac", "", ""), "qya": ("Quenya", "", ""),     # no voice reads them
 }
 LANG_ALIASES = {"it": "ita", "de": "deu", "ger": "deu", "fr": "fra", "fre": "fra", "es": "spa",
                 "pt": "por", "en": "eng", "pl": "pol", "tr": "tur", "nl": "nld", "dut": "nld",
@@ -11766,7 +13259,14 @@ LANG_ALIASES = {"it": "ita", "de": "deu", "ger": "deu", "fr": "fra", "fre": "fra
                 "sv": "swe", "no": "nor", "nb": "nor", "nob": "nor", "uk": "ukr", "ar": "ara",
                 "he": "heb", "fa": "fas", "per": "fas", "hi": "hin", "zh": "zho", "chi": "zho",
                 "ja": "jpn", "ko": "kor", "vi": "vie", "is": "isl", "ice": "isl", "sk": "slk",
-                "slo": "slk", "sr": "srp", "sl": "slv"}
+                "slo": "slk", "sr": "srp", "sl": "slv", "jp": "jpn", "syr": "syc"}
+
+
+def lang_code(code):
+    """A language's code as the base keeps it, three letters (ISO 639-3): the
+    two letters, and the older codes, become it; one not known stays as typed."""
+    code = " ".join(str(code or "").split()).lower()
+    return LANG_ALIASES.get(code, code)
 
 
 def lang_info(code):
@@ -11783,10 +13283,11 @@ def _drill_norm(text):
 
 
 def _drill_bare(text):
-    """Only the letters: no accents, ł or ß, punctuation."""
+    """Only the letters: no accents, ł or ß, spaces, punctuation, nor the ʾ and ʿ of a
+    romanization (U+02B0 to U+02FF) or the apostrophe typed for them."""
     text = _drill_norm(text).replace("ł", "l").replace("ß", "ss")
     text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
-    return " ".join(re.sub(r"[^\w ]", " ", text).split())
+    return re.sub("[\\W_\u02b0-\u02ff]", "", text)
 
 
 def _drill_unarticled(text):
@@ -11802,7 +13303,7 @@ def _drill_unarticled(text):
 
 
 def drill_grade(answer, names):
-    """right | almost (accents, ł/ß, punctuation or an article missing) | wrong."""
+    """right | almost (accents, ł/ß, ʾ/ʿ, a space, punctuation or an article missing) | wrong."""
     a = _drill_norm(answer)
     if not a:
         return "wrong"
@@ -11813,6 +13314,14 @@ def drill_grade(answer, names):
     if any(_drill_bare(n) in loose or _drill_bare(_drill_unarticled(n)) in loose for n in names):
         return "almost"
     return "wrong"
+
+
+def drill_letters(name, roman):
+    """The letters of a word's romanization that no keyboard has (ʾ, ṭ, ā). None for a word in
+    Latin letters: its romanization only tells how it sounds."""
+    if not roman or any("LATIN" in unicodedata.name(c, "") for c in name):
+        return set()
+    return {c for c in unicodedata.normalize("NFC", roman).casefold() if c.isalpha() and not c.isascii()}
 
 
 def drill_items(data):
@@ -11830,7 +13339,7 @@ def drill_items(data):
     for f in entries.values():
         if f.get("kind") != "form":
             continue
-        lang, name = (f.get("lang") or "").strip().lower(), (f.get("name") or "").strip()
+        lang, name = lang_code(f.get("lang")), (f.get("name") or "").strip()
         if not lang or not name or name.startswith("*"):
             continue
         n = f.get("reg_n") or 10 ** 9
@@ -11888,9 +13397,21 @@ def machine_rows(what):
     return rows
 
 
+def drill_key(key):
+    """An item's key with its language's code as it is kept now: what was
+    practised as `la` goes on as `lat`."""
+    kind, _, rest = key.partition(":")
+    if kind == "c":
+        cid, _, lang = rest.rpartition(":")
+        return f"c:{cid}:{lang_code(lang)}"
+    lang, _, mark = rest.partition(":")
+    return f"{kind}:{lang_code(lang)}:{mark}"
+
+
 def drill_rows():
     """Every machine's answers, oldest first."""
-    return [r for r in machine_rows("drill") if isinstance(r.get("key"), str) and r.get("box") in DRILL_BOXES]
+    return [dict(r, key=drill_key(r["key"])) for r in machine_rows("drill")
+            if isinstance(r.get("key"), str) and r.get("box") in DRILL_BOXES]
 
 
 def drill_state(rows):
@@ -11938,12 +13459,12 @@ _VOICE_MAKING = {"at": 0.0}     # the server starts `voices make` at most every 
 def voice_conf():
     """{language code: Piper voice} chosen on this machine."""
     got = _read_json(VOICE_CONF) or {}
-    return {k: v for k, v in got.items() if isinstance(v, str) and VOICE_RE.match(v)}
+    return {lang_code(k): v for k, v in got.items() if isinstance(v, str) and VOICE_RE.match(v)}
 
 
 def voice_for(lang, conf=None):
     """The Piper voice of a language, if chosen and on this machine."""
-    v = (voice_conf() if conf is None else conf).get((lang or "").lower())
+    v = (voice_conf() if conf is None else conf).get(lang_code(lang))
     return v if v and (VOICE_DIR / f"{v}.onnx").exists() else None
 
 
@@ -12069,7 +13590,7 @@ def cmd_voices(rest=()):
     def lang_arg():
         if len(rest) < 2:
             raise SystemExit(tr("Which language? One of: {langs}", langs=", ".join(langs) or "-"))
-        return rest[1].strip().lower()
+        return lang_code(rest[1])
 
     if what == "status":
         conf = voice_conf()
@@ -12128,7 +13649,7 @@ def cmd_voices(rest=()):
         return 0
     if what == "make":
         piper_or_exit()
-        only = [rest[1].strip().lower()] if len(rest) > 1 else None
+        only = [lang_code(rest[1])] if len(rest) > 1 else None
         made, removed = voices_make(data, only, say=(lambda *_a: None) if quiet else print)
         if not quiet:
             print(tr("{made} made, {removed} no longer needed removed.", made=made, removed=removed))
@@ -12151,8 +13672,9 @@ def drill_overview(data, today=None):
     langs = {}
     for it in items.values():
         L = langs.setdefault(it["lang"], {"code": it["lang"], "items": 0, "new": 0, "due": 0,
-                                          "boxes": [0] * 5})
+                                          "boxes": [0] * 5, "letters": set()})
         L["items"] += 1
+        L["letters"].update(*(drill_letters(nm, ro) for _fid, nm, ro in it["forms"]))
         rec = last.get(it["key"])
         if rec is None:
             L["new"] += 1
@@ -12162,7 +13684,8 @@ def drill_overview(data, today=None):
     out = []
     for code, L in sorted(langs.items(), key=lambda kv: -kv[1]["items"]):
         name, speech, _piper = lang_info(code)
-        out.append(dict(L, name=name, speech=speech))
+        out.append(dict(L, name=name, speech=speech,
+                        letters=sorted(L["letters"], key=lambda c: (_drill_bare(c), c))))
     new_today = sum(1 for d in first.values() if d == today.isoformat())
     return {"langs": out, "cannot": len(cannot), "new_left": max(0, DRILL_NEW_PER_DAY - new_today),
             "answered": len(last),
@@ -12585,7 +14108,7 @@ WEB_STRINGS = (
     "{n} word(s)", "{n} due", "{n} new", "boxes 1 to 5", "{n} answered today; up to {m} new words left today.",
     "How", "Type the word", "Say it aloud", "{n} form(s) cannot be asked: no gloss and no concept.", "Start",
     "Choose a language.", "Nothing is due now. Come back tomorrow, or add words.", "Listen", "new", "box {n}",
-    "in {lang}", "I do not know", "Check", "Say it aloud in {lang}, then show the answer.", "Show", "Right",
+    "in {lang}", "Special letters", "I do not know", "Check", "Say it aloud in {lang}, then show the answer.", "Show", "Right",
     "Almost", "Not this time", "Back in {n} day(s).", "Back today.", "Next", "Wrong", "Done",
     "{right} right, {almost} almost, {wrong} to see again.", "Languages",
     "Another link between them", "no reason or source", "written {date}", "atypical type",
@@ -13117,7 +14640,7 @@ def web_save(body):
     else:
         if fresh:
             if coll == "entries":
-                out["id"] = new_id(out.get("kind", "concept"), out["name"], taken)
+                out["id"] = new_id(out.get("kind", "concept"), out["name"], taken, out.get("roman", ""))
             elif coll == "sources":
                 out["id"] = new_source_id(out, taken)
             elif coll == "res":
@@ -13747,13 +15270,13 @@ def web_observator(data):
 def web_theme(data):
     """(palette, CSS variables) of the window's theme, for the pages."""
     pal = THEMES.get((data.get("ui") or {}).get("theme"), THEMES["paper"])
-    mono = 'Consolas, "Cascadia Mono", "DejaVu Sans Mono", Menlo, ui-monospace, monospace'
+    mono = 'Consolas, "Cascadia Mono", "DejaVu Sans Mono", Menlo, ui-monospace, "Kustos Syriac", monospace'
     wanted = (data.get("ui") or {}).get("font_mono") or ""
     if re.fullmatch(r"[A-Za-z0-9 ._-]{1,60}", wanted):      # the window's typeface, quoted safely
         mono = f'"{wanted}", ' + mono
     # as the window: the interface in the monospace, the text in Times New Roman
     serif = mono if pal["mono_only"] else \
-        '"Times New Roman", "Liberation Serif", "DejaVu Serif", Georgia, serif'
+        '"Times New Roman", "Liberation Serif", "DejaVu Serif", Georgia, "Kustos Syriac", serif'
     sans = mono
     css = (f"--paper: {pal['card']}; --wash: {pal['shell']}; --rule: {pal['rule']};\n"
            f"  --ink: {pal['ink']}; --soft: {pal['soft']}; --faint: {pal['faint']};\n"
@@ -14943,7 +16466,9 @@ def cmd_passwd(rest=()):
 # the background (a scheduled task, SERVICE_TASK: pythonw, no time limit,
 # restarted if it fails), allows this machine's Tailscale address, puts
 # `tailscale serve` in front of it and checks that the login answers. Run it
-# again after a change; `status`, `stop`, `start`, `restart` and `remove` do
+# again to set it up afresh (a new _kustos.py needs nothing: the server takes
+# it up by itself, see "the program changed");
+# `status`, `stop`, `start`, `restart` and `remove` do
 # what they say (`remove` also turns `tailscale serve` off). PowerShell does
 # the Windows part; the values reach it as $env:KUSTOS_*, never spliced into
 # its text. update-instance.cmd runs `service restart --quiet` after copying.
@@ -15582,6 +17107,65 @@ def open_page(url, browser=""):
     return bool(webbrowser.open(url))
 
 
+# ---- the program changed under the phone's page
+# `web --serve` runs for weeks, and a new _kustos.py saved in this folder (or
+# brought by Syncthing) would wait for a restart by hand. So it looks at its
+# own file every few seconds: once a changed one has held still for two looks,
+# it is loaded beside the running one, and only if it loads does the server
+# stop and the new program take its place -- in the same process, so the
+# Windows task stays as it is. The sessions and the lockout go with it: nobody
+# is logged out, and nobody gets new tries. A program that does not load, or
+# fails before it serves, leaves the one before it in charge; ACCESS_LOG says
+# which. Only --serve does this: the page and the window on the desk run the
+# program as it is each time they open.
+
+WEB_NEXT = None                 # the newer program, loaded, that takes over
+WEB_KEPT = None                 # what the one before hands on: {"sessions", "lock"}
+WEB_UP = False                  # it got as far as serving
+WEB_SHA = WEB_SKIP = ""         # the text of this program; of one that failed
+
+
+def program_newer():
+    """The program in this file as a module, when it is another than the one
+    running (and not one that failed already); None otherwise."""
+    import types
+    raw = Path(__file__).read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    if sha in (WEB_SHA, WEB_SKIP):
+        return None
+    mod = types.ModuleType("_kustos_next")
+    mod.__file__ = __file__
+    mod.WEB_SHA = sha
+    try:
+        exec(compile(raw, __file__, "exec"), mod.__dict__)
+        mod.main                # a file that is not this program has none
+    except Exception as exc:
+        globals()["WEB_SKIP"] = sha
+        access_log("update refused", why=f"{type(exc).__name__}: {exc}"[:200])
+        return None
+    mod.WEB_SHA = sha           # its own text began by emptying it
+    return mod
+
+
+def run():
+    """main(), and then each newer program that `web --serve` found."""
+    now, before = sys.modules[__name__], None
+    while True:
+        now.WEB_NEXT = None
+        try:
+            code = now.main()
+        except (Exception, SystemExit) as exc:
+            if before is None or getattr(now, "WEB_UP", False):
+                raise
+            access_log("update failed", why=f"{type(exc).__name__}: {exc}"[:200])
+            before.WEB_SKIP, before.WEB_KEPT = now.WEB_SHA, now.WEB_KEPT
+            now, before = before, None
+            continue
+        if now.WEB_NEXT is None:
+            return code
+        before, now = now, now.WEB_NEXT
+
+
 def cmd_web(rest=()):
     """Serves the web version on 127.0.0.1 and opens it; stops by itself when
     idle, unless --stay. --allow-host NAME accepts another Host header (a
@@ -15613,8 +17197,11 @@ def cmd_web(rest=()):
     stay = "--stay" in rest
     leash = "--window" in rest          # Kustos.exe holds it: it lasts while its input stays open
     serve = "--serve" in rest
-    global WEB_REMOTE
+    global WEB_REMOTE, WEB_UP, WEB_SHA
     WEB_REMOTE = serve
+    if serve:
+        if not WEB_SHA:             # what is running, before the file changes
+            WEB_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     browser = rest[rest.index("--browser") + 1].strip().lower() \
         if "--browser" in rest and rest.index("--browser") + 1 < len(rest) else ""
     if serve:
@@ -15648,6 +17235,8 @@ def cmd_web(rest=()):
     sessions = {}                   # --serve: session id -> {csrf, created, seen, version, who}
     door = threading.Lock()         # one login at a time
     lock = {"fails": [], "until": 0.0, "count": 0, "step": -1}
+    if serve and WEB_KEPT:          # the program before this one, in the same process
+        sessions, lock = WEB_KEPT["sessions"], WEB_KEPT["lock"]
     mirror = {"timer": None, "blob": None}
     cards = {"stamp": None}         # the base the cards were last written from
     mirroring = threading.Lock()    # one rebuild at a time
@@ -15971,9 +17560,32 @@ def cmd_web(rest=()):
         """Stops the server when idle. Once a minute, takes in what Syncthing
         brought while it runs -- conflicting copies, new files in notes/ --
         as the window does on opening (this may run for days)."""
-        checked = time.monotonic()
+        def looks():
+            try:
+                st = os.stat(__file__)
+                return st.st_mtime_ns, st.st_size
+            except OSError:         # between two versions of it
+                return None
+
+        global WEB_NEXT
+        checked, known, was = time.monotonic(), None, None
         while held[0] or time.monotonic() - last[0] <= WEB_IDLE:
             time.sleep(5)
+            sight = looks() if serve else None
+            if sight and sight != known:
+                if sight == was:    # it held still
+                    known = sight
+                    try:
+                        newer = program_newer()
+                    except OSError:
+                        newer, known = None, None
+                    if newer is not None:
+                        newer.WEB_KEPT = {"sessions": sessions, "lock": lock}
+                        access_log("updated")
+                        with guard:     # a save under way ends first
+                            WEB_NEXT = newer
+                        break
+                was = sight
             if time.monotonic() - checked >= 60:
                 checked = time.monotonic()
                 with guard:
@@ -16008,6 +17620,7 @@ def cmd_web(rest=()):
         print(tr("Kustos on the web at {url}, behind the login: it stays up until stopped "
                  "(Ctrl+C).", url=url), flush=True)
         access_log("server started", port=port)
+        WEB_UP = True
     elif stay or leash:
         print(tr("Kustos on the web at {url}: it stays up until stopped (Ctrl+C).", url=url),
               flush=True)
@@ -16039,6 +17652,9 @@ WEB_HTML = r"""<!doctype html>
 <meta name="mobile-web-app-capable" content="yes">
 <title>Kustos</title>
 <style>
+/* Syriac: the computer's own font for it, larger than the Latin beside it, so that the vowel points can be read */
+@font-face { font-family: "Kustos Syriac"; font-weight: 100 900; unicode-range: U+700-74F, U+860-86F; size-adjust: 128%;
+  src: local("Estrangelo Edessa"), local("Noto Sans Syriac"), local("Segoe UI Historic"); }
 :root {
   /*__THEME__*/
   --radius: 10px;
@@ -16334,6 +17950,9 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 .boxes i { width: 8px; height: max(2px, var(--h)); background: var(--accent); opacity: .35; border-radius: 2px; }
 .boxes i[data-b="4"], .boxes i[data-b="5"] { opacity: .8; }
 #drin { font-size: 22px; width: 100%; margin: 6px 0 12px; }
+.dkeys { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.dkeys .btn { min-width: 42px; min-height: 40px; padding: 4px 6px; font: 22px/1.2 var(--serif); text-transform: none; }
+.dkeys .mark { height: 40px; padding: 10px 6px 0; font-size: 40px; line-height: 30px; }      /* ʾ ʿ: small, at the top of their line */
 .dans { list-style: none; padding: 0; margin: 8px 0; }
 .dans li { font: 24px/1.5 var(--serif); }
 .dans .r { font: 15px var(--mono); color: var(--soft); }
@@ -16345,6 +17964,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 @media (min-width: 900px) { .sheet { align-items: center; } .panel { border-radius: 16px; } }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
 .grid .btn { text-align: left; display: flex; gap: 8px; align-items: center; text-decoration: none; color: inherit; }
+.grid .btn[aria-pressed="true"] { color: var(--paper); }
 #toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   background: var(--ink); color: var(--paper); padding: 10px 16px; border-radius: 999px; font-size: 14px;
   opacity: 0; pointer-events: none; transition: opacity .2s; max-width: calc(100% - 32px); z-index: 20; }
@@ -16408,7 +18028,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
          background: var(--paper); font-size: 14px; }
   #app { flex: 1; min-height: 0; height: auto; grid-template-columns: 180px minmax(260px, 320px) 1fr; }
   #rail { display: block; overflow-y: auto; border-right: 1px solid var(--rule); padding: 6px 0 28px; }
-  .tabs { display: none; }               /* the rail's COLLECTIONS take their place */
+  #tabs { display: none; }               /* the rail's COLLECTIONS take their place */
   #desk { display: block; flex: none; background: var(--wash); border-bottom: 1px solid var(--rule); }
   .menubar { display: flex; padding: 1px 6px; border-bottom: 1px solid var(--rule); background: var(--paper); }
   .menubar button { border: 0; background: transparent; padding: 3px 9px; font: 13px var(--mono); color: var(--ink); }
@@ -16605,6 +18225,21 @@ function T(s, v) {
 }
 const ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ESC[c]);
+/* esc, with the addresses in the text made links (as md_inline's, for what is not markdown) */
+function linked(s) {
+  const pair = {")": "(", "]": "[", "}": "{"}, many = (u, c) => u.split(c).length;
+  let out = "", at = 0;
+  s = String(s == null ? "" : s);
+  for (const m of s.matchAll(/(^|[^\p{L}\p{N}\/@.\-])((?:https?:\/\/|www\.)[\p{L}\p{N}][^\s<>"]*)/giu)) {
+    let u = m[2];
+    while (u && (".,;:!?*'\u2019\u201d\u00bb".includes(u.slice(-1)) ||
+                 pair[u.slice(-1)] && many(u, u.slice(-1)) > many(u, pair[u.slice(-1)]))) u = u.slice(0, -1);
+    const i = m.index + m[1].length;
+    out += esc(s.slice(at, i)) + `<a target="_blank" rel="noopener noreferrer" href="${esc(/^http/i.test(u) ? u : "https://" + u)}">${esc(u)}</a>`;
+    at = i + u.length;
+  }
+  return out + esc(s.slice(at));
+}
 const short = label => String(label).split("  ")[0];
 const S = {office: false, q: "", coll: "", rows: [], total: 0, counts: {}, order: "register", rec: null, sel: null,
            edit: null, dirty: false, busy: false, listY: 0, fromList: false, all: {}};
@@ -16846,7 +18481,7 @@ function readOpen() {
   const parts = [`<div class="kicker">${esc(r.kind_label)}${r.n ? " · nº " + r.n : ""}</div><h1 class="title">${esc(r.title)}</h1>`];
   for (const k of ["notes_raw", "notes", "body"]) if (r.html && r.html[k]) parts.push(`<div class="md">${r.html[k]}</div>`);
   if (r.log && r.log.length) parts.push(`<ul class="log">` + r.log.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)))
-    .map(i => `<li><span class="d">${esc(i.date)}</span><span>${esc(i.text)}</span></li>`).join("") + `</ul>`);
+    .map(i => `<li><span class="d">${esc(i.date)}</span><span>${linked(i.text)}</span></li>`).join("") + `</ul>`);
   const el = $("#reader");
   el.innerHTML = `<div class="rbar"><button class="btn" data-act="read-x">${esc(T("Close"))}</button></div><div class="page">${parts.join("")}</div>`;
   el.hidden = false;
@@ -17869,7 +19504,7 @@ function lbCabinets(coll, pre, o) {                      // cabinets of drawers:
 }
 function lbCases(coll, pre, o) {                         // bookcases: as many as the spines need
   const list = lbSorted(LB.files.filter(f => f.coll === coll)), n = list.length;
-  const thick = n < 80 ? o.fat || 0.085 : n < 400 ? 0.058 : 0.04, out = [];
+  const thick = n < 80 ? o.fat || 0.085 : n < 400 ? 0.075 : 0.054, out = [];
   const R = o.rows, rh = (o.h - 0.22) / R, wide = o.w - 0.12;
   let f = null, row = 0, x = 0;
   const open = () => { out.push(f = {id: pre + out.length, type: "case", coll, w: o.w, h: o.h, d: o.d, rows: R, rh, files: [], sp: []}); row = 0; x = 0; };
@@ -17892,31 +19527,32 @@ const lbGrid = (cols, rows, w, y0, h, gap) => {          // the fronts of the dr
     out.push([-w / 2 + c * cw + gap, y0 + h - (r + 1) * ch + gap, -w / 2 + (c + 1) * cw - gap, y0 + h - r * ch - gap]);
   return out;
 };
-function lbBuild() {
+function lbBuild() {                                     // what stands along the walls goes up to the ceiling
   const has = c => LB.files.some(f => f.coll === c), big = LB.files.filter(f => f.coll === "entries").length > 400;
   const F = [];
   const few = LB.files.filter(f => f.coll === "sources").length < 60;
-  const cases = has("sources") ? lbCases("sources", "books", few ? {w: 1.8, h: 1.75, d: 0.36, rows: 4, fat: 0.1} : {w: 2.4, h: 2.75, d: 0.36, rows: 7}) : [];
+  const cases = has("sources") ? lbCases("sources", "books", few ? {w: 1.8, h: LBH, d: 0.36, rows: 8, fat: 0.13} : {w: 2.4, h: LBH, d: 0.36, rows: 8}) : [];
   const cat = has("entries") ? lbCabinets("entries", "verba", big
-    ? {look: "catalog", w: 2.1, h: 1.55, d: 0.55, cap: 60, cells: lbGrid(6, 6, 2.02, 0.42, 1.06, 0.012)}
-    : {look: "catalog", w: 1.5, h: 1.35, d: 0.55, cap: 60, cells: lbGrid(4, 4, 1.42, 0.42, 0.86, 0.014)}) : [];
-  const cab = has("people") ? lbCabinets("people", "people", {look: "cabinet", w: 0.62, h: 1.4, d: 0.62, cap: 48, least: 5, cells: lbGrid(1, 4, 0.58, 0.05, 1.3, 0.02)}) : [];
-  const med = has("corpus") ? lbCabinets("corpus", "corpus", {look: "health", w: 0.8, h: 1.4, d: 0.45, cap: 200, least: 6, one: true, cells: lbGrid(1, 3, 0.74, 0.05, 1.28, 0.02)}) : [];
-  const res = has("res") ? lbCases("res", "res", {w: 1.5, h: 1.35, d: 0.45, rows: 3, fat: 0.13}) : [];
+    ? {look: "catalog", w: 2.1, h: LBH, d: 0.55, cap: 40, cells: lbGrid(4, 12, 2.02, 0.42, 3.24, 0.014)}
+    : {look: "catalog", w: 1.5, h: LBH, d: 0.55, cap: 40, cells: lbGrid(3, 12, 1.42, 0.42, 3.24, 0.014)}) : [];
+  const cab = has("people") ? lbCabinets("people", "people", {look: "cabinet", w: 0.62, h: LBH, d: 0.62, cap: 24, least: 5, cells: lbGrid(1, 11, 0.58, 0.05, 3.6, 0.02)}) : [];
+  const med = has("corpus") ? lbCabinets("corpus", "corpus", {look: "health", w: 0.8, h: LBH, d: 0.45, cap: 200, least: 1, one: true, cells: lbGrid(1, 9, 0.74, 0.05, 3.58, 0.02)}) : [];
+  const res = has("res") ? lbCases("res", "res", {w: 1.1, h: LBH, d: 0.45, rows: 8, fat: 0.13}) : [];
   const leg = x => [0, 1, 2].map(i => [x - 0.21, 0.5 - i * 0.22, x + 0.21, 0.7 - i * 0.22]);
   const desk = lbCabinets("notes", "desk", {look: "desk", w: 1.9, h: 0.76, d: 0.85, cap: 400, least: 6, one: true,
                                             cells: leg(-0.7).concat(leg(0.7))});
   // the walls: most bookcases at the back, the rest with verba on the left, people and health on the right
-  const back = cases.slice(0, Math.max(Math.min(2, cases.length), Math.ceil(cases.length * 0.62)));
+  const back = cases.slice(0, Math.max(Math.min(2, cases.length), Math.ceil(cases.length * 0.8)));
   const left = cat.concat(res, cases.slice(back.length)), right = cab.concat(med);
   const run = (l, g) => l.reduce((a, f) => a + f.w + g, 0);
-  const W = Math.max(8, run(back, 0.06) + 1.6), D = Math.max(6.4, run(left, 0.3) + 1, run(right, 0.12) + 3);
+  const W = Math.max(8, run(back, 0.06) + 1.6), D = Math.max(6.4, run(left, 0.3) + 2.9, run(right, 0.12) + 4.6);
   LB.room = LB.lay.room || [Math.ceil(W * 2) / 2, Math.ceil(D * 2) / 2];
   const [w, d] = LB.room;
   let x = -run(back, 0.06) / 2;
   for (const f of back) { Object.assign(f, {x: x + f.w / 2, z: -d / 2 + f.d / 2 + 0.02, r: 0}); x += f.w + 0.06; }
   let z = -d / 2 + 0.75;
   for (const f of left) { Object.assign(f, {x: -w / 2 + f.d / 2 + 0.02, z: z + f.w / 2, r: 1}); z += f.w + 0.3; }
+  const lend = z;
   z = -d / 2 + 0.75;
   for (const f of right) { Object.assign(f, {x: w / 2 - f.d / 2 - 0.02, z: z + f.w / 2, r: 3}); z += f.w + 0.12; }
   const rend = z;
@@ -17928,15 +19564,16 @@ function lbBuild() {
     ...{plant: {w: 0.5, h: 1.5, d: 0.5}, armchair: {w: 0.85, h: 0.95, d: 0.85}, table: {w: 1.2, h: 0.72, d: 0.7},
         rug: {w: 2.4, h: 0.01, d: 1.6}, lamp: {w: 0.36, h: 1.6, d: 0.36}, shelf: {w: 1.2, h: 1.8, d: 0.35}}[t]}));
   LB.deskf = desk[0];
-  // what hangs on the walls: over the low furniture as it first stood, so arranging leaves it in its place
-  const over = (f, def) => f ? (f.r === 1 || f.r === 3 ? f.z : f.x) : def;
+  // what hangs on the walls: past the furniture as it first stood, so arranging leaves it in its place
+  const past = (z, o) => Math.max(o.w / 2 - d / 2 + 0.1, Math.min(d / 2 - o.w / 2 - 0.1, z + o.w / 2));
   LB.wall = [
-    {id: "clock", on: "n", u: 0, y: 3.32, w: 0.5, h: 0.5, act: "timeline", name: T("Timeline")},
-    {id: "board", on: "w", u: over(cat[0], 0), y: 2.35, w: 1.7, h: 0.95, act: "practice", name: T("Practice")},
-    {id: "map", on: "e", u: over(cab[Math.floor((cab.length - 1) / 2)], 0), y: 2.35, w: 1.7, h: 0.95, act: "map0", name: T("Map")},
-    {id: "chart", on: "e", u: med[0] ? Math.max(med[0].z, over(cab[Math.floor((cab.length - 1) / 2)], 0) + 1.35) : 1.5, y: 2.3, w: 0.8, h: 1.15, act: "corpus", name: T("Body map")},
-    {id: "skills", on: "w", u: over(cat[0], 0) + 1.45, y: 2.4, w: 0.7, h: 0.55, act: "@skills", name: T("Skills")},
-    {id: "window", on: "e", u: Math.min(d / 2 - 0.9, rend + 0.95), y: 2.05, w: 1.3, h: 1.5}];
+    {id: "clock", on: "n", u: w / 2 - Math.max(0.3, (w - run(back, 0.06)) / 4), y: 2.3, w: 0.5, h: 0.5, act: "timeline", name: T("Timeline")},
+    {id: "board", on: "w", from: lend, y: 2.45, w: 1.7, h: 0.95, act: "practice", name: T("Practice")},
+    {id: "skills", on: "w", from: lend + 0.5, y: 1.5, w: 0.7, h: 0.55, act: "@skills", name: T("Skills")},
+    {id: "map", on: "e", from: rend + 0.15, y: 2.65, w: 1.7, h: 0.95, act: "map0", name: T("Map")},
+    {id: "chart", on: "e", from: rend + 0.6, y: 1.4, w: 0.8, h: 1.15, act: "corpus", name: T("Body map")},
+    {id: "window", on: "e", from: rend + 2.15, y: 2.05, w: 1.3, h: 1.5}];
+  for (const o of LB.wall) if (o.u === undefined) o.u = past(o.from, o);
   for (const f of F) {
     const at = LB.lay.at[f.id];
     if (at) { f.x = at[0]; f.z = at[1]; f.r = at[2]; }
@@ -19256,14 +20893,14 @@ function sec(label, html, k) { return `<div class="sec"${k ? ` data-f="${k}"` : 
 function logHtml(items, key) {
   const list = (items || []).slice().reverse().sort((a, b) => String(b.date).localeCompare(String(a.date)));
   const shown = S.all[key] ? list : list.slice(0, 12);
-  return `<ul class="log">${shown.map(i => `<li><span class="d">${esc(i.date)}</span><span>${esc(i.text)}</span></li>`).join("")}</ul>` +
+  return `<ul class="log">${shown.map(i => `<li><span class="d">${esc(i.date)}</span><span>${linked(i.text)}</span></li>`).join("")}</ul>` +
     (list.length > shown.length ? `<button class="btn quiet" data-act="all" data-k="${key}">${esc(T("show all {n}", {n: list.length}))}</button>` : "");
 }
 function tasksHtml(r) {
   const mark = {doing: "/", waiting: "&gt;", done: "&#10003;", cancelled: "&#8211;"};
   return `<ul class="tasks">` + (r.tasks || []).map((t, i) =>
     `<li class="task"><button class="box" data-act="task" data-i="${i}" aria-label="${esc(t.text)}">${mark[t.state] || ""}</button>` +
-    `<span>${esc(t.text)}${t.due ? `<span class="due">${esc(t.due + (t.at ? " " + t.at : ""))}</span>` : ""}</span></li>`).join("") + `</ul>`;
+    `<span>${linked(t.text)}${t.due ? `<span class="due">${esc(t.due + (t.at ? " " + t.at : ""))}</span>` : ""}</span></li>`).join("") + `</ul>`;
 }
 function readingsHtml(r) {
   const rs = r.readings || [], f = r.form, unit = f.unit || "";
@@ -19291,7 +20928,7 @@ function readingsHtml(r) {
   }
   const rows = rs.slice().reverse().slice(0, S.all.readings ? rs.length : 12).map(x =>
     `<tr><td>${esc(x.date)}</td><td class="v st-${esc(x.status)}">${esc(x.value)} ${esc(unit)}</td>` +
-    `<td>${esc(x.note || "")}${x.status !== "ok" && x.status !== "unknown" ? ` <span class="st-${esc(x.status)}">(${esc(T({near: "near the limit", out: "out"}[x.status] || x.status))})</span>` : ""}</td></tr>`).join("");
+    `<td>${linked(x.note)}${x.status !== "ok" && x.status !== "unknown" ? ` <span class="st-${esc(x.status)}">(${esc(T({near: "near the limit", out: "out"}[x.status] || x.status))})</span>` : ""}</td></tr>`).join("");
   return svg + `<table class="readings">${rows}</table>` +
     (rs.length > 12 && !S.all.readings ? `<button class="btn quiet" data-act="all" data-k="readings">${esc(T("show all {n}", {n: rs.length}))}</button>` : "");
 }
@@ -19301,7 +20938,7 @@ function ledgerHtml(r) {
   const L = r.ledger, all = (L.rows || []).slice().reverse();
   const rows = S.all.entries ? all : all.slice(0, 12);
   const table = (head, body) => `<table class="readings">` + (head ? `<tr>${head.map(h => `<td>${esc(h)}</td>`).join("")}</tr>` : "") +
-    body.map(c => `<tr>${c.map((x, i) => `<td${i === 1 ? ' class="v"' : ""}>${esc(x)}</td>`).join("")}</tr>`).join("") + `</table>`;
+    body.map(c => `<tr>${c.map((x, i) => `<td${i === 1 ? ' class="v"' : ""}>${linked(x)}</td>`).join("")}</tr>`).join("") + `</table>`;
   let h = table(null, rows.map(x => [x.date, x.amount, x.text]));
   if (all.length > rows.length) h += `<button class="btn quiet" data-act="all" data-k="entries">${esc(T("show all {n}", {n: all.length}))}</button>`;
   if ((L.months || []).length) h += `<span class="lbl">${esc(T("By month"))}</span>` +
@@ -19333,7 +20970,7 @@ function renderRecord(changed) {
   const obs = `<span class="obsline" title="${esc(r.observator || T("unsigned"))}">${eye} ${esc(said)}</span>`;
   out.push(maintBanner(r));
   out.push(`<div class="kicker">${esc(kicker)} · ${obs}</div><h1 class="title${ch.has("name") ? " changed" : ""}" data-f="name">${esc(r.title)}</h1>`, looseBanner(r));
-  if (r.facts && r.facts.length) out.push(`<div class="sub">${esc(r.facts.join(" · "))}</div>`);
+  if (r.facts && r.facts.length) out.push(`<div class="sub">${linked(r.facts.join(" · "))}</div>`);
   const quick = {person: ["interactions", "Add to the log"], org: ["interactions", "Add to the log"],
                  item: ["log", "Add to the log"], account: ["entries", "Add an entry"],
                  measure: ["readings", "Add a reading"],
@@ -19354,7 +20991,7 @@ function renderRecord(changed) {
     if (v == null || v === "") continue;
     const linked = fd.k === "source" && r.source && r.source.id;
     if ((fd.w === "line" || fd.w === "choice" || fd.w === "suggest") && !linked && !["tags", "domains"].includes(fd.k) && String(v).length <= 48) {
-      facts.push(`<div${m ? ' class="changed"' : ""} data-f="${fd.k}"><span class="lbl">${esc(label)}</span><div class="val">${esc(fd.w === "choice" ? optLabel(fd, v) : v)}</div></div>`);
+      facts.push(`<div${m ? ' class="changed"' : ""} data-f="${fd.k}"><span class="lbl">${esc(label)}</span><div class="val">${fd.w === "choice" ? esc(optLabel(fd, v)) : linked(v)}</div></div>`);
       continue;
     }
     flush();
@@ -19373,13 +21010,13 @@ function renderRecord(changed) {
     } else if (fd.k === "links") {
       put(sec(label, `<ul class="contacts">${(r.contacts || []).map(contactHtml).join("")}</ul>`));
     } else if (fd.w === "choice") put(sec(label, `<div class="val">${esc(optLabel(fd, v))}</div>`));
-    else put(sec(label, `<div class="val${fd.w === "text" ? " mono" : ""}">${esc(v)}</div>`));
+    else put(sec(label, `<div class="val${fd.w === "text" ? " mono" : ""}">${linked(v)}</div>`));
   }
   flush();
   if (r.files && r.files.length) out.push(sec(T("Files"), `<div class="files">` + r.files.map(f =>
     BOOT.local ? `<button class="go" data-act="file" data-name="${esc(f)}">${esc(f)}</button>`
                : `<div class="go">${esc(f)}</div>`).join("") + `</div>`));
-  if (r.cite) out.push(sec(T("Citation (ABNT)"), `<div class="cite">${esc(r.cite)}</div>` +
+  if (r.cite) out.push(sec(T("Citation (ABNT)"), `<div class="cite">${linked(r.cite)}</div>` +
     `<button class="btn quiet" data-act="copy">${esc(T("Copy"))}</button>`));
   if (r.out.length) out.push(sec(T("Links"), `<ul class="links">${r.out.map(a => goItem(a, true)).join("")}</ul>`, "edges")
     .replace('class="sec"', ch.has("edges") ? 'class="sec changed"' : 'class="sec"'));
@@ -19422,9 +21059,9 @@ function obsHtml(r) {
                    o.confidence ? T("confidence {n}", {n: o.confidence}) : "",
                    o.source ? T("SOURCE") + ": " + o.source : ""].filter(Boolean).join(" · ");
     return `<li><span class="d">${esc(o.date)}</span><span><span class="k">${esc(head)}</span>` +
-      (o.distinction ? `<span class="why">${esc(o.distinction)}</span>` : "") +
-      (facts ? `<span class="why">${esc(facts)}</span>` : "") +
-      (o.notes ? `<span class="why">${esc(o.notes)}</span>` : "") +
+      (o.distinction ? `<span class="why">${linked(o.distinction)}</span>` : "") +
+      (facts ? `<span class="why">${linked(facts)}</span>` : "") +
+      (o.notes ? `<span class="why">${linked(o.notes)}</span>` : "") +
       (o.changed.length ? `<span class="why">${esc(T("changed: {fields}", {fields: o.changed.join(", ")}))}</span>` : "") +
       o.before.map(b => `<span class="was">${esc(T("before") + " " + b[0] + ": " + b[1])}</span>`).join("") +
       (o.deletable ? `<button class="btn quiet danger" data-act="obs-del" data-id="${esc(o.id)}">${esc(T("Delete"))}</button>` : "") +
@@ -20114,7 +21751,7 @@ function newSheet() {
       `<span class="dot c-${c}"></span>${esc(BOOT.kinds[k])}</button>`).join("") + `</div>`);
 }
 function menuSheet() {
-  openSheet(`<div class="grid"><button class="btn" data-act="practice">${esc(T("Practice"))}</button>` +
+  openSheet(`<div class="grid"><button class="btn" data-act="office">${esc(T("Office"))}</button><button class="btn" data-act="practice">${esc(T("Practice"))}</button>` +
     `<button class="btn" data-act="graph0">${esc(T("Link graph"))}</button>` +
     `<button class="btn" data-act="monads0">${esc(T("Monads"))}</button>` +
     `<button class="btn" data-act="timeline">${esc(T("Timeline"))}</button>` +
@@ -21628,6 +23265,18 @@ async function drillStart() {
   }
   drillRender();
 }
+function drillKeysHtml(it) {
+  // the letters of a romanization no keyboard has, a key for each; Tab passes them by
+  const l = D.over.langs.find(x => x.code === it.lang);
+  return l && l.letters.length ? `<div class="dkeys" role="group" aria-label="${esc(T("Special letters"))}">` +
+    l.letters.map(c => `<button class="btn${/[\u02b0-\u02ff]/.test(c) ? " mark" : ""}" type="button" tabindex="-1" data-act="dr-key">${esc(c)}</button>`).join("") + `</div>` : "";
+}
+function drillType(text) {
+  const inp = $("#drin");
+  if (!inp) return;
+  inp.focus();
+  if (!document.execCommand("insertText", false, text)) inp.setRangeText(text, inp.selectionStart, inp.selectionEnd, "end");
+}
 function drillAnswersHtml(it) {
   return `<ul class="dans">${it.answers.map(a => `<li><span class="w" lang="${esc(it.speech || it.lang)}">${esc(a.name)}</span>` +
     (a.roman ? ` <span class="r">[${esc(a.roman)}]</span>` : "") +
@@ -21642,7 +23291,7 @@ function drillRender() {
   let body;
   if (!D.shown) {
     body = D.mode === "write"
-      ? `<form id="drform" class="sec" autocomplete="off"><input id="drin" class="f" lang="${esc(it.speech || it.lang)}" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="${esc(T("in {lang}", {lang: it.lang_name}))}">` +
+      ? `<form id="drform" class="sec" autocomplete="off"><input id="drin" class="f" lang="${esc(it.speech || it.lang)}" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="${esc(T("in {lang}", {lang: it.lang_name}))}">` + drillKeysHtml(it) +
         `<div class="row2"><button class="btn quiet" type="button" data-act="dr-skip">${esc(T("I do not know"))}</button><button class="btn primary">${esc(T("Check"))}</button></div></form>`
       : `<div class="sec"><p class="sub">${esc(T("Say it aloud in {lang}, then show the answer.", {lang: it.lang_name}))}</p>` +
         `<button class="btn primary" data-act="dr-show">${esc(T("Show"))}</button></div>`;
@@ -21694,6 +23343,7 @@ async function drillAct(act, b) {
   else if (act === "dr-mode") { D.mode = b.dataset.m; drillHome(); }
   else if (act === "dr-start") { drillUnlock(); drillStart(); }
   else if (act === "dr-home") { try { D.over = await api("api/drill"); } catch (e) { /* keep the last */ } drillHome(); }
+  else if (act === "dr-key") drillType(b.textContent);
   else if (act === "dr-skip") drillSend({answer: ""});
   else if (act === "dr-show") { const it = D.items[D.i]; D.shown = true; D.result = null; drillRender(); drillSay(it.answers[0].name, it.speech, it.answers[0].id, it.answers[0].audio); }
   else if (act === "dr-grade") drillSend({grade: b.dataset.g});
@@ -21948,7 +23598,7 @@ for (const [ev, on] of [["click", ".card [data-f] > .lbl"], ["dblclick", ".card 
 // the keys; a press on the list keeps the keys in the field (the mouse) or at least the list (a finger)
 document.addEventListener("keyup", e => sgCaret(e.target));
 document.addEventListener("focusout", e => { if (e.target === SG.ta && !SG.press) sgClose(); });
-document.addEventListener("mousedown", e => { if (e.target.closest && e.target.closest(".sugg")) e.preventDefault(); });
+document.addEventListener("mousedown", e => { if (e.target.closest && e.target.closest(".sugg, .dkeys")) e.preventDefault(); });
 document.addEventListener("pointerdown", e => {
   if (!sgShown()) return;
   if (e.target.closest && e.target.closest(".sugg")) sgPress(true);
@@ -22616,6 +24266,13 @@ def timed(what, extra=None):
     return wrap
 
 
+# Tk draws a text font by font, each stretch from left to right: in a font that
+# has the space but not the letters, two Syriac words come out in the wrong
+# order. A whole Syriac stretch, spaces and all, is given to a font that has both.
+SYRIAC_FONTS = ("Estrangelo Edessa", "Noto Sans Syriac", "Segoe UI Historic")
+SYRIAC_RUN = re.compile("[\u0700-\u074f\u0860-\u086f]+(?:[\\s.,:;·-]+[\u0700-\u074f\u0860-\u086f]+)*")
+
+
 def NameField(parent, app):
     """A card's NAME field (see the class below). Tkinter is imported only when
     a window opens, so the class is made on the first call, then kept."""
@@ -22632,7 +24289,9 @@ def NameField(parent, app):
                                  bg=PAPER, fg=INK, relief="flat", bd=0, padx=0, pady=0,
                                  highlightthickness=0, insertbackground=INK, insertwidth=2,
                                  undo=False, exportselection=True)
-                self._lines = 1
+                self._lines, self._said = 1, None
+                if app.syriac:
+                    self.tag_configure("syriac", font=(app.syriac, app.f_name[1] + 3))
                 self.bind("<Return>", self._enter)
                 self.bind("<KP_Enter>", self._enter)
                 self.bind("<Tab>", lambda e: (self.tk_focusNext().focus_set(), "break")[1])
@@ -22661,9 +24320,18 @@ def NameField(parent, app):
                 self._fit()
 
             def _fit(self):
+                said = super().get("1.0", "end-1c")
+                if said != self._said:
+                    self._said = said
+                    self.tag_remove("syriac", "1.0", "end")
+                    for m in SYRIAC_RUN.finditer(said):
+                        self.tag_add("syriac", f"1.0 + {m.start()}c", f"1.0 + {m.end()}c")
                 try:
                     n = int(self.tk.call(self._w, "count", "-update", "-displaylines",
                                          "1.0", "end-1c") or 0) + 1
+                    if self.tag_ranges("syriac"):           # a taller line than those it counts by
+                        px = int(self.tk.call(self._w, "count", "-update", "-ypixels", "1.0", "end") or 0)
+                        n = max(n, -(-px // tkfont.Font(font=self.cget("font")).metrics("linespace")))
                 except (tk.TclError, ValueError):
                     n = 1
                 if n != self._lines:
@@ -25340,6 +27008,7 @@ class MarkdownKeys:
         ("md_code", re.compile(r"`[^`\n]+`"), 0),
         ("md_link", re.compile(r"\[\[[^\]\n]+\]\]|\[[^\]\n]+\]\([^)\n]+\)"), 0),
         ("md_tag", re.compile(r"(?<![\w#&])#[^\s#.,;:!?()\[\]]+"), 0),
+        ("md_syriac", SYRIAC_RUN, 0),
     )
 
     def __init__(self, app, t):
@@ -25363,6 +27032,9 @@ class MarkdownKeys:
         t.tag_configure("md_link", foreground=STAMP, underline=True)
         t.tag_configure("md_tag", foreground=OXIDE)
         t.tag_configure("md_mark", foreground=SOFT)
+        if app.syriac:
+            t.tag_configure("md_syriac", font=(app.syriac, abs(f["size"]) + 3))
+            t.tag_raise("md_syriac")
         for tag in ("md_link", "md_tag", "md_mark"):
             t.tag_raise(tag)
         if "caret" in t.tag_names():            # the block keeps its colours on a heading
@@ -25590,9 +27262,29 @@ class MarkdownKeys:
                 t.tag_add(tag, at(a), at(b))
 
 
+# an address written bare in the text; a [text](address) is matched first, to be left as it is
+BARE_URL_RE = re.compile(r"\[[^\]\n]+\]\([^)\s]+\)|(?<![^\W_])(?<![/@.-])"
+                         r"((?:https?://|www\.)[^\W_][^\s<>\"\x00]*)", re.IGNORECASE)
+
+
+def url_trim(url, before=""):
+    """The address without what belongs to the sentence: the full stop, the
+    comma, a bracket it did not open, the == or __ that began before it."""
+    if before[-2:] in ("==", "__"):
+        url = url.split(before[-2:])[0]
+    while url:
+        c = url[-1]
+        if c in ".,;:!?*'\u2019\u201d\u00bb" or c in ")]}" and url.count(c) > url.count("([{"[")]}".index(c)]):
+            url = url[:-1]
+        else:
+            break
+    return url
+
+
 def md_inline(text):
-    """Inline markdown to HTML: code, bold, italic, links. A [[link]] is a span
-    with its target in data-to, which the page makes live (web_md)."""
+    """Inline markdown to HTML: code, bold, italic, links, bare addresses. A
+    [[link]] is a span with its target in data-to, which the page makes live
+    (web_md)."""
     import html
     out, parts, wikis = [], re.split(r"(`[^`\n]+`)", text), []
 
@@ -25603,11 +27295,19 @@ def md_inline(text):
                      f'{html.escape(said or to)}</span>')
         return f"\x00{len(wikis) - 1}\x00"
 
+    def bare(m):
+        url = url_trim(m.group(1), m.string[:m.start()]) if m.group(1) else ""
+        if not url:
+            return m.group(0)
+        href = url if url.lower().startswith("http") else "https://" + url
+        wikis.append(f'<a href="{html.escape(href)}">{html.escape(url)}</a>')
+        return f"\x00{len(wikis) - 1}\x00" + m.group(1)[len(url):]
+
     for part in parts:
         if part.startswith("`") and part.endswith("`") and len(part) > 1:
             out.append("<code>" + html.escape(part[1:-1]) + "</code>")
             continue
-        s_ = html.escape(WIKI_RE.sub(wiki, part.replace("\x00", "")))
+        s_ = html.escape(BARE_URL_RE.sub(bare, WIKI_RE.sub(wiki, part.replace("\x00", ""))))
         s_ = MARK_RE.sub(r"<mark>\1</mark>", s_)
         s_ = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: "<strong>" + (m.group(1) or m.group(2)) + "</strong>", s_)
         s_ = re.sub(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?!\*)", r"<em>\1</em>", s_)
@@ -26532,6 +28232,7 @@ class App:
         self.f_row = (body, 11)
         self.f_meta = (mono, 9)
         self.f_label = (mono, 8)
+        self.syriac = self.pick(SYRIAC_FONTS, "")
 
         root.title("Index")
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -26660,6 +28361,7 @@ class App:
         self.list.column("loc", width=96, anchor="e", stretch=False)
         self.list.pack(fill="both", expand=True)
         self.list.tag_configure("sub", foreground=FAINT, font=self.f_meta)
+        self.list.tag_configure("syriac", foreground=FAINT, font=(self.syriac or self.f_meta[0], self.f_meta[1] + 2))
         self.list.tag_configure("cancel", foreground=FAINT, font=self.f_meta)
         self.list.bind("<<TreeviewSelect>>", self.on_pick)
         self.list.bind("<Button-3>", self.row_menu)
@@ -29309,7 +31011,7 @@ class App:
     def insert_row(self, r, loc):
         text, sub = self.row_text(r)
         self.list.insert("", "end", iid=r["id"], text=one_liner(text, 60),
-                         values=(one_liner(sub, 60), loc), tags=("sub",))
+                         values=(one_liner(sub, 60), loc), tags=("syriac" if SYRIAC_RUN.search(text) else "sub",))
 
     def filter_sig(self):
         return (self.q.get().strip(), self.scope, self.tag, self.viewmode, self.date,
@@ -30529,7 +32231,7 @@ class App:
             return None
         old = rec["id"]
         if old.startswith("__"):
-            rec["id"] = new_id(rec["kind"], rec["name"], set(by_id(load_json())))
+            rec["id"] = new_id(rec["kind"], rec["name"], set(by_id(load_json())), rec.get("roman", ""))
         links, inverse, unparsed = take_links(self.vc.edges_text(), rec, load_json())
         if unparsed:
             rec["edge_drafts"] = unparsed
@@ -31083,6 +32785,7 @@ class App:
                 body.append(f"  ~ {nm}  ({rid})")
             for coll, rid, nm in r["skipped_deleted"]:
                 body.append(f"  - {nm}  ({rid}, " + tr("deleted") + ")")
+            body += ["  - " + unlinked_text(x) for x in r["unlinked"]]
             body.append("  " + tr("{n} kept", n=r["kept"]) + "\n")
         self.show_text(tr("Conflicts merged"), "\n".join(body))
 
@@ -39464,7 +41167,7 @@ def main():
     if cmd == "migrate":
         return cmd_migrate()
     if cmd == "merge":
-        return cmd_merge()
+        return cmd_merge_records(rest) if rest else cmd_merge()
     if cmd == "doctor":
         return cmd_doctor_observe(rest) if "--observe" in rest else cmd_doctor()
     if cmd in ("checkpoint", "bloco"):
@@ -39479,6 +41182,8 @@ def main():
         return cmd_rels(rest)
     if cmd == "set":
         return cmd_set(rest)
+    if cmd == "propose":
+        return cmd_propose(rest)
     if cmd == "files":
         return cmd_files(rest)
     if cmd == "real-dates":
@@ -40024,6 +41729,8 @@ PT = {
         "{file}: {added} entraram, {replaced} atualizados",
     ", {n} deleted":
         ", {n} apagados",
+    ", {n} link(s) to deleted records dropped":
+        ", {n} ligação(ões) a registros apagados retirada(s)",
     "repeated id: {id}":
         "id repetido: {id}",
     "{id}: person without a name":
@@ -40174,6 +41881,8 @@ PT = {
         "nenhum arquivo de conflito na pasta",
     "deleted":
         "apagado",
+    "link to a deleted record":
+        "ligação a um registro apagado",
     "{n} kept as they were":
         "{n} mantidos como estavam",
     "conflicts stored in {dir}/":
@@ -41337,8 +43046,8 @@ PT = {
         "O ensaio sobre software local-first defende que os dados fiquem primeiro no aparelho de quem usa: o programa funciona sem rede, sincroniza entre dispositivos, preserva os dados a longo prazo e deixa o controle com o usuário.",
     "The source is <code>_kustos.json</code>, on disk, synced by Syncthing. The panel is served by <code>_kustos.py</code> itself on 127.0.0.1 only, with no outside network and no dependencies. The parameters on this page live in the same file, beside the data.":
         "A fonte é o <code>_kustos.json</code>, no disco, sincronizado pelo Syncthing. O painel é servido pelo próprio <code>_kustos.py</code> só em 127.0.0.1, sem rede externa e sem dependências. Os parâmetros desta página moram no mesmo arquivo, ao lado dos dados.",
-    "The essay bets on data structures that merge by themselves (CRDTs). Here the merge is Kustos's own: an append-only log per machine and, on opening, the merge of <code>sync-conflict</code> files record by record, the newest <code>updated_at</code> winning. The panel refuses to save over a version that changed on disk after it was read, and reloads the current one.":
-        "O ensaio aposta em estruturas de dados que se fundem sozinhas (CRDTs). Aqui a fusão é a do Kustos: um log só-de-acréscimo por máquina e, ao abrir, a fusão dos <code>sync-conflict</code> registro a registro, vencendo o <code>updated_at</code> mais novo. O painel recusa gravar sobre uma versão que mudou no disco depois de lida e recarrega a atual.",
+    "The essay bets on data structures that merge by themselves (CRDTs). Here the merge is Kustos's own: an append-only log per machine and, on opening, the merge of <code>sync-conflict</code> files record by record: the version last typed in wins, and what was proposed or signed on the other machine is kept. The panel refuses to save over a version that changed on disk after it was read, and reloads the current one.":
+        "O ensaio aposta em estruturas de dados que se fundem sozinhas (CRDTs). Aqui a fusão é a do Kustos: um log só-de-acréscimo por máquina e, ao abrir, a fusão dos <code>sync-conflict</code> registro a registro: vence a versão digitada por último, e o que foi proposto ou assinado na outra máquina é mantido. O painel recusa gravar sobre uma versão que mudou no disco depois de lida e recarrega a atual.",
     "References":
         "Referências",
     "Available at":
@@ -41860,6 +43569,8 @@ PT = {
         "caixa {n}",
     "in {lang}":
         "em {lang}",
+    "Special letters":
+        "Letras especiais",
     "I do not know":
         "Não sei",
     "Check":
@@ -43015,6 +44726,24 @@ PT = {
     "{field} is not set by hand.": "{field} não se altera à mão.",
     "{field} is not a field of {id} (its fields: {fields}).":
         "{field} não é um campo de {id} (seus campos: {fields}).",
+    "Classical Syriac": "Siríaco clássico",
+    "Quenya": "Quenya",
+    "line {n}: {why}": "linha {n}: {why}",
+    "already there": "já estava lá",
+    "line {n}: one of new, set or link": "linha {n}: um só entre new, set e link",
+    "{id}: nothing is proposed to this collection": "{id}: nada se propõe a esta coleção",
+    "{field} is not a field it can have": "{field} não é um campo que ele possa ter",
+    "a new record is one of: {names}": "um registro novo é um destes: {names}",
+    "a link says its reason, or its source": "uma ligação diz a sua razão, ou a sua fonte",
+    "{n} line(s) in {name}: read it, take out what is not so, then propose it.":
+        "{n} linha(s) em {name}: leia, tire o que não for assim e só então proponha.",
+    "usage: propose <file> [--apply] [--force] | propose --loose <file> [--least 0.6]":
+        "uso: propose <arquivo> [--apply] [--force] | propose --loose <arquivo> [--least 0.6]",
+    "Write it somewhere else: this folder is the base's own.": "Grave em outro lugar: esta pasta é da própria base.",
+    "{m} new record(s), {c} changed, {l} new link(s); {x} line(s) left out.":
+        "{m} registro(s) novo(s), {c} alterado(s), {l} ligação(ões) nova(s); {x} linha(s) de fora.",
+    "Proposed: {n} record(s), {l} link(s). On the page, is:proposed shows them; sign each on its card.":
+        "Propostos: {n} registro(s), {l} ligação(ões). Na página, is:proposed os mostra; assine cada um no cartão.",
     "usage: set <id> FIELD=value [FIELD=value ...] [--apply] [--force]":
         "uso: set <id> CAMPO=valor [CAMPO=valor ...] [--apply] [--force]",
     "Nothing changes.": "Nada muda.",
@@ -43058,6 +44787,49 @@ PT = {
     "The draft's file has the new id in its header.":
         "O arquivo do rascunho tem o novo id no cabeçalho.",
     "{id} was before: {ids}": "{id} antes era: {ids}",
+    # merge: a repeated record joined into the one that is kept
+    "usage: merge <keep_id> <other_id> [--apply] [--force], or merge alone, for the conflict files":
+        "uso: merge <id_que_fica> <outro_id> [--apply] [--force], ou só merge, para os arquivos de conflito",
+    "{a} and {b} are one record already.": "{a} e {b} já são um registro só.",
+    "{a} ({x}) and {b} ({y}): only two records of one kind are joined.":
+        "{a} ({x}) e {b} ({y}): só se juntam dois registros do mesmo tipo.",
+    "Health records are not joined.": "Registros de saúde não se juntam.",
+    "Drafts are not joined: each is a file of its own.":
+        "Rascunhos não se juntam: cada um é um arquivo próprio.",
+    "Accounts are not joined: their entries would count twice.":
+        "Contas não se juntam: os lançamentos contariam duas vezes.",
+    "{id} is signed by {who}: what another observator signed is not joined.":
+        "{id} está assinado por {who}: o que outro observador assinou não se junta.",
+    "{id} signs records: it is kept, not joined into another; two observators are never merged.":
+        "{id} assina registros: ele fica, não se junta a outro; dois observadores nunca se fundem.",
+    "stays": "fica", "goes": "sai", "signed": "assinado",
+    "a proposal waits to be signed": "uma proposta espera assinatura",
+    "empty in the first, filled from the second:": "vazio no primeiro, preenchido com o do segundo:",
+    "lists united, what the second adds:": "listas unidas, o que o segundo acrescenta:",
+    "only proposed": "só proposto",
+    "{state}: the merge signs it": "{state}: ao juntar, fica assinado",
+    "Nobody had signed the first: the merge signs it.":
+        "Ninguém tinha assinado o primeiro: ao juntar, ele fica assinado.",
+    "different in the two; the first's stays (set {id} FIELD=value changes it):":
+        "diferente nos dois; fica o do primeiro (set {id} CAMPO=valor o muda):",
+    "not kept: {value}": "não fica: {value}",
+    "one domain for a source; the first's stays (its LINKS change it):":
+        "um domínio por fonte; fica o do primeiro (muda-se nas LIGAÇÕES dele):",
+    "links it takes:": "ligações que ele recebe:",
+    "links both had:": "ligações que os dois tinham:",
+    "links between the two, which go (are they really one?):":
+        "ligações entre os dois, que saem (são mesmo um só?):",
+    "other records that named the second:": "outros registros que citavam o segundo:",
+    "a health record": "um registro de saúde",
+    "{n} of the links it takes still wait to be signed, in the first's proposal.":
+        "{n} das ligações que ele recebe ainda esperam assinatura, na proposta do primeiro.",
+    "files:": "arquivos:",
+    "(the same bytes as {name})": "(os mesmos bytes de {name})",
+    "{name} could not be renamed: it keeps its name, and is still found from {id}.":
+        "{name} não pôde ser renomeado: fica com o nome que tem, e {id} ainda o encontra.",
+    "Written: {b} is part of {a} now, and its id still finds it.":
+        "Gravado: {b} agora faz parte de {a}, e o id dele ainda o encontra.",
+    "joined into {id}: {ids}": "juntados a {id}: {ids}",
     "mentions": "menciona",
     "by heart": "de cor", "By heart": "De cor", "By heart (Mens)": "De cor (Mens)", "today": "hoje", "tomorrow": "amanhã", "in {n} days": "em {n} dias",
     "One question today": "Uma pergunta hoje", "{n} questions today": "{n} perguntas hoje", "Nothing more today": "Por hoje é só", "Nothing by heart yet": "Nada de cor ainda",
@@ -43161,4 +44933,4 @@ PT = {
 }
 
 if __name__ == "__main__":
-    sys.exit(main() or 0)
+    sys.exit(run() or 0)
