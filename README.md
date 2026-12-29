@@ -1002,8 +1002,8 @@ unless its first words are `--base <folder>`. `PROG` is the program's folder
 without `--base`. Whatever is written goes under `BASE`, and a process started
 from here takes its words from `program_args()`, which carry the folder along.
 `_kustos_program.txt` is read by `_kustos.cmd` and `Kustos.cs`, never by
-`_kustos.py`. To test on a temporary copy, copy `_kustos.py` into
-that copy and run it from there; running the repository's file against an
+`_kustos.py`. To test on a temporary copy, run
+`python _kustos.py --base <copy> [command]`; running the repository's file against an
 empty repository folder gives an empty base (and `doctor` passes on it).
 
 ### Architecture
@@ -1544,8 +1544,10 @@ Ideas that span several sections:
 
 - **Dev**: this repository, public on GitHub: anyone can read it, so nothing
   personal goes into the code, the docs or the commit messages either.
-- **Instance**: a separate folder, outside this repository, which holds the
-  program *and the owner's data*. Its location is not recorded here.
+- **Instance**: a separate folder, outside this repository, which holds *the
+  owner's data*. A `_kustos_program.txt` there points to the owner's checkout of
+  this repository, whose `main` is the program in daily use. Its location is not
+  recorded here.
 
 The rules, in order:
 
@@ -1554,13 +1556,15 @@ The rules, in order:
 2. **Both instances always run the same, latest program.**
    An instance with a `_kustos_program.txt` runs the repository's own program:
    there is nothing to copy, and a change is live there as soon as it is saved.
+   So that checkout stays on `main`, and nothing is developed in it.
 3. **The owner's data never goes to GitHub.** `.gitignore` keeps out `_kustos.json`,
    logs, locks, mirrors, reports, conflicts and Syncthing files; never add them,
    and never copy real records into tests, fixtures or examples.
 
 ### How a change is made
 
-1. Edit `_kustos.py` here, in the repository.
+1. Edit `_kustos.py` in a clone of its own, on a new branch from `main`: not in
+   the checkout the instance runs, nor in a folder Syncthing carries.
 2. Test on a **temporary copy** of the personal data (a `kustos_*` folder in
    `%TEMP%`), never on the instance itself; delete the copy, and any
    screenshots, afterwards. Health data is sensitive. Or test on invented
@@ -1568,18 +1572,20 @@ The rules, in order:
    through Kustos's own save functions (`tools\demo.cmd` opens it in
    `%TEMP%\kustos_demo`); its pictures can be shared, and it refuses a folder
    it did not make.
-3. `python _kustos.py doctor` must report 0 errors.
+3. `python _kustos.py doctor` must report 0 errors on invented records, and on
+   the copy of the personal data no error that was not there before.
 4. Commit with an English message ending in
-   `Co-Authored-By: Claude <noreply@anthropic.com>`, then push.
-5. Unless the instance runs this program by its `_kustos_program.txt`, copy to
-   the instance (`tools\update-instance.cmd`, or copy
-   `_kustos.py`, `_kustos.cmd`, `kustos.ico`, `kustos_basemap.json`,
-   `_kustos_window/Kustos.cs`) **only when
-   Kustos is closed** — check that no `python`/`pythonw` process is running, or
-   ask the owner — then verify the copies match (ignoring CRLF/LF). The
+   `Co-Authored-By: Claude <noreply@anthropic.com>`, then push and open a pull
+   request to `main`. The owner merges it.
+5. To use it: **Kustos closed** — check that no `python`/`pythonw` process is
+   running, or ask the owner — then `_kustos.cmd checkpoint <name>` in the
+   instance, `git pull` in the checkout it runs, and the doctor again. The
    always-on `web --serve` (task *Kustos web*) does not count: it holds nothing
-   unsaved, and `update-instance.cmd` restarts it after copying
-   (`service restart --quiet`).
+   unsaved, and takes up the new program by itself. When `Kustos.cs` changed,
+   `_kustos.cmd exe` builds the window again.
+
+An instance that keeps the program beside its records, without a
+`_kustos_program.txt`, gets a copy instead: `tools\update-instance.cmd`.
 
 Force pushes are run by the owner, not by Claude.
 
@@ -1635,8 +1641,8 @@ Force pushes are run by the owner, not by Claude.
 
 Kustos is written by its owner with [Claude](https://claude.ai) (Anthropic) as
 coding assistant: Claude Code sessions, on any of the owner's machines or in
-the cloud, read this part of the README before changing anything, work in the
-repository, test on a temporary copy or on invented data, and leave their
+the cloud, read this part of the README before changing anything, work in a
+clone of the repository, test on a temporary copy or on invented data, and leave their
 commits co-authored (`Co-Authored-By: Claude <noreply@anthropic.com>`). The
 owner reviews, merges and runs what touches the instance.
 
