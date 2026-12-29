@@ -58,6 +58,7 @@ the path finder with its steps written out.
    types too (the menu `⋯`). `_kustos.cmd` is the only launcher: with a
    word it runs that instead -- `_kustos.cmd tk` the Tk window, the program
    as it was before the page, `_kustos.cmd logbook` its logbook,
+   `_kustos.cmd mens` the day's questions,
    `_kustos.cmd service`, `_kustos.cmd backup`, `_kustos.cmd doctor`...
    (`_kustos.cmd help` lists them). Windows open without a console, the other
    commands print in the console they were typed in. Both the page and the
@@ -322,6 +323,24 @@ It refuses any folder it did not make, so it never touches a real base.
   (or `python _kustos.py real-dates [apply [order]]`) finds log entries whose
   text starts with a date — as imported notes have it, `20240311…` — and, on
   confirmation, makes it the entry's date.
+- **By heart (Mens)** (`a`, the INDEX bar's box, or `python _kustos.py mens`):
+  what you want to know without looking, asked back from your own records.
+  Press `h` on a record and Kustos asks what it means, which concept a meaning
+  belongs to, who wrote it and when, and what it ties to and why, with the
+  reasons you gave. In a text, `==a passage==` is a highlight, the same as
+  Obsidian's (select it and type `=` twice), and is asked as a gap; a whole
+  passage, by how it goes on. The records your ties lean on most are offered,
+  a number each; nothing is ever marked by itself, and health and the things of
+  the house cannot be. You answer before you look, in your head, on paper or
+  typed (which is not kept), `Enter` shows it, and `1` `2` `3` say how it went:
+  not yet, almost, knew it (`Ctrl+Z` takes the last one back). What you know
+  returns after 3, 8, 21, 55 and 144 days, what you missed tomorrow, and one
+  whose answer changed, a new tie say, the next day; a record is asked one
+  thing a day. **On paper** (`p`) prints the day's questions with lines to
+  write on, and Kustos goes through the same sheet with you when you come back
+  to it. `t`, after an answer, shows what else the record may be tied to. The
+  box on a record's card chooses what is asked of it, `is:heart` lists what you
+  marked. It all stays in `_kustos.mens.<machine>.jsonl`, never in a record.
 - **Practice languages** (the web version's menu › *Practice*, on the phone as
   on the desk, or **View › Practice languages**): the verba drilled in their
   languages. A meaning is shown — a concept, or for a form linked to no
@@ -873,6 +892,7 @@ python _kustos.py observe                  how much is observed again; criteria 
 python _kustos.py logbook                  the base as a logbook (read-only)
 python _kustos.py cards [off]   one markdown card per person, word and source, for Obsidian
 python _kustos.py exe [--look]             Windows: builds Kustos.exe, the window (--look: only what it would need)
+python _kustos.py mens                     what to know by heart, asked back from your records
 python _kustos.py publish [--write | --site <folder>]   what is marked PUBLIC, against the site's folder
 python _kustos.py peritia [--no-open] [--port N]   the web version, opened on its Skills page
 python _kustos.py web [--stay] [--no-open] [--port N] [--browser firefox|edge]   the whole base, in the browser
@@ -937,7 +957,7 @@ records, **notes** `n_` — shown as "drafts", **res** `r_` things), geo, observ
 observations, file, register, conflicts, lock, doctor, editing from the shell,
 checkpoint, cellula, monad files, mirror, search, history, migration, upgrade,
 citation, body map (the page's `#corpus`), health report, peritia, practice,
-web, themes, motion, cards (the Tk `*Card` editors), body map (Tk) (the same
+mens, web, themes, motion, cards (the Tk `*Card` editors), body map (Tk) (the same
 figure and plates on a Canvas), window (`App`, the main window), livro
 (`BookView`, the logbook), graph, monads, timeline, map, app (`cmd_app` and
 `main()`), and finally Portuguese (the `PT` dict). Most `cmd_*` functions sit
@@ -1100,6 +1120,20 @@ Ideas that span several sections:
   `parse_bulk_concepts`/`save_bulk_concepts` read the bulk entry's
   `name | gloss: form (lang); …` lines. Test with Piper stood in for (no
   voice can be downloaded in the cloud session) and in a headless browser.
+- **Mens** (`# ==== mens`; the page's `MN` and `mens*`, over the page in
+  `#reader`): a question is a record's id and a part of it, `gloss`, `name`,
+  `by`, `ties` or `mark:<hash>` (`mens_parts` is the one place that says what a
+  record can be asked, `mens_question` how), so a new part goes in both, with
+  its name in `MENS_LABEL`. Marks (`on`, `off`), answers (`box`, `was`, `h`: the
+  hash of the answer given) and printed sheets are lines of `MENS_LOG`, one file
+  per machine, read by `machine_rows` (cached by the files' stamps, as
+  Practice's); nothing goes into the base, so no schema, no observation, no
+  conflict. The last line of a question is its state (`mens_state`; ids through
+  `canon`, so a rename keeps them); `again` grades from the box before the last
+  answer. `mens_today` is pure: give it a `day` to look ahead or to simulate, as
+  a test of `MENS_BOXES` should. `MARK_RE` is also the page's `<mark>`
+  (`md_inline`), and `publish_body` takes the marks out. Only `MENS_COLLS`:
+  never corpus nor res, nor a tie to one.
 - **Peritia** (`# ==== peritia`): the skills panel is a page of the web app
   (`cmd_web`): `/skills`, from the template `PERITIA_HTML` (strings as
   `@@English@@`, translated by `tr` when the page is built; `@@NONCE@@` gives
