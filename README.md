@@ -63,9 +63,8 @@ the path finder with its steps written out.
    commands print in the console they were typed in. Both the page and the
    window can be open on the same base. The empty
    folder will be the locus of files.
-   On Windows you can also make a shortcut to `pythonw.exe "<folder>\_kustos.py"` with
-   `kustos.ico` as its icon (`python tools/make_icon.py` draws it) and pin it to the
-   Start menu or the taskbar.
+   For a window of its own in Windows, with its place in the taskbar, copy the folder
+   `_kustos_window` too and choose **Base › Kustos.exe…** (see below).
 3. Upon the first entry, the program creates the `_kustos.json` database. All files are local and don't leave your computer, unless you use a cloud or sync app.
 
 ### Trying it on invented data
@@ -169,6 +168,25 @@ It refuses any folder it did not make, so it never touches a real base.
   of this computer, is refused. The site is a folder `_situs` beside Kustos's,
   with its own `montar.py` and `conteudo/`, or the one given by
   `publish --site <folder>`.
+- **Kustos.exe, a window of its own** (Windows; **Base › Kustos.exe…**, or
+  `python _kustos.py exe`): the same page, without the browser around it, in the
+  colours of its palette, with its place in the taskbar. It is one text file,
+  `_kustos_window/Kustos.cs`, built on your computer in a second by the C#
+  compiler Windows already has; change it, build it again. It keeps nothing and
+  does nothing of Kustos's: it starts `_kustos.py`, shows its page with the
+  engine of Windows 11 (WebView2) and lets it go when closed, so a change to
+  `_kustos.py` needs no build. Any address outside Kustos opens in your browser,
+  which stays as good a way in as before. The first build takes three small
+  libraries of Microsoft's from an address written in `_kustos.py`, and uses them
+  only if they are byte for byte the ones expected and Windows recognises
+  Microsoft's signature on them. A program built at home has no signature of its
+  own: where Smart App Control is on, Windows refuses it, so Kustos looks first,
+  builds nothing, and asks you to leave it on.
+- **Files dropped on the page**, or on that window: onto the open record, whose
+  file it becomes (`_kustos_files/notus/<id>.pdf`), or into `ignotus`, to be
+  sorted later. They are copied, never moved, never over another, and one the
+  record already has is not kept twice; what Windows runs when clicked (`.exe`,
+  `.lnk`, `.hta`…) is refused.
 - **Linked entries** between any registers (`author_of`, `cites`,
   `attested_in`, `defined_in`, `translates`, `measured_in`…). Labels outside of the table are accepted and marked as atypical.
   Every card, a person's included, has a LINKS field, one link per line:
@@ -854,6 +872,7 @@ python _kustos.py reobserve <id>           a record's observations: who, when, w
 python _kustos.py observe                  how much is observed again; criteria without a concept
 python _kustos.py logbook                  the base as a logbook (read-only)
 python _kustos.py cards [off]   one markdown card per person, word and source, for Obsidian
+python _kustos.py exe [--look]             Windows: builds Kustos.exe, the window (--look: only what it would need)
 python _kustos.py publish [--write | --site <folder>]   what is marked PUBLIC, against the site's folder
 python _kustos.py peritia [--no-open] [--port N]   the web version, opened on its Skills page
 python _kustos.py web [--stay] [--no-open] [--port N] [--browser firefox|edge]   the whole base, in the browser
@@ -1135,6 +1154,20 @@ Ideas that span several sections:
   (`Handler.answer`): the whole base is one answer of a few hundred KB,
   a few times smaller compressed. Pages are never compressed (they carry the
   session's token).
+- **The window** (`# ==== Kustos.exe`, `_kustos_window/Kustos.cs`): C# 5, as
+  `csc.exe` of .NET Framework reads no later. It runs `web --no-open --window`,
+  reads the address from the line printed, and holds its standard input: when
+  that closes the server stops at once, unless a browser asked something in the
+  last 90 s (the window's user agent ends in `KustosWindow`), when it goes back
+  to the idle rule. `window_facts` only looks (Smart App Control's state is read
+  from the registry, never written), `window_parts` pins the libraries by hash,
+  `window_build` compiles aside and swaps, renaming a `Kustos.exe` still open.
+  To raise the libraries' version, change `WINDOW_PARTS` and `WINDOW_FROM`
+  together. In the cloud it compiles with Mono (`mcs -langversion:5`), and runs
+  there against a stand-in for WebView2; the real one only runs on Windows.
+- **Files dropped** (`file_add`, `/api/files/add?name=&id=`, the bytes as the
+  body): not JSON, so it is answered before `read_json`; `FILES_RUN` is what is
+  refused.
 - **The login** (`web --serve`, under `# ---- the login` before `cmd_web`):
   the long-running web app for the owner's devices through Tailscale. Every
   page and call needs a session (`Handler.session`; `/login` and
@@ -1430,7 +1463,8 @@ The rules, in order:
 4. Commit with an English message ending in
    `Co-Authored-By: Claude <noreply@anthropic.com>`, then push.
 5. Copy to the instance (`tools\update-instance.cmd`, or copy
-   `_kustos.py`, `_kustos.cmd`, `kustos.ico`, `kustos_basemap.json`) **only when
+   `_kustos.py`, `_kustos.cmd`, `kustos.ico`, `kustos_basemap.json`,
+   `_kustos_window/Kustos.cs`) **only when
    Kustos is closed** — check that no `python`/`pythonw` process is running, or
    ask the owner — then verify the copies match (ignoring CRLF/LF). The
    always-on `web --serve` (task *Kustos web*) does not count: it holds nothing
@@ -1447,7 +1481,8 @@ Force pushes are run by the owner, not by Claude.
   docstring and under *Command lines*) and, when it is for daily use, an item
   of the page too; never a script, a `.cmd` or a second program beside them.
   A tool that grew outside is brought in the same way (`checkpoint` and
-  `cell` were).
+  `cell` were). `Kustos.exe` is only the page's frame: a feature goes in
+  `_kustos.py`, never in `Kustos.cs`.
 - Code, comments, commit messages and docs are in **English**. Portuguese is an
   optional interface language: strings go through `tr(...)` and their
   translation into the `PT` dict at the end of the file. A `tr` placeholder must

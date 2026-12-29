@@ -63,6 +63,13 @@ for %%F in (_kustos.py _kustos.cmd kustos.ico kustos_basemap.json) do (
         exit /b 1
     )
 )
+rem Kustos.exe's one text file; the window itself is built there (Base > Kustos.exe)
+if not exist "%TARGET%\_kustos_window" mkdir "%TARGET%\_kustos_window"
+copy /y "_kustos_window\Kustos.cs" "%TARGET%\_kustos_window\" >nul || (
+    echo Could not copy Kustos.cs. Run this again.
+    pause
+    exit /b 1
+)
 rem the launchers that _kustos.cmd took in (tk, logbook, peritia, service, backup)
 for %%F in (_kustos_tk.cmd _kustos_logbook.cmd _kustos_peritia.cmd _kustos_serve.cmd _kustos_backup.cmd) do (
     if exist "%TARGET%\%%F" del "%TARGET%\%%F" && echo Removed %%F: now _kustos.cmd does it

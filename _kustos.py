@@ -70,6 +70,8 @@ USAGE
                                       Piper's voices for Practice (pip install piper-tts)
     python _kustos.py cards [off]     one markdown card per person, word and source, for
                                       Obsidian to search, link and list; off: no more
+    python _kustos.py exe [--look]    Windows: builds Kustos.exe, a window of its own, from
+                                      _kustos_window/Kustos.cs; --look: only what it needs
     python _kustos.py publish [--write | --site <folder>]
                                       what is marked PUBLIC, against the site's folder;
                                       --write puts it there (sending it is the site's)
@@ -6872,6 +6874,58 @@ def open_files_folder(select=None):
         return False
 
 
+# What a drop may not bring: files Windows runs, or that open an address, when clicked.
+FILES_RUN = set("exe com bat cmd ps1 psm1 vbs vbe js jse wsf wsh hta msi msp msix appx scr pif cpl dll sys lnk url "
+                "reg jar inf gadget application appref-ms msc scf chm iso img vhd vhdx library-ms search-ms".split())
+FILES_MOST = 500 * 1024 * 1024      # bytes of one file
+
+
+def file_add(stream, size, name, rid, lock):
+    """A file dropped on the page: a record's (notus/<id>.pdf, <id>-2.pdf), or,
+    without one, ignotus's under its own name. Copied, never moved, never over
+    another; one the record already has is not kept twice. `lock` is the
+    server's: held to look and to name, not while the bytes come."""
+    if WEB_REMOTE:
+        raise ValueError(tr("Only on the computer that serves Kustos."))
+    name = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(name)).split()).strip(". ")[-150:]
+    ext = Path(name).suffix[1:]
+    if not re.fullmatch(r"[A-Za-z0-9]{1,8}", ext) or ext.lower() in FILES_RUN:
+        raise ValueError(tr("{name}: this kind of file is not kept here.", name=name or "?"))
+    if not 0 < size <= FILES_MOST:
+        raise ValueError(tr("{name}: empty, or over {n} MB.", name=name, n=FILES_MOST // 1048576))
+    with lock:
+        if rid and by_id(load_json()).get(rid) is None:
+            raise ValueError(tr("This record no longer exists."))
+    folder = NOTUS if rid else IGNOTUS
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp, mark, left = folder / f".{secrets.token_hex(6)}.tmp", hashlib.sha256(), size
+    try:
+        with open(tmp, "xb") as f:
+            while left:
+                part = stream.read(min(left, 1 << 20))
+                if not part:
+                    raise ValueError(tr("{name}: it did not come whole.", name=name))
+                f.write(part)
+                mark.update(part)
+                left -= len(part)
+        with lock:
+            for p in record_files(load_json(), rid) if rid else (x for x in IGNOTUS.iterdir() if x.is_file() and x != tmp):
+                if p.stat().st_size == size and hashlib.sha256(p.read_bytes()).hexdigest() == mark.hexdigest():
+                    return {"name": p.name, "message": tr("{name} is already here, as {there}.", name=name, there=p.name)}
+            there = {x.name.lower() for x in folder.iterdir()}
+            stem, n = rid or Path(name).stem, 1
+            while True:
+                to = f"{stem}{'' if n == 1 else f'-{n}' if rid else f' ({n})'}.{ext.lower() if rid else ext}"
+                if to.lower() not in there:
+                    break
+                n += 1
+            tmp.rename(folder / to)
+        return {"name": to, "message": tr("{name} kept as {there}.", name=name, there=to) if rid else
+                tr("{name} is in ignotus, to be sorted.", name=to)}
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def files_problems(data):
     """Warnings: files whose name points at no record."""
     idx = by_id(data)
@@ -12162,6 +12216,11 @@ WEB_KIND_LABEL = {"person": "person", "org": "organization", "concept": "concept
                   "item": "item", "account": "account"}
 # the strings the page's script shows, translated when the page is built
 WEB_STRINGS = (
+    "on", "off", "still deciding", "not known", "C# compiler", "comes with this Windows", "not found", "not built yet", "built",
+    "older than Kustos.cs", "Building…", "Build it again", "Build it", "Open it", "keep it with this record", "to be sorted later",
+    "{i} of {n}: {name}", "it did not go: a folder, or a file in use?",
+    "Smart App Control is on, and it refuses programs built at home. Leave it on: Kustos goes on in the browser, as it is now.",
+    "A window of Kustos's own, with its place in the taskbar. It is built here, in a second, from one text file, Kustos.cs; change it and build it again.",
     "Publish", "Publish…", "changed", "the same", "to remove", "changed by hand", "to confirm", "refused",
     "remove it all the same", "write Kustos's over it", "publish it all the same", "the page", "what changes",
     "See the site", "Write to the site ({n})", "{n} written.", "The site's check passed.", "The site's check did not pass:",
@@ -13357,7 +13416,7 @@ def web_boot(token, auth=False, data=None):
     (web --serve), so the page offers to log out and goes to the login when
     its session ends."""
     return {"token": token, "auth": auth, "lang": LANG, "today": TODAY(), "fields": web_fields(),
-            "local": not auth, "obsidian": not auth and obsidian_vault() is not None, "notices": [x for x in (backup_notice(),) if x],
+            "local": not auth, "windows": sys.platform == "win32", "obsidian": not auth and obsidian_vault() is not None, "notices": [x for x in (backup_notice(),) if x],
             "sfields": SOURCE_FIELDS,
             "colls": [[c, tr(x)] for c, x in zip(COLLS, ("People", "Verba", "Sources",
                                                          "Corpus", "Drafts", "Res"))],
@@ -14175,10 +14234,12 @@ def web_api(method, path, query, body):
             got = load_basemap()
             return (200, got) if got else (404, {"error": tr(
                 "No basemap (kustos_basemap.json): only the records are drawn.")})
-        if path in ("/api/publish", "/api/publish/preview", "/api/cards") and WEB_REMOTE:
+        if path in ("/api/publish", "/api/publish/preview", "/api/cards", "/api/exe") and WEB_REMOTE:
             raise ValueError(tr("Only on the computer that serves Kustos."))
         if method == "GET" and path == "/api/publish":
             return 200, web_publish(load_json())
+        if method == "GET" and path == "/api/exe":
+            return 200, window_facts()
         if method == "GET" and path == "/api/cards":
             return 200, {"on": cards_on(), "folder": CARDS_DIR.name}
         if method != "POST":
@@ -14188,6 +14249,13 @@ def web_api(method, path, query, body):
             return 200, dict(web_publish(load_json()), wrote=got)
         if path == "/api/publish/preview":
             return 200, {"ok": open_page(site_preview(load_json()))}
+        if path == "/api/exe":                 # built again, or opened once built
+            if body.get("open") is True:
+                if not WINDOW_EXE.exists() or not hasattr(os, "startfile"):
+                    raise ValueError(tr("Not found."))
+                os.startfile(str(WINDOW_EXE))
+                return 200, {"ok": True}
+            return 200, dict(window_facts(), message=window_build(), built=True, current=True)
         if path == "/api/obsidian":
             return 200, web_obsidian(body)
         if path == "/api/cards":
@@ -14598,7 +14666,7 @@ def run_ps(script, task=SERVICE_TASK, **values):
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
                             "Bypass", "-Command", script], capture_output=True, text=True,
-                           env=env, timeout=120)
+                           env=env, timeout=120, **_quiet_flags())
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, "", str(exc)
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
@@ -15233,6 +15301,7 @@ def cmd_web(rest=()):
             else:
                 extra_hosts.add(rest[i + 1].strip().lower())
     stay = "--stay" in rest
+    leash = "--window" in rest          # Kustos.exe holds it: it lasts while its input stays open
     serve = "--serve" in rest
     global WEB_REMOTE
     WEB_REMOTE = serve
@@ -15263,6 +15332,8 @@ def cmd_web(rest=()):
     token = secrets.token_urlsafe(24)
     guard = threading.Lock()        # one call at a time: they all read and write the base
     last = [time.monotonic()]
+    held = [stay or leash]          # not stopped for being idle
+    others = [0.0]                  # the last request of a browser, not of the window that holds it
     hosts = set()
     sessions = {}                   # --serve: session id -> {csrf, created, seen, version, who}
     door = threading.Lock()         # one login at a time
@@ -15311,6 +15382,17 @@ def cmd_web(rest=()):
         mirror["timer"] = threading.Timer(1.5, rebuild_mirror)
         mirror["timer"].daemon = True
         mirror["timer"].start()
+
+    class Counted:
+        """A request's body, and how much of it was read."""
+
+        def __init__(self, raw):
+            self.raw, self.n = raw, 0
+
+        def read(self, size):
+            part = self.raw.read(size)
+            self.n += len(part)
+            return part
 
     class Server(ThreadingHTTPServer):
         daemon_threads = True
@@ -15464,6 +15546,8 @@ def cmd_web(rest=()):
 
         def route(self, method):
             last[0] = time.monotonic()
+            if "KustosWindow" not in (self.headers.get("User-Agent") or ""):
+                others[0] = last[0]
             if self.headers.get("Host", "").lower() not in hosts:
                 return self.answer(403, {"error": tr("Not found.")})
             url = urlsplit(self.path)
@@ -15517,7 +15601,7 @@ def cmd_web(rest=()):
                 return self.answer(403, {"error": tr("This page is not the one Kustos opened: "
                                                       "open it again from Kustos.")})
             body = {}
-            if method == "POST":
+            if method == "POST" and url.path != "/api/files/add":
                 body = self.read_json()
                 if body is None:
                     return None
@@ -15527,6 +15611,21 @@ def cmd_web(rest=()):
                 if path is None:
                     return self.answer(404, {"error": tr("No sound for this word yet.")})
                 return self.answer(200, path.read_bytes(), "audio/wav")
+            if method == "POST" and url.path == "/api/files/add":       # a file dropped on the page: its bytes
+                size, came = 0, None
+                try:
+                    size = int(self.headers.get("Content-Length") or 0)
+                    query = parse_qs(url.query)
+                    with guard:
+                        rec_id = canon(load_json(), (query.get("id") or [""])[0])
+                    came = Counted(self.rfile)
+                    return self.answer(200, file_add(came, size, (query.get("name") or [""])[0], rec_id, guard))
+                except (ValueError, OSError) as exc:
+                    left = min(size, FILES_MOST) - came.n if came else 0
+                    while left > 0 and (part := self.rfile.read(min(left, 1 << 20))):
+                        left -= len(part)               # the browser hears the answer once its bytes are taken
+                    self.close_connection = True
+                    return self.answer(400, {"error": str(exc)})
             if serve and method == "POST" and url.path == "/api/logout":
                 sessions.pop(self.cookie_sid(), None)
                 access_log("logout", **self.who())
@@ -15563,7 +15662,7 @@ def cmd_web(rest=()):
         brought while it runs -- conflicting copies, new files in notes/ --
         as the window does on opening (this may run for days)."""
         checked = time.monotonic()
-        while stay or time.monotonic() - last[0] <= WEB_IDLE:
+        while held[0] or time.monotonic() - last[0] <= WEB_IDLE:
             time.sleep(5)
             if time.monotonic() - checked >= 60:
                 checked = time.monotonic()
@@ -15578,13 +15677,28 @@ def cmd_web(rest=()):
                 rebuild_cards()
         server.shutdown()
 
+    def let_go():
+        """The window closed, or died: its end of the input went. Kustos stops
+        at once, so that the next window runs the program as it is by then --
+        or by itself, as always, when a browser has the page open too."""
+        try:
+            while sys.stdin.buffer.read(4096):
+                pass
+        except (AttributeError, OSError, ValueError):
+            pass
+        held[0] = False
+        if time.monotonic() - others[0] > 90 or not others[0]:
+            server.shutdown()
+
     threading.Thread(target=watch, daemon=True).start()
     threading.Thread(target=rebuild_cards, daemon=True).start()
+    if leash:
+        threading.Thread(target=let_go, daemon=True).start()
     if serve:
         print(tr("Kustos on the web at {url}, behind the login: it stays up until stopped "
                  "(Ctrl+C).", url=url), flush=True)
         access_log("server started", port=port)
-    elif stay:
+    elif stay or leash:
         print(tr("Kustos on the web at {url}: it stays up until stopped (Ctrl+C).", url=url),
               flush=True)
     else:
@@ -15600,6 +15714,8 @@ def cmd_web(rest=()):
         server.server_close()
         if mirror["timer"] is not None:
             mirror["timer"].cancel()
+        if leash and mirror["blob"] is not None:        # a save just before the window closed
+            rebuild_mirror()
         rebuild_mirror()            # a save still waiting for its mirror gets it now
     return 0
 
@@ -15827,6 +15943,10 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   box-shadow: 0 2px 10px rgba(0, 0, 0, .16); }
 .sugg li { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 12px; cursor: pointer;
   font-size: 15px; user-select: none; -webkit-user-select: none; }
+#drop { position: fixed; inset: 0; z-index: 30; display: flex; gap: 16px; padding: 24px; background: var(--paper); opacity: .96; }
+#drop > div { flex: 1; min-width: 0; display: grid; place-content: center; gap: 8px; text-align: center; border: 2px dashed var(--rule); padding: 20px; }
+#drop > div > * { pointer-events: none; } #drop b { font: 24px/1.3 var(--serif); overflow-wrap: anywhere; } #drop span { font: 13px var(--mono); color: var(--soft); }
+#drop > div.on { border: 2px solid var(--accent); background: var(--wash); }
 .pb { list-style: none; margin: 14px 0 0; padding: 0; } .pb li { padding: 10px 0; border-top: 1px solid var(--rule); }
 .pbhead { display: grid; grid-template-columns: 9em minmax(0, 1fr) auto; gap: 12px; align-items: baseline; }
 .pbhead b { font: 700 12px var(--mono); color: var(--accent); } .pb .same b { color: var(--faint); } .pb .refused b, .pb .hand b, .pb .ask b { color: var(--warn); }
@@ -19342,6 +19462,71 @@ document.addEventListener("change", e => {
   if (id) { if (e.target.checked) PB.agreed.add(id); else PB.agreed.delete(id); pbRender(); }
 });
 async function obsidianOpen(what) { try { await api("api/obsidian", what); } catch (e) { toast(e.message, 5000); } }
+/* Kustos.exe: what this Windows says of it, and the button that builds it */
+const EX = {f: null, said: "", busy: false};
+async function exeSheet() {
+  EX.said = "";
+  try { EX.f = await api("api/exe"); } catch (e) { toast(e.message, 5000); return; }
+  exeDraw();
+}
+function exeDraw() {
+  const f = EX.f, guard = {on: T("on"), off: T("off"), watching: T("still deciding"), "": T("not known")}[f.guard];
+  const why = f.guard === "on" ? T("Smart App Control is on, and it refuses programs built at home. Leave it on: Kustos goes on in the browser, as it is now.")
+    : T("A window of Kustos's own, with its place in the taskbar. It is built here, in a second, from one text file, Kustos.cs; change it and build it again.");
+  openSheet(`<div class="lbl">Kustos.exe</div><p class="pbnote">${esc(why)}</p><table class="rels">` +
+    [["Smart App Control", guard], [T("C# compiler"), f.compiler ? T("comes with this Windows") : T("not found")], ["WebView2", f.engine || T("not found")],
+     ["Kustos.exe", !f.built ? T("not built yet") : f.current ? T("built") : T("older than Kustos.cs")]]
+      .map(([a, b]) => `<tr><td>${esc(a)}</td><td class="m">${esc(b)}</td></tr>`).join("") + `</table>` +
+    (EX.said ? `<pre class="out">${esc(EX.said)}</pre>` : "") + `<div class="grid">` +
+    (f.guard !== "on" && f.compiler ? `<button class="btn${f.current ? "" : " primary"}" data-act="exe-go"${EX.busy ? " disabled" : ""}>${esc(EX.busy ? T("Building…") : f.built ? T("Build it again") : T("Build it"))}</button>` : "") +
+    (f.built && f.guard !== "on" ? `<button class="btn${f.current ? " primary" : ""}" data-act="exe-open">${esc(T("Open it"))}</button>` : "") + `</div>`);
+}
+async function exeGo(open) {
+  if (EX.busy) return;
+  EX.busy = true; if (!open) exeDraw();
+  try { const j = await api("api/exe", {open: !!open}); if (!open) { EX.f = j; EX.said = j.message; } }
+  catch (e) { EX.said = e.message; }
+  EX.busy = false;
+  exeDraw();
+}
+/* a file dropped on the page: onto the open record, or into ignotus to be
+   sorted later. The file itself stays where it was. */
+const DROP = {box: null, off: 0};
+const dropHas = e => BOOT.local && e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+function dropShow(e) {
+  const r = S.rec && S.rec.id ? S.rec : null;
+  if (!DROP.box) {
+    DROP.box = document.createElement("div");
+    DROP.box.id = "drop";
+    DROP.box.innerHTML = (r ? `<div data-to="${esc(r.id)}"><b>${esc(r.title)}</b><span>${esc(T("keep it with this record"))}</span></div>` : "") +
+      `<div data-to=""><b>ignotus</b><span>${esc(T("to be sorted later"))}</span></div>`;
+    document.body.appendChild(DROP.box);
+  }
+  const to = e.target.closest ? e.target.closest("#drop > div") : null;
+  $$("#drop > div").forEach(d => d.classList.toggle("on", d === to));
+}
+function dropHide() { if (DROP.box) DROP.box.remove(); DROP.box = null; }
+document.addEventListener("dragover", e => { if (!dropHas(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; clearTimeout(DROP.off); DROP.off = setTimeout(dropHide, 400); dropShow(e); });
+document.addEventListener("drop", async e => {
+  if (!dropHas(e)) return;
+  e.preventDefault();
+  const to = e.target.closest ? e.target.closest("#drop > div") : null, files = Array.from(e.dataTransfer.files);
+  clearTimeout(DROP.off); dropHide();
+  if (!to || !files.length) return;
+  const id = to.dataset.to, said = [];
+  for (const [i, f] of files.entries()) {
+    toast(T("{i} of {n}: {name}", {i: i + 1, n: files.length, name: f.name}), 60000);
+    try {
+      const r = await fetch("api/files/add?" + new URLSearchParams({name: f.name, id}), {method: "POST", body: f,
+        headers: {"X-Kustos-Token": BOOT.token, "Content-Type": "application/octet-stream"}}), j = await r.json();
+      said.push(j.error || j.message);
+    } catch (err) { said.push(f.name + ": " + T("it did not go: a folder, or a file in use?")); }
+  }
+  toast(said.slice(0, 4).join(" ") + (said.length > 4 ? " …" : ""), 7000);
+  if (id && S.rec && S.rec.id === id && !S.edit) {
+    try { const r = await api("api/record?id=" + encodeURIComponent(id)); if (S.rec && S.rec.id === id && !S.edit) { S.rec = r; renderRecord(); } } catch (err) { /* the next click shows it */ }
+  }
+});
 async function cardsSheet() {
   let j;
   try { j = await api("api/cards"); } catch (e) { toast(e.message, 5000); return; }
@@ -21250,6 +21435,9 @@ document.addEventListener("click", e => {
   else if (act === "cards") { menuShut(); cardsSheet(); }
   else if (act === "obsidian") obsidianOpen({id: S.rec.id});
   else if (act === "cards-go") cardsGo(b);
+  else if (act === "exe") { menuShut(); exeSheet(); }
+  else if (act === "exe-go") exeGo(false);
+  else if (act === "exe-open") exeGo(true);
 });
 document.addEventListener("focusin", e => { if (e.target.id === "ob-crit") obsFillCriteria(); });
 // a field of the card: a click on its name, or two on what it says, edits it there
@@ -21384,7 +21572,7 @@ const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
   [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["loose", T("Loose ends")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
-               ...(BOOT.local ? [["checkpoint", T("Checkpoint…")], ["-"], ["publish", T("Publish…")], ["cards", T("Cards for Obsidian…")]] : []), ["-"],
+               ...(BOOT.local ? [["checkpoint", T("Checkpoint…")], ["-"], ["publish", T("Publish…")], ["cards", T("Cards for Obsidian…")], ...(BOOT.windows ? [["exe", "Kustos.exe…"]] : [])] : []), ["-"],
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
@@ -37168,6 +37356,177 @@ def cmd_publish(rest):
         raise SystemExit(str(exc))
 
 
+# ================================================================ Kustos.exe
+#
+# A window of Kustos's own: _kustos_window/Kustos.cs, one C# file, built here
+# by the compiler that comes with Windows (.NET Framework's csc.exe). It shows
+# the page with WebView2, the engine that comes with Windows 11, and holds the
+# server while it is open (web --window). The three libraries that join the
+# two are Microsoft's; they are taken once, from an address written here, and
+# used only if they are byte for byte the ones read when this was written.
+#
+# A program built at home has no signature. Where Smart App Control is on,
+# Windows refuses such a program: then nothing is built, and it is left on.
+
+WINDOW_DIR = BASE / f"{STEM}_window"
+WINDOW_SRC = WINDOW_DIR / "Kustos.cs"
+WINDOW_EXE = BASE / "Kustos.exe"
+WINDOW_PARTS = {            # WebView2 SDK 1.0.3856.49
+    "Microsoft.Web.WebView2.Core.dll": "8219a3135436c147f8eb02fb831e99596103eebc18b6d7b794ca93f4c67018a2",
+    "Microsoft.Web.WebView2.WinForms.dll": "c48f8d729dc531288d2c53a6241effe7922ed1b947850b2442008a945c098c48",
+    "WebView2Loader.dll": "eb5335edeaa6f2122c044e82aab2351dc8c9b4e0fe5e578c71922fb61be285e7"}
+WINDOW_FROM = ("https://files.pythonhosted.org/packages/3d/25/9491695c22c4842c5b3903b4dc172e0eecf67a27c0af34a71512c9b76a0a/"
+               "pywebview-6.2.1-py3-none-any.whl", "9d07275f53894ab4d5e2e0e996227193e7187dec276d9b624dccbce029216b46")
+WINDOW_SIGNED = """$ErrorActionPreference = 'Stop'
+Get-ChildItem -LiteralPath $env:KUSTOS_FOLDER -Filter *.dll | ForEach-Object {
+  $s = Get-AuthenticodeSignature -LiteralPath $_.FullName
+  if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { $_.Name } }"""
+WINDOW_MANIFEST = """<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
+    <requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application>
+    <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>
+    <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+  </windowsSettings></application>
+</assembly>
+"""
+
+
+def registry(root, path, name):
+    """A value of the Windows registry, or None. Reads only."""
+    try:
+        import winreg
+        with winreg.OpenKey(getattr(winreg, root), path) as key:
+            return winreg.QueryValueEx(key, name)[0]
+    except (ImportError, OSError):
+        return None
+
+
+def window_facts():
+    """What building the window depends on, as this computer has it: {windows,
+    source, guard: "on" | "watching" | "off" | "", compiler, engine, built,
+    current}. Looks only: Smart App Control is never touched."""
+    state = registry("HKEY_LOCAL_MACHINE", r"SYSTEM\CurrentControlSet\Control\CI\Policy", "VerifiedAndReputablePolicyState")
+    csc = Path(os.environ.get("WINDIR") or r"C:\Windows") / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+    clients = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    engine = next((v for root, soft in (("HKEY_LOCAL_MACHINE", r"SOFTWARE\WOW6432Node" "\\"), ("HKEY_CURRENT_USER", "Software\\"))
+                   if (v := registry(root, soft + clients, "pv")) and v != "0.0.0.0"), "")
+    built = WINDOW_EXE.exists()
+    return {"windows": sys.platform == "win32", "source": WINDOW_SRC.exists(),
+            "guard": {0: "off", 1: "on", 2: "watching"}.get(state, ""), "compiler": str(csc) if csc.exists() else "",
+            "engine": engine, "built": built,
+            "current": built and WINDOW_SRC.exists() and WINDOW_EXE.stat().st_mtime >= WINDOW_SRC.stat().st_mtime}
+
+
+def window_parts():
+    """Microsoft's three libraries in _kustos_window/, each byte for byte the
+    one expected; those missing are taken from WINDOW_FROM."""
+    import io
+    import urllib.request
+    import zipfile
+    right = lambda name: (WINDOW_DIR / name).is_file() and \
+        hashlib.sha256((WINDOW_DIR / name).read_bytes()).hexdigest() == WINDOW_PARTS[name]
+    if not all(map(right, WINDOW_PARTS)):
+        url, mark = WINDOW_FROM
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                raw = r.read(8 * 1024 * 1024)
+        except OSError as exc:
+            raise ValueError(tr("Microsoft's WebView2 files did not come: {why}", why=str(exc)))
+        if hashlib.sha256(raw).hexdigest() != mark:
+            raise ValueError(tr("What came is not what was expected; nothing was used of it."))
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            for name in WINDOW_PARTS:
+                inside = "webview/lib/" + ("runtimes/win-x64/native/" if name == "WebView2Loader.dll" else "") + name
+                (WINDOW_DIR / name).write_bytes(z.read(inside))
+        if not all(map(right, WINDOW_PARTS)):
+            raise ValueError(tr("What came is not what was expected; nothing was used of it."))
+    if sys.platform == "win32":             # and Windows itself reads Microsoft's signature on them
+        code, out, err = run_ps(WINDOW_SIGNED, folder=WINDOW_DIR)
+        if code or out:
+            raise ValueError(tr("Windows does not recognise Microsoft's signature on: {names}", names=out or err))
+    for name in WINDOW_PARTS:               # known by their hash: no longer "from the internet"
+        try:
+            os.remove(f"{WINDOW_DIR / name}:Zone.Identifier")
+        except OSError:
+            pass
+
+
+def window_build(compiler=None):
+    """Builds Kustos.exe from its one text file. Returns what to say of it."""
+    import subprocess
+    import tempfile
+    f = window_facts()
+    if not f["windows"] and compiler is None:
+        raise ValueError(tr("Kustos.exe is for Windows; here Kustos opens in the browser."))
+    if not f["source"]:
+        raise ValueError(tr("{path} is missing.", path=f"{WINDOW_DIR.name}/{WINDOW_SRC.name}"))
+    if f["guard"] == "on":
+        raise ValueError(tr("Smart App Control is on in this Windows, and it refuses programs built at home. Leave it on: "
+                            "it guards the whole computer. Kustos goes on in the browser, as it is now."))
+    csc = compiler or f["compiler"]
+    if not csc:
+        raise ValueError(tr("The C# compiler of Windows (.NET Framework 4.8) was not found."))
+    window_parts()
+    with tempfile.TemporaryDirectory(prefix="kustos_") as tmp:
+        manifest, out = Path(tmp) / "Kustos.manifest", Path(tmp) / "Kustos.exe"
+        manifest.write_text(WINDOW_MANIFEST, encoding="utf-8")
+        args = [str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/utf8output", "/codepage:65001",
+                f"/out:{out}", f"/win32manifest:{manifest}"]
+        if (BASE / "kustos.ico").exists():
+            args.append(f"/win32icon:{BASE / 'kustos.ico'}")
+        args += ["/r:System.dll", "/r:System.Core.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll"]
+        args += [f"/r:{WINDOW_DIR / name}" for name in WINDOW_PARTS if name.startswith("Microsoft.")]
+        try:
+            r = subprocess.run(args + [str(WINDOW_SRC)], cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=120, **_quiet_flags())
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError(str(exc))
+        if r.returncode or not out.exists():
+            said = [x.replace(str(WINDOW_SRC), WINDOW_SRC.name) for x in (r.stdout + r.stderr).splitlines() if x.strip()]
+            raise ValueError(tr("It was not built:") + "\n" + "\n".join(said[:12]))
+        old = WINDOW_DIR / "Kustos.old.exe"
+        try:                                # one still open keeps its file: only its name can change
+            old.unlink(missing_ok=True)
+        except OSError:
+            old = WINDOW_DIR / f"Kustos.{secrets.token_hex(3)}.old.exe"
+        try:
+            if WINDOW_EXE.exists():
+                WINDOW_EXE.replace(old)
+            shutil.copyfile(out, WINDOW_EXE)
+        except OSError as exc:
+            if old.exists() and not WINDOW_EXE.exists():
+                old.replace(WINDOW_EXE)
+            raise ValueError(str(exc))
+    for p in WINDOW_DIR.glob("Kustos*.old.exe"):
+        try:
+            p.unlink()
+        except OSError:
+            pass                            # still open: the next build takes it
+    return " ".join(filter(None, (
+        tr("Kustos.exe is built, beside _kustos.py."),
+        tr("If it is open, close it and open it again.") if f["built"] else "",
+        "" if f["engine"] or not f["windows"] else tr("WebView2 was not found here: without it, Kustos.exe opens the page in the browser."),
+        tr("Smart App Control is still watching how you use this Windows: if it turns itself on, it will refuse Kustos.exe.")
+        if f["guard"] == "watching" else "")))
+
+
+def cmd_exe(rest):
+    f = window_facts()
+    say = {"on": tr("on"), "off": tr("off"), "watching": tr("still deciding"), "": tr("not known")}
+    print(tr("Smart App Control: {state}", state=say[f["guard"]]))
+    print(tr("C# compiler: {state}", state=f["compiler"] or tr("not found")))
+    print(tr("WebView2: {state}", state=f["engine"] or tr("not found")))
+    if "--look" in rest:
+        return
+    try:
+        print(window_build())
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+
+
 # ================================================================ timeline
 #
 # Everything with a date on one line of time (Ctrl+Shift+T, View › Timeline,
@@ -38626,6 +38985,8 @@ def main():
         return cmd_corpus(rest)
     if cmd == "health":
         return cmd_health(rest)
+    if cmd == "exe":
+        return cmd_exe(rest)
     if cmd == "cards":
         return cmd_cards(rest)
     if cmd == "publish":
@@ -42191,6 +42552,34 @@ PT = {
         "O arquivo do rascunho tem o novo id no cabeçalho.",
     "{id} was before: {ids}": "{id} antes era: {ids}",
     "mentions": "menciona",
+    "on": "ligado", "off": "desligado", "still deciding": "ainda avaliando", "not known": "não se sabe",
+    "C# compiler": "Compilador C#", "comes with this Windows": "vem com este Windows",
+    "not built yet": "ainda não criado", "built": "criado", "older than Kustos.cs": "mais antigo que o Kustos.cs",
+    "Building…": "Criando…", "Build it again": "Criar de novo", "Build it": "Criar", "Open it": "Abrir",
+    "keep it with this record": "guardar com este registro", "to be sorted later": "para triar depois",
+    "{i} of {n}: {name}": "{i} de {n}: {name}", "it did not go: a folder, or a file in use?": "não foi: é uma pasta, ou está em uso?",
+    "Smart App Control is on, and it refuses programs built at home. Leave it on: Kustos goes on in the browser, as it is now.":
+        "O Controle Inteligente de Aplicativos está ligado e recusa programas feitos em casa. Deixe-o ligado: o Kustos segue no navegador, como está.",
+    "A window of Kustos's own, with its place in the taskbar. It is built here, in a second, from one text file, Kustos.cs; change it and build it again.":
+        "Uma janela própria do Kustos, com lugar na barra de tarefas. É criada aqui, em um segundo, de um só arquivo de texto, o Kustos.cs; mude-o e crie de novo.",
+    "{name}: this kind of file is not kept here.": "{name}: este tipo de arquivo não é guardado aqui.",
+    "{name}: empty, or over {n} MB.": "{name}: vazio, ou com mais de {n} MB.", "{name}: it did not come whole.": "{name}: não chegou inteiro.",
+    "{name} is already here, as {there}.": "{name} já está aqui, como {there}.", "{name} kept as {there}.": "{name} guardado como {there}.",
+    "{name} is in ignotus, to be sorted.": "{name} está em ignotus, para triar.",
+    "Microsoft's WebView2 files did not come: {why}": "Os arquivos do WebView2, da Microsoft, não vieram: {why}",
+    "Windows does not recognise Microsoft's signature on: {names}": "O Windows não reconhece a assinatura da Microsoft em: {names}",
+    "What came is not what was expected; nothing was used of it.": "O que veio não é o esperado; nada dele foi usado.",
+    "Kustos.exe is for Windows; here Kustos opens in the browser.": "O Kustos.exe é para o Windows; aqui o Kustos abre no navegador.",
+    "{path} is missing.": "Falta {path}.",
+    "Smart App Control is on in this Windows, and it refuses programs built at home. Leave it on: it guards the whole computer. Kustos goes on in the browser, as it is now.":
+        "O Controle Inteligente de Aplicativos está ligado neste Windows e recusa programas feitos em casa. Deixe-o ligado: ele protege o computador inteiro. O Kustos segue no navegador, como está.",
+    "The C# compiler of Windows (.NET Framework 4.8) was not found.": "O compilador C# do Windows (.NET Framework 4.8) não foi encontrado.",
+    "It was not built:": "Não foi criado:", "Kustos.exe is built, beside _kustos.py.": "O Kustos.exe está criado, ao lado do _kustos.py.",
+    "If it is open, close it and open it again.": "Se estiver aberto, feche e abra de novo.",
+    "WebView2 was not found here: without it, Kustos.exe opens the page in the browser.": "O WebView2 não foi encontrado aqui: sem ele, o Kustos.exe abre a página no navegador.",
+    "Smart App Control is still watching how you use this Windows: if it turns itself on, it will refuse Kustos.exe.":
+        "O Controle Inteligente de Aplicativos ainda avalia como você usa este Windows: se ele se ligar, vai recusar o Kustos.exe.",
+    "Smart App Control: {state}": "Controle Inteligente de Aplicativos: {state}", "C# compiler: {state}": "Compilador C#: {state}", "WebView2: {state}": "WebView2: {state}",
     "PUBLIC": "PÚBLICO", "SUMMARY  (one line, for the site)": "RESUMO  (uma linha, para o site)",
     "on the site, in the column": "no site, na coluna", "on the site, among the publications": "no site, entre as publicações",
     "empty: the text's first sentence": "vazio: a primeira frase do texto",
