@@ -1559,33 +1559,40 @@ The rules, in order:
 2. **Both instances always run the same, latest program.**
    An instance with a `_kustos_program.txt` runs the repository's own program:
    there is nothing to copy, and a change is live there as soon as it is saved.
-   So that checkout stays on `main`, and nothing is developed in it.
+   So that checkout stays on `main`, and a file is saved in it only when it works.
 3. **The owner's data never goes to GitHub.** `.gitignore` keeps out `_kustos.json`,
    logs, locks, mirrors, reports, conflicts and Syncthing files; never add them,
    and never copy real records into tests, fixtures or examples.
 
 ### How a change is made
 
-1. Edit `_kustos.py` in a clone of its own, on a new branch from `main`: not in
-   the checkout the instance runs, nor in a folder Syncthing carries.
-2. Test on a **temporary copy** of the personal data (a `kustos_*` folder in
-   `%TEMP%`), never on the instance itself; delete the copy, and any
-   screenshots, afterwards. Health data is sensitive. Or test on invented
-   records: `python tools/demo_base.py <folder>` builds the web demo's base
-   through Kustos's own save functions (`tools\demo.cmd` opens it in
-   `%TEMP%\kustos_demo`); its pictures can be shared, and it refuses a folder
-   it did not make.
-3. `python _kustos.py doctor` must report 0 errors on invented records, and on
-   the copy of the personal data no error that was not there before.
-4. Commit with an English message ending in
-   `Co-Authored-By: Claude <noreply@anthropic.com>`, then push and open a pull
-   request to `main`. The owner merges it.
-5. To use it: **Kustos closed** — check that no `python`/`pythonw` process is
-   running, or ask the owner — then `_kustos.cmd checkpoint <name>` in the
-   instance, `git pull` in the checkout it runs, and the doctor again. The
-   always-on `web --serve` (task *Kustos web*) does not count: it holds nothing
-   unsaved, and takes up the new program by itself. When `Kustos.cs` changed,
-   `_kustos.cmd exe` builds the window again.
+The owner changes the program while using it, in the checkout the instance
+runs:
+
+1. **Kustos closed** — check that no `python`/`pythonw` process is running, or
+   ask the owner. The always-on `web --serve` (task *Kustos web*) does not
+   count: it holds nothing unsaved, and takes up a new program by itself. Then
+   `_kustos.cmd checkpoint <name>` in the instance: it copies the program and
+   the base, and notes the doctor's count to start from.
+2. Edit, `python -m py_compile _kustos.py`, `_kustos.cmd doctor` (no error that
+   was not there before), and look at what changed in the window. When
+   `Kustos.cs` changed, `_kustos.cmd exe` builds the window again.
+3. Commit what works, with an English message ending in
+   `Co-Authored-By: Claude <noreply@anthropic.com>`. It stays local.
+4. Push when the owner asks, after a look for anything personal: a push
+   publishes every commit since the last one. Keep this README in step.
+
+**In a clone of its own**, on a branch, outside any folder Syncthing carries:
+what changes how data is saved, merged or deleted; a change that would leave
+Kustos broken for hours; an agent working by itself. Test it on invented
+records: `python tools/demo_base.py <folder>` builds the web demo's base
+through Kustos's own save functions (`tools\demo.cmd` opens it in
+`%TEMP%\kustos_demo`); its pictures can be shared, and it refuses a folder it
+did not make. The doctor must report 0 errors on it. Then, when the owner asks,
+on a **temporary copy** of the personal data (a `kustos_*` folder in `%TEMP%`),
+never on the instance itself; delete the copy, and any screenshots, afterwards.
+Health data is sensitive. It comes in by a pull request to `main`, which the
+owner merges, and by `git pull` in the checkout after a checkpoint.
 
 An instance that keeps the program beside its records, without a
 `_kustos_program.txt`, gets a copy instead: `tools\update-instance.cmd`.
@@ -1644,9 +1651,9 @@ Force pushes are run by the owner, not by Claude.
 
 Kustos is written by its owner with [Claude](https://claude.ai) (Anthropic) as
 coding assistant: Claude Code sessions, on any of the owner's machines or in
-the cloud, read this part of the README before changing anything, work in a
-clone of the repository, test on a temporary copy or on invented data, and leave their
-commits co-authored (`Co-Authored-By: Claude <noreply@anthropic.com>`). The
+the cloud, read this part of the README before changing anything, follow
+[How a change is made](#how-a-change-is-made), and leave their commits
+co-authored (`Co-Authored-By: Claude <noreply@anthropic.com>`). The
 owner reviews, merges and runs what touches the instance.
 
 The owner writes in Portuguese or English; answer in the language of the
