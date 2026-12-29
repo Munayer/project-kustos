@@ -421,6 +421,19 @@ It refuses any folder it did not make, so it never touches a real base.
   each press opens the next record of the list that has an error (then a
   warning), with what is wrong shown above its card, also while it is edited;
   a record fixed and saved drops out.
+  **Loose ends** (`l`, the INDEX bar's box or Base › Loose ends) goes through
+  the records with no link at all, those with something to go by first, and
+  proposes what each belongs with: its author, the journal it came out in, a
+  concept in its title, a work its notes mention, a word that is a concept's
+  gloss, rare words in common. Each row says why, and that reason, which you can
+  rewrite, is what the link keeps. A digit ties a row, `u` undoes the last,
+  `×` refuses the two for good, `l` puts the record off for a month and goes on.
+  When only the words tell, the type is yours to choose. An author of two works
+  or more with no record, and a gloss three words share with no concept, can be
+  made and tied at once; a concept asks for its gloss first. In the office
+  the same rows are dashed threads across the room, tied by a click.
+  It follows the search and the rail, nothing is linked by itself, and
+  everything is found on this computer.
   Its menu (`⋯`, or the menu bar) also opens the **timeline** (everything dated, in lanes,
   following the search: the wheel zooms, dragging moves, a click opens;
   Home, `t` today, `r` when registered), the **logbook** (the register page
@@ -1284,6 +1297,19 @@ Ideas that span several sections:
   (`dwell_done`), and `flush_seen` writes them a moment later and before the
   window goes. Never write a visit into a record: it would save, log and
   sync on every open.
+- **Loose ends** (`# ==== loose ends`, after the monads): `Kin` reads every
+  text once for the names of the other records (`names`, longest first,
+  `pair` turns a name in a field into weight, type, way and reason) and for
+  the records that are missing (`missing`); `kin_of` keeps it until a text
+  changes, so a link saved does not rebuild it. `loose_queue` is the order (one
+  of each kind in turn), `loose_rows` the suggestions, `loose_make` the missing
+  record with its links in one write. A type is proposed only when the field
+  says it (an author, a container, a title); otherwise it is left empty for
+  the observator. Health and res stay out. What is put off or refused is in
+  `_kustos.loose.<host>.json`, written and merged as the visits are
+  (`seen_read("loose")`). On the page: `S.loose`, `looseNext`, `looseBanner`
+  (in the card, so the list and the office share it), `lbSeat` and the `rows`
+  of `LB.threads` in the office. Links are written by `/api/link`, as any other.
 - **The wide card's search** (F11, then Ctrl+F): `quick_*` methods show the
   index's results (`self.view` after `refresh_list`) in a frame placed over
   the card under the search; the search entry's keys go to it while it is
