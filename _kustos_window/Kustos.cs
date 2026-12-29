@@ -3,8 +3,9 @@
 // This file is the whole program. Change it, then in Kustos choose Base ›
 // Kustos.exe… (or run  python _kustos.py exe): it is built again in a second,
 // by the C# compiler every Windows has (hence C# 5). Kustos itself stays in
-// _kustos.py, beside the .exe, as text: a change there needs no build, only
-// that the window be closed and opened again.
+// _kustos.py, as text: a change there needs no build, only that the window be
+// closed and opened again. It is beside the .exe, unless a _kustos_program.txt
+// here says in which folder, as for _kustos.cmd; the base is always this one's.
 //
 // It holds no data and writes none of Kustos's: it starts _kustos.py, shows
 // its page with the engine Windows brings (WebView2), and lets it go when it
@@ -37,9 +38,23 @@ using Microsoft.Web.WebView2.WinForms;
 static class Program
 {
     public static readonly string Here = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
-    public static readonly string Parts = Path.Combine(Here, "_kustos_window");
+    public static readonly string Prog = FindProgram();
+    public static readonly string Parts = Path.Combine(Prog, "_kustos_window");
     public static readonly string Mine = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kustos");
+
+    static string FindProgram()
+    {
+        try
+        {
+            foreach (string line in File.ReadAllLines(Path.Combine(Here, "_kustos_program.txt")))
+                return Path.GetFullPath(Path.Combine(Here, line.Trim())).TrimEnd('\\', '/');
+        }
+        catch (IOException) { }                         // no such file: the program is here
+        catch (UnauthorizedAccessException) { }
+        catch (ArgumentException) { }                   // a line that is no path
+        return Here;
+    }
 
     [STAThread]
     static void Main()
@@ -119,7 +134,8 @@ class Server
         var p = new Process
         {
             EnableRaisingEvents = true,
-            StartInfo = new ProcessStartInfo(exe, "\"" + Path.Combine(Program.Here, "_kustos.py") + "\" web --no-open --window")
+            StartInfo = new ProcessStartInfo(exe, "\"" + Path.Combine(Program.Prog, "_kustos.py") + "\"" +
+                (Program.Prog == Program.Here ? "" : " --base \"" + Program.Here + "\"") + " web --no-open --window")
             {
                 WorkingDirectory = Program.Here, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,

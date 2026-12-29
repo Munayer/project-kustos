@@ -68,6 +68,26 @@ the path finder with its steps written out.
    `_kustos_window` too and choose **Base › Kustos.exe…** (see below).
 3. Upon the first entry, the program creates the `_kustos.json` database. All files are local and don't leave your computer, unless you use a cloud or sync app.
 
+### The program in one folder, the records in another
+
+The program and its records may share a folder, as above, or live apart: the
+program in a copy of this repository, say, and the records in the folder you
+sync. In the records' folder keep `_kustos.cmd` and a text file,
+`_kustos_program.txt`, whose one line says where the program is, from there or
+in full:
+
+```
+..\dev\project-kustos
+```
+
+`_kustos.cmd` and `Kustos.exe` then run that program on the records beside
+them. By hand it is `python <program>\_kustos.py --base <folder> [command]`,
+with `--base` first. A folder without a `_kustos.json` is refused, so a wrong
+path never starts an empty base. Everything Kustos writes goes to the records'
+folder. To go back to one folder, put the program there and delete
+`_kustos_program.txt`. If `service` or `backup` was set up before, run its
+setup again: their Windows tasks keep the old path.
+
 ### Trying it on invented data
 
 `tools\demo.cmd` (from a copy of this repository: double-click it, or in
@@ -428,7 +448,9 @@ It refuses any folder it did not make, so it never touches a real base.
   phone, `https://<machine>.<tailnet>.ts.net` (Tailscale on there too; *https*,
   not http). `_kustos.cmd service status` says whether it runs and lists the
   last logins; `stop`, `start` and `remove` do what they say. Updating the
-  program (`tools\update-instance.cmd`) restarts it on the new version.
+  program (`tools\update-instance.cmd`) restarts it on the new version; a new
+  `_kustos.py` that comes any other way, as by Syncthing, is taken up by itself
+  in a few seconds, and nobody is logged out.
   Never `tailscale funnel`: that would open it to the internet.
 - **Encrypted backup, every day** (Windows: **`_kustos.cmd backup`** in the
   Kustos folder). It uses [restic](https://restic.net), installed once with
@@ -445,7 +467,9 @@ It refuses any folder it did not make, so it never touches a real base.
   daily, 8 weekly, 24 monthly, 10 yearly. Once a week part of the stored data
   is read back to check it, and once a month the latest version is restored
   into a temporary folder, checked by the doctor and deleted — a backup that
-  was never restored is only a hope. If backups stop or fail, the window says
+  was never restored is only a hope. When the program lives in a folder of its
+  own, the backup holds both folders. A file that could not be read is named,
+  there and in `backup status`. If backups stop or fail, the window says
   so when it opens. `_kustos.cmd backup status` shows the last backups,
   checks and restore tests; `run`, `test` and `remove` do what they say.
   To bring a backup back by hand: `restic -r <folder> restore latest --target
@@ -844,6 +868,31 @@ It refuses any folder it did not make, so it never touches a real base.
 
 - **Sync between machines**: each machine that you end up using and syncing will write its own diary of usage
   (`_kustos.log.<machine>.jsonl`); files `*.sync-conflict-*` are mixed register by register on opening. The complete history of each register comes out in the diaries.
+  Of two versions of a record, the one last typed in wins; what was proposed on
+  the other machine is kept and waits to be signed, what was signed on either
+  stays signed, and a deletion holds unless someone wrote in the record later.
+  Links to a deleted record go with it, and the report names them.
+- **Joining a repeated record**: `python _kustos.py merge <keep_id> <other_id>`
+  prints a plan, and with `--apply` makes the two one: the first keeps what it
+  has, its empty fields are filled from the second, the lists are united, and
+  links and files move over. Where the two differ the first's stays and the
+  other is printed. The second's id still finds the record. `merge` alone is
+  the merge of the conflict files.
+- **Proposing from a file**: `python _kustos.py propose <file>` takes what an
+  agent or a script brings, one JSON object a line, and prints a plan; with
+  `--apply` all of it comes in as proposals, to be read and signed on their
+  cards:
+
+  ```
+  {"new": "concept", "key": "@syc", "name": "Syriac", "gloss": "…"}
+  {"set": "s_3f9a2c1e", "fields": {"isbn": "…"}}
+  {"link": ["s_3f9a2c1e", "in_domain", "@syc"], "why": "…"}
+  ```
+
+  A `key` names a new record for the lines after it. A field already filled is
+  left alone unless the line says `"over": true`. Health records, things and
+  drafts are never proposed to. `propose --loose <file>` writes such a file
+  from what the loose ends suggest.
 
 ## Language
 
@@ -856,6 +905,7 @@ ABNT citations stay in Portuguese, as the standard itself is.
 ## Command lines (optional)
 
 ```
+python _kustos.py --base <folder> [command]   any of these, on the base of another folder
 python _kustos.py app [id]              the Tk window, on a record (also: tk)
 python _kustos.py doctor                data-health check
 python _kustos.py doctor --observe [--days N]   the audit of the observing (read-only)
@@ -883,6 +933,9 @@ python _kustos.py import [zotero] <export.json|.bib|.ris>   sources, as proposal
 python _kustos.py sign-proposals [<id> … | --all]    sign proposals; alone, list them
 python _kustos.py export --observator [<p_id>] <file.json>   the observator's monad, for comparing
 python _kustos.py compare <file.json> [<file2.json>]   this base (or a file) against a monad (read-only)
+python _kustos.py propose <file> [--apply] [--force]   records, fields and links from a file, as proposals
+python _kustos.py propose --loose <file> [--least 0.6]   writes such a file from the loose ends
+python _kustos.py merge <keep_id> <other_id> [--apply] [--force]   a repeated record joined into another
 python _kustos.py mirror | merge | history <id> | replay
 python _kustos.py corpus | health          the body map, the health report, inside Kustos
 python _kustos.py office                   the base as a room of files, inside Kustos
@@ -943,9 +996,14 @@ The other subcommands (`mirror`, `search`, `history <id>`, `replay`, `merge`,
 `cite`, `export`, `import`, `health`, `corpus`...) are listed in the module
 docstring and dispatched in `main()` near the end of the file.
 
-The program works on the folder **it sits in** (`BASE = Path(__file__).parent`),
-not the current directory. To test on a temporary copy, copy `_kustos.py` into
-that copy and run it from there; running the repository's file against an
+The program works on the folder **it sits in**, not the current directory,
+unless its first words are `--base <folder>`. `PROG` is the program's folder
+(the icon, the basemap, `_kustos_window/`), `BASE` the records'; they are one
+without `--base`. Whatever is written goes under `BASE`, and a process started
+from here takes its words from `program_args()`, which carry the folder along.
+`_kustos_program.txt` is read by `_kustos.cmd` and `Kustos.cs`, never by
+`_kustos.py`. To test on a temporary copy, run
+`python _kustos.py --base <copy> [command]`; running the repository's file against an
 empty repository folder gives an empty base (and `doctor` passes on it).
 
 ### Architecture
@@ -977,7 +1035,19 @@ Ideas that span several sections:
   Changes to the stored shape bump `SCHEMA` and get a step in `upgrade_vault`,
   which runs on open.
 - **Sync conflicts** (`*.sync-conflict-*`) are merged record by record on open,
-  newest `updated_at` wins, deletions are kept as tombstones in `deleted`.
+  deletions are kept as tombstones in `deleted`. The version last *typed* in
+  wins (`last_typed`): a proposal, a signing and a rename move `updated_at`
+  too, and do not count. `merge_vault` depends on the two files alone, so two
+  machines that join the same pair write the same file (`join_record`,
+  `join_names`; the rules are in the comment at `# ==== conflicts`). A
+  proposal's `marks` say when it gave each field and link.
+- **Joined records** (`# ---- merge`): `merge_records` leaves a tombstone with
+  `into`, which `canon` follows as it follows a rename's `to`; `merge_known`
+  makes the same join in a copy that did not know of it.
+- **`web --serve` takes up a new program by itself** (`program_newer`, `run`):
+  once a changed `_kustos.py` has held still it is loaded beside the running
+  one, and takes its place in the same process, sessions and lockout with it.
+  One that does not load leaves the old one in charge; the access log says so.
 - **The register**: every record has a `reg` stamp and a `reg_n` number that
   never changes and is never reused (see the comment at `# ==== register`).
 - **Links** live in a top-level `edges` list (`from`, `to`, `rel`), not inside
@@ -1111,7 +1181,10 @@ Ideas that span several sections:
   to `DRILL_LOG` per machine (`_kustos.drill.<host>.jsonl`, ignored by git),
   never into records. `DRILL_LANGS` maps a base's language codes to names,
   browser speech tags and Piper locales -- not to be confused with `LANGS`,
-  the interface's languages. Piper (`cmd_voices`) is optional and imported
+  the interface's languages. `lang_code` is the one reading of a language's
+  code (three letters, ISO 639-3; `la` and `lat` are one language), and
+  `drill_letters` finds the letters of a romanization that no keyboard has, a
+  key each on the page. Piper (`cmd_voices`) is optional and imported
   only in `voices_make`; voices and recordings are under `LOCAL_DIR`
   (`VOICE_DIR`, `AUDIO_DIR`, `VOICE_CONF`), served by `/api/drill/audio`
   with the page's token; `voices_soon` starts `voices make` in its own
@@ -1471,21 +1544,27 @@ Ideas that span several sections:
 
 - **Dev**: this repository, public on GitHub: anyone can read it, so nothing
   personal goes into the code, the docs or the commit messages either.
-- **Instance**: a separate folder, outside this repository, which holds the
-  program *and the owner's data*. Its location is not recorded here.
+- **Instance**: a separate folder, outside this repository, which holds *the
+  owner's data*. A `_kustos_program.txt` there points to the owner's checkout of
+  this repository, whose `main` is the program in daily use. Its location is not
+  recorded here.
 
 The rules, in order:
 
 1. **The instance comes first and must stay safe.** The program is for
    the owner's own use.
 2. **Both instances always run the same, latest program.**
+   An instance with a `_kustos_program.txt` runs the repository's own program:
+   there is nothing to copy, and a change is live there as soon as it is saved.
+   So that checkout stays on `main`, and nothing is developed in it.
 3. **The owner's data never goes to GitHub.** `.gitignore` keeps out `_kustos.json`,
    logs, locks, mirrors, reports, conflicts and Syncthing files; never add them,
    and never copy real records into tests, fixtures or examples.
 
 ### How a change is made
 
-1. Edit `_kustos.py` here, in the repository.
+1. Edit `_kustos.py` in a clone of its own, on a new branch from `main`: not in
+   the checkout the instance runs, nor in a folder Syncthing carries.
 2. Test on a **temporary copy** of the personal data (a `kustos_*` folder in
    `%TEMP%`), never on the instance itself; delete the copy, and any
    screenshots, afterwards. Health data is sensitive. Or test on invented
@@ -1493,17 +1572,20 @@ The rules, in order:
    through Kustos's own save functions (`tools\demo.cmd` opens it in
    `%TEMP%\kustos_demo`); its pictures can be shared, and it refuses a folder
    it did not make.
-3. `python _kustos.py doctor` must report 0 errors.
+3. `python _kustos.py doctor` must report 0 errors on invented records, and on
+   the copy of the personal data no error that was not there before.
 4. Commit with an English message ending in
-   `Co-Authored-By: Claude <noreply@anthropic.com>`, then push.
-5. Copy to the instance (`tools\update-instance.cmd`, or copy
-   `_kustos.py`, `_kustos.cmd`, `kustos.ico`, `kustos_basemap.json`,
-   `_kustos_window/Kustos.cs`) **only when
-   Kustos is closed** — check that no `python`/`pythonw` process is running, or
-   ask the owner — then verify the copies match (ignoring CRLF/LF). The
+   `Co-Authored-By: Claude <noreply@anthropic.com>`, then push and open a pull
+   request to `main`. The owner merges it.
+5. To use it: **Kustos closed** — check that no `python`/`pythonw` process is
+   running, or ask the owner — then `_kustos.cmd checkpoint <name>` in the
+   instance, `git pull` in the checkout it runs, and the doctor again. The
    always-on `web --serve` (task *Kustos web*) does not count: it holds nothing
-   unsaved, and `update-instance.cmd` restarts it after copying
-   (`service restart --quiet`).
+   unsaved, and takes up the new program by itself. When `Kustos.cs` changed,
+   `_kustos.cmd exe` builds the window again.
+
+An instance that keeps the program beside its records, without a
+`_kustos_program.txt`, gets a copy instead: `tools\update-instance.cmd`.
 
 Force pushes are run by the owner, not by Claude.
 
@@ -1559,8 +1641,8 @@ Force pushes are run by the owner, not by Claude.
 
 Kustos is written by its owner with [Claude](https://claude.ai) (Anthropic) as
 coding assistant: Claude Code sessions, on any of the owner's machines or in
-the cloud, read this part of the README before changing anything, work in the
-repository, test on a temporary copy or on invented data, and leave their
+the cloud, read this part of the README before changing anything, work in a
+clone of the repository, test on a temporary copy or on invented data, and leave their
 commits co-authored (`Co-Authored-By: Claude <noreply@anthropic.com>`). The
 owner reviews, merges and runs what touches the instance.
 
