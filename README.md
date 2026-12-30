@@ -628,7 +628,10 @@ It refuses any folder it did not make, so it never touches a real base.
   views, to scale, hidden lines dashed; a drawing made by hand is copied there
   too before it is replaced. *It is built* writes the day in the notes; *Put it
   away* moves the whole folder to `_kustos_old/officina/`. This works from the
-  phone as well. For any other shape, write the `.scad`. *compare* lays the
+  phone as well. With the interface in Portuguese, the card says the sizes of the
+  ready shapes and of added parts in Portuguese, with the file's own name beside;
+  the file keeps its names, and a name of your own is shown as you wrote it.
+  For any other shape, write the `.scad`. *compare* lays the
   version before over this one, *take apart* sets the parts side by side with
   their sizes. Save a file and come back to the page: it is there. A size whose
   comment says `ASSUMED` (or `SUPOSTO`) is counted, and the card says not to cut
@@ -1244,7 +1247,9 @@ Ideas that span several sections:
   the lines asked for, on the text whose sum the page saw; without `save` it is
   a trial, which the page draws. A text that does not make a solid is never
   written. `OFFICINA_KINDS` holds the ready shapes, `OFFICINA_PARTS` the parts,
-  each between `// ---- part:` and `// ---- end:` lines. `officina_drawing`
+  each between `// ---- part:` and `// ---- end:` lines; the name of a size in
+  either (`board_length`) has its Portuguese in `PT`, under `board length`, and
+  the page's `called` finds it. `officina_drawing`
   makes the `.svg`, marked with the sum of what it shows (`drawn_state`).
 - **Practice** (`# ==== practice`, the web app's `#practice`): `drill_items`
   makes an item of a concept in one language (its forms that `express` it) or
