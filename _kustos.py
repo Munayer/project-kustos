@@ -17510,7 +17510,9 @@ OFFICINA_STRINGS = (
     "Each object is a folder here, with its versions as OpenSCAD files: {folder}",
     "This browser cannot draw in 3D (WebGL 2 is off).", "The workshop room in 3D",
     "the drawing has no size in mm, so it is not on the wall",
-)
+) + tuple(dict.fromkeys(        # the sizes' names, as the card says them: board_length is "board length"
+    k.replace("_", " ") for sizes in [k[2] for k in OFFICINA_KINDS.values()] + [p[0] for p in OFFICINA_PARTS.values()]
+    for k, _x, _w in sizes))
 
 OFFICINA_SOLIDS_JS = r"""/* the officina in solids: what its page and the office's wing both draw with (gl, C, OBJ and wake are theirs) */
 const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
@@ -17824,10 +17826,12 @@ function card() {
 let E = null, trying = 0, turn = 0;
 const put = (k, a, x) => { const v = ver(S.o, S.v); if (!E) E = {object: OBJ[S.o].name, version: v.v, sum: v.sum, sizes: {}, measured: {}, add: [], drop: [], bad: ""}; if (a) E[k][a] = x; else E[k] = x; };
 const keep = () => { try { if (E) sessionStorage.setItem("officina", JSON.stringify(E)); else sessionStorage.removeItem("officina"); } catch (e) { /* no storage: only the page holds it */ } };
+// a size's name in the interface's language: a part's own name stays, and so does one Kustos does not know
+const called = (k, own) => { const p = own.find(n => k.startsWith(n + "_")), q = p ? k.slice(p.length + 1) : "", s = k.replace(/_/g, " "); return p && T(q) !== q ? p.replace(/_/g, " ") + ": " + T(q) : T(s); };
 function sizes(v, was) {
   const place = E && E.place || (v.error ? "" : seat(v)), high = E && E.height !== undefined ? E.height : v.height ?? (v.at ? v.at[2] : 1420), my = v.own.filter(n => !(E && E.drop.includes(n)));
-  const row = ([k, x, why, guess]) => { const old = was.get(k), ch = old !== undefined && old !== x, raw = E && k in E.sizes ? E.sizes[k] : num2(x), says = why.replace(/^\W*(suposto|suposta|assumed)\W*/i, ""), name = k.replace(/_/g, " ");
-    return `<tr title="${esc(why)}"><td>${esc(name)}${ch ? `<div class="soft">v${before().v}: ${esc(num(old))}</div>` : says ? `<div class="soft">${esc(says)}</div>` : ""}</td><td class="n"><input type="number" step="any" inputmode="decimal" data-size="${esc(k)}" value="${esc(raw)}" aria-label="${esc(name)}, mm"></td><td><input type="checkbox" data-known="${esc(k)}"${(E && k in E.measured ? E.measured[k] : !guess) ? " checked" : ""} aria-label="${esc(name + ": " + T("measured"))}"></td></tr>`; };
+  const row = ([k, x, why, guess]) => { const old = was.get(k), ch = old !== undefined && old !== x, raw = E && k in E.sizes ? E.sizes[k] : num2(x), says = why.replace(/^\W*(suposto|suposta|assumed)\W*/i, ""), plain = k.replace(/_/g, " "), name = called(k, v.own);
+    return `<tr title="${esc(why)}"><td>${esc(name)}${name !== plain ? ` <span class="soft">${esc(plain)}</span>` : ""}${ch ? `<div class="soft">v${before().v}: ${esc(num(old))}</div>` : says ? `<div class="soft">${esc(says)}</div>` : ""}</td><td class="n"><input type="number" step="any" inputmode="decimal" data-size="${esc(k)}" value="${esc(raw)}" aria-label="${esc(name)}, mm"></td><td><input type="checkbox" data-known="${esc(k)}"${(E && k in E.measured ? E.measured[k] : !guess) ? " checked" : ""} aria-label="${esc(name + ": " + T("measured"))}"></td></tr>`; };
   return (v.sizes.length ? `<h3>${esc(T("Sizes in mm"))}</h3><table><tr><th></th><th>${esc(T("mm"))}</th><th title="${esc(T("Tick a size once you have measured it."))}">${esc(T("measured"))}</th></tr>${v.sizes.map(row).join("")}</table>` : "") + (v.error ? "" :
     `<h3>${esc(T("Where it stands"))}</h3><div class="line"><select data-place aria-label="${esc(T("Where it stands"))}">${[["wall", "on the wall"], ["floor", "on the floor"], ["bench", "on the bench"]].map(([k, l]) => `<option value="${k}"${k === place ? " selected" : ""}>${esc(T(l))}</option>`).join("")}</select>` +
     (place === "wall" ? `<input type="number" step="any" min="0" data-height value="${esc(typeof high === "number" ? num2(high) : high)}" title="${esc(T("height from the floor"))}" aria-label="${esc(T("height from the floor"))}, mm">` : "") + `</div>` +
@@ -43630,6 +43634,24 @@ PT = {
     "Round stool": "Banco redondo",
     "Open box": "Caixa aberta",
     "One board": "Uma tábua",
+    "diameter": "diâmetro",
+    "board length": "comprimento da tábua",
+    "board depth": "fundo da tábua",
+    "board thickness": "espessura da tábua",
+    "bracket spacing": "distância entre as mãos-francesas",
+    "bracket wall leg": "braço da mão-francesa na parede",
+    "bracket board leg": "braço da mão-francesa sob a tábua",
+    "bracket width": "largura da mão-francesa",
+    "bracket thickness": "espessura da mão-francesa",
+    "shelf count": "número de prateleiras",
+    "top thickness": "espessura do tampo",
+    "leg side": "lado do pé",
+    "leg inset": "recuo do pé",
+    "seat diameter": "diâmetro do assento",
+    "seat thickness": "espessura do assento",
+    "leg diameter": "diâmetro do pé",
+    "leg spread": "afastamento do pé",
+    "leg count": "número de pés",
     "along the wall": "ao longo da parede",
     "out from the wall": "da parede para fora",
     "thickness": "espessura",
