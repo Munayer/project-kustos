@@ -95,6 +95,10 @@ USAGE
                                       before a round of changes to the program: a dated
                                       copy of _kustos.py and _kustos.json in _kustos_old/
                                       and the doctor's count to start from
+    python _kustos.py update [--apply]
+                                      what main has on GitHub that this program has not;
+                                      --apply tries it on the base, takes a checkpoint
+                                      and brings it in
     python _kustos.py cell [new [seed] | trace [days]] [--at YYYY-MM-DD]
                                       the cell (cellula) that lives on the base, and
                                       what it asks for; `new` gives birth, once per base
@@ -8905,6 +8909,166 @@ def cmd_checkpoint(rest):
     return 0
 
 
+# ================================================================ update
+#
+# The program brought up to what was merged into main on GitHub: Base › Update…
+# on the page (from the phone too, behind the login) and `update [--apply]`.
+# Only for a program that is a git checkout on main, with no change of its own:
+# anything else is said and left as it is. The order is what makes it safe:
+#   1. fetch main, and nothing else moves;
+#   2. the new _kustos.py is written to a temporary folder and its doctor reads
+#      this base: an error the running program does not find refuses the update;
+#   3. a checkpoint;
+#   4. git merge --ff-only, to the very commit that was shown and tried.
+# So there is nothing to take back when it is refused. `web --serve` takes the
+# new file up by itself (program_newer), and goes on with the old one if the
+# new does not start; a window or page already open needs to be opened again.
+# It goes online only when asked, and only to the checkout's own origin.
+
+UPDATE_SHOWN = 30           # changes listed; the rest are counted
+
+
+def git_exe():
+    """git, on the PATH or where its installer puts it, or None."""
+    exe = shutil.which("git")
+    if exe:
+        return exe
+    for root, sub in (("ProgramFiles", "Git"), ("LOCALAPPDATA", "Programs/Git")):
+        found = Path(os.environ[root]) / sub / "cmd" / "git.exe" if os.environ.get(root) else None
+        if found and found.exists():
+            return str(found)
+    return None
+
+
+def run_git(*args, timeout=60):
+    """git in the program's folder, asking nothing: its output, as bytes."""
+    import subprocess
+    exe = git_exe()
+    if exe is None:
+        raise ValueError(tr("git was not found on this computer."))
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    try:
+        r = subprocess.run([exe, "-C", str(PROG.resolve()), *args], stdin=subprocess.DEVNULL,
+                           capture_output=True, env=env, timeout=timeout, **_quiet_flags())
+    except subprocess.TimeoutExpired:
+        raise ValueError(tr("git took too long to answer; try again."))
+    if r.returncode != 0:
+        said = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise ValueError("git: " + (said[0][:300] if said else str(r.returncode)))
+    return r.stdout
+
+
+def update_look():
+    """Fetches main and compares: {"from", "to", "changes", "files", "why"}.
+    `why` says what stands in the way; with no changes the program is the latest."""
+    def line(*args):
+        return run_git(*args).decode("utf-8", "replace").strip()
+
+    if not (PROG / ".git").exists():
+        raise ValueError(tr("This program is not a git checkout: it is updated by tools\\update-instance.cmd."))
+    if line("rev-parse", "--abbrev-ref", "HEAD") != "main":
+        raise ValueError(tr("The program's folder is not on main: nothing was changed."))
+    run_git("fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    here, there = line("rev-parse", "HEAD"), line("rev-parse", "refs/remotes/origin/main")
+    ahead = int(line("rev-list", "--count", f"{there}..{here}"))
+    changes = line("log", "--no-merges", "--format=%h %s", f"{here}..{there}").splitlines()
+    why = ""
+    if here != there and ahead:
+        why = tr("The program here has {n} change(s) that GitHub has not: send them first.", n=ahead)
+    elif here != there and line("status", "--porcelain", "--untracked-files=no"):
+        why = tr("The program's files were changed here and not committed: nothing was touched.")
+    return {"from": here, "to": there, "changes": changes, "why": why,
+            "files": line("diff", "--name-only", here, there).splitlines()}
+
+
+def update_try(raw):
+    """The new program's doctor on this base, from a temporary folder. Raises
+    when it does not run, or finds errors the running program does not."""
+    import subprocess
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="kustos_update_"))
+    python = Path(sys.executable)
+    python = python.with_name("python.exe") if python.name.lower() == "pythonw.exe" else python
+    env = dict(os.environ, LOCALAPPDATA=str(tmp / "local"), PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+
+    def doctor(prog):               # (its code, the errors it lists, the last it said)
+        r = subprocess.run([str(python), str(prog), "--base", str(BASE), "doctor"], stdin=subprocess.DEVNULL,
+                           capture_output=True, encoding="utf-8", errors="replace", env=env, timeout=300,
+                           **_quiet_flags())
+        found = [x.strip() for x in r.stdout.splitlines() if x.strip().startswith(tr("ERROR") + " ")]
+        return r.returncode, found, (r.stderr.strip().splitlines() or [""])[-1][:300]
+
+    try:
+        new = tmp / Path(__file__).name
+        new.write_bytes(raw)
+        code, found, said = doctor(new)
+        if code == 0:
+            return
+        if not found:
+            raise ValueError(tr("The new version does not run here, and was not brought in: {why}", why=said or code))
+        known = doctor(Path(__file__).resolve())[1]
+        worse = [x for x in found if x not in known]
+        if worse:
+            raise ValueError(tr("The new version finds {n} error(s) in the base that this one does not, and was "
+                                "not brought in: {why}", n=len(worse), why=worse[0][:300]))
+    except subprocess.TimeoutExpired:
+        raise ValueError(tr("The new version took too long to read the base, and was not brought in."))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def update_apply(to):
+    """Brings in the commit that was shown, `to`; returns the lines to show."""
+    look = update_look()
+    if look["from"] == look["to"]:
+        return [tr("The program is already the latest.")]
+    if look["why"]:
+        raise ValueError(look["why"])
+    if look["to"] != to:
+        raise ValueError(tr("Something newer was merged meanwhile: look at it first."))
+    raw = run_git("show", f"{to}:{Path(__file__).name}")
+    update_try(raw)
+    lines = checkpoint("update")
+    run_git("merge", "--ff-only", "--quiet", to)
+    lines = [tr("Updated: {a} -> {b}.", a=look["from"][:7], b=to[:7]), "", *lines]
+    if APART and (BASE / f"{STEM}.cmd").exists() and f"{STEM}.cmd" in look["files"]:
+        lines += ["", tr("The launcher changed too: copy {name} from the program's folder to the base's.",
+                         name=f"{STEM}.cmd")]
+    if any(f.startswith("_kustos_window/") for f in look["files"]):
+        lines += ["", tr("The window changed too: on the computer, run _kustos.cmd exe.")]
+    return lines
+
+
+def update_lines(look):
+    """What update_look found, in lines."""
+    if look["from"] == look["to"]:
+        return [tr("The program is already the latest.") + f" ({look['from'][:7]})"]
+    lines = [tr("{n} change(s) to bring in:", n=len(look["changes"])), ""]
+    lines += ["  " + x for x in look["changes"][:UPDATE_SHOWN]]
+    if len(look["changes"]) > UPDATE_SHOWN:
+        lines.append("  " + tr("… and {n} more", n=len(look["changes"]) - UPDATE_SHOWN))
+    return lines + (["", look["why"]] if look["why"] else [])
+
+
+def cmd_update(rest):
+    try:
+        look = update_look()
+        print("\n" + "\n".join(update_lines(look)) + "\n")
+        if look["from"] == look["to"]:
+            return 0
+        if look["why"]:
+            return 1
+        if "--apply" not in rest:
+            print(tr("A plan only. Add --apply to write it."))
+            return 0
+        print("\n".join(update_apply(look["to"])) + "\n")
+        print(tr("Kustos open anywhere on this computer: close it and open it again."))
+    except (OSError, ValueError) as e:
+        print(e)
+        return 1
+    return 0
+
+
 # ================================================================ cellula
 #
 # A simulated cell that lives on the base: a coarse-grained autopoietic model
@@ -14096,6 +14260,11 @@ WEB_STRINGS = (
     "the timeline: today, when registered, everything",
     "list", "graph", "Graph of the cut", "The larger domains", "Cut",
     "Cellula", "Give birth", "Checkpoint…", "Name of the checkpoint (what the change is):",
+    "Update", "Update…", "Update now", "Asking GitHub…", "Load the page again", "Save or discard the changes made here first.",
+    "Trying the new version on the base, then a checkpoint. It may take a minute…",
+    "Brought in. The program itself did not change: there is nothing to open again.",
+    "Close Kustos and open it again to use the new version.", "Kustos is changing to the new version…",
+    "The new version is running.", "The version before is still the one running: the new one may not have started.",
     "Print", "New tab", "Open in a tab",
     "Maintenance", "maintenance", "next", "stop", "error", "warning",
     "Loose ends", "loose ends", "{n} with something to go by, of {total} loose", "{n} tied now", "Nothing else to go by here.",
@@ -18541,6 +18710,8 @@ def web_api(method, path, query, body):
             return 200, web_suggest(arg("id"), arg("line"), col)
         if method == "GET" and path == "/api/find":        # what a text's [[ offers, and the switcher
             return 200, mention_suggestions(arg("id"), arg("q"))
+        if method == "GET" and path == "/api/program":      # which one is running (web --serve takes up a newer)
+            return 200, {"sha": WEB_SHA}
         if method == "GET" and path == "/api/look":
             return 200, web_look()
         if method == "GET" and path == "/api/history":
@@ -19842,6 +20013,7 @@ def cmd_web(rest=()):
     token = secrets.token_urlsafe(24)
     guard = threading.Lock()        # one call at a time: they all read and write the base
     making = threading.Lock()       # one exact file of the officina at a time
+    updating = threading.Lock()     # one update of the program at a time
     last = [time.monotonic()]
     held = [stay or leash]          # not stopped for being idle
     others = [0.0]                  # the last request of a browser, not of the window that holds it
@@ -20171,6 +20343,21 @@ def cmd_web(rest=()):
                            "draw": lambda: officina_draw(name, body.get("version")),
                            "built": lambda: officina_built(name), "away": lambda: officina_away(name)}[url.path.rsplit("/", 1)[1]]()
                     return self.answer(200, out)
+                except (ValueError, OSError) as exc:
+                    return self.answer(400, {"error": str(exc)})
+            if method == "POST" and url.path in ("/api/update", "/api/update/apply"):   # git and a trial: the base goes on
+                try:
+                    with updating:
+                        if url.path == "/api/update":
+                            look = update_look()
+                            return self.answer(200, {"text": "\n".join(update_lines(look)), "to": look["to"],
+                                                     "ready": look["from"] != look["to"] and not look["why"]})
+                        if serve:
+                            access_log("update asked", to=str(body.get("to") or "")[:40], **self.who())
+                        was = Path(__file__).read_bytes()
+                        lines = update_apply(str(body.get("to") or ""))
+                        other = Path(__file__).read_bytes() != was      # or only the README, a tool…
+                    return self.answer(200, {"text": "\n".join(lines), "serve": serve, "sha": WEB_SHA, "other": other})
                 except (ValueError, OSError) as exc:
                     return self.answer(400, {"error": str(exc)})
             if method == "POST" and url.path == "/api/officina/step":      # FreeCAD takes a while: the base goes on
@@ -21575,6 +21762,34 @@ async function checkpointGo() {
   let j;
   try { j = await api("api/checkpoint", {name}); } catch (e) { toast(e.message, 5000); return; }
   openSheet(`<div class="lbl">${esc(j.title)}</div><pre class="out">${esc(j.text)}</pre>`);
+}
+/* the program itself: what main has on GitHub that this one has not, and a button to bring it in */
+async function updateSheet() {
+  openSheet(`<div class="lbl">${esc(T("Update"))}</div><p>${esc(T("Asking GitHub…"))}</p>`);
+  let j;
+  try { j = await api("api/update", {}); }
+  catch (e) { openSheet(`<div class="lbl">${esc(T("Update"))}</div><p>${esc(e.message)}</p>`); return; }
+  openSheet(`<div class="lbl">${esc(T("Update"))}</div><pre class="out">${esc(j.text)}</pre>` +
+    (j.ready ? `<button class="btn primary" data-act="update-go" data-to="${esc(j.to)}">${esc(T("Update now"))}</button>` : ""));
+}
+async function updateGo(to) {
+  if (S.dirty) { toast(T("Save or discard the changes made here first."), 5000); return; }
+  openSheet(`<div class="lbl">${esc(T("Update"))}</div><p>${esc(T("Trying the new version on the base, then a checkpoint. It may take a minute…"))}</p>`);
+  let j;
+  try { j = await api("api/update/apply", {to}); }
+  catch (e) { openSheet(`<div class="lbl">${esc(T("Update"))}</div><p>${esc(e.message)}</p>`); return; }
+  const show = said => openSheet(`<div class="lbl">${esc(T("Update"))}</div><p id="updsaid">${esc(said)}</p><pre class="out">${esc(j.text)}</pre>` +
+    `<button class="btn" data-act="update-load">${esc(T("Load the page again"))}</button>`);
+  if (!j.other) { show(T("Brought in. The program itself did not change: there is nothing to open again.")); return; }
+  if (!j.serve) { show(T("Close Kustos and open it again to use the new version.")); return; }
+  show(T("Kustos is changing to the new version…"));
+  for (let i = 0; i < 45; i++) {                          // the server looks at its file every 5 s, and waits for it to hold still
+    await new Promise(ok => setTimeout(ok, 2000));
+    let now = "";
+    try { now = (await api("api/program")).sha; } catch (e) { /* between the two */ }
+    if (now && now !== j.sha) { if ($("#updsaid")) $("#updsaid").textContent = T("The new version is running."); return; }
+  }
+  if ($("#updsaid")) $("#updsaid").textContent = T("The version before is still the one running: the new one may not have started.");
 }
 async function showText(url) {
   closeSheet();
@@ -24536,6 +24751,7 @@ function menuSheet() {
     `<button class="btn" data-act="health">${esc(T("Health report"))}</button>` +
     `<button class="btn" data-act="corpus">${esc(T("Body map"))}</button>` +
     `<a class="btn" href="skills">${esc(T("Skills"))}</a>` +
+    `<button class="btn" data-act="update">${esc(T("Update…"))}</button>` +
     (BOOT.auth ? `<button class="btn" data-act="logout">${esc(T("Log out"))}</button>` : "") + `</div>` +
     `<div class="lbl">${esc(T("Theme"))}</div><div class="grid">` + BOOT.themes.map(([k, l]) =>
       `<button class="btn" data-act="theme" data-k="${esc(k)}" aria-pressed="${k === BOOT.theme}">${esc(l)}</button>`).join("") +
@@ -26256,6 +26472,9 @@ document.addEventListener("click", e => {
   else if (act === "cell") { menuShut(); cellSheet(); }
   else if (act === "cell-new") cellBirth();
   else if (act === "checkpoint") { menuShut(); checkpointGo(); }
+  else if (act === "update") { menuShut(); updateSheet(); }
+  else if (act === "update-go") updateGo(b.dataset.to);
+  else if (act === "update-load") location.reload();
   else if (act === "export") { menuShut(); exportFile(b.dataset.fmt); }
   else if (act === "import") { menuShut(); $("#importFile").value = ""; $("#importFile").click(); }
   else if (act === "bulk") { menuShut(); bulkSheet(); }
@@ -26507,7 +26726,7 @@ const MENUS = () => [
   [T("View"), [["sw", T("Go to…")], ["office", T("Office")], ["officina", T("Officina")], ["reading", T("Reading room")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
                ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
                ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
-  [T("Help"), [["keys", T("Shortcuts")]]],
+  [T("Help"), [["keys", T("Shortcuts")], ["update", T("Update…")]]],
 ];
 function menuBar() {
   $("#menubar").innerHTML = MENUS().map(([h], i) =>
@@ -43956,6 +44175,8 @@ def main():
         return cmd_doctor_observe(rest) if "--observe" in rest else cmd_doctor()
     if cmd in ("checkpoint", "bloco"):
         return cmd_checkpoint(rest)
+    if cmd == "update":
+        return cmd_update(rest)
     if cmd == "cell":
         return cmd_cell(rest)
     if cmd == "rename":
@@ -44304,6 +44525,49 @@ PT = {
         "Para desfazer o programa: copie {copy} de volta sobre o {stem}.py (Kustos fechado).",
     "A checkpoint is taken only on the computer that serves Kustos.":
         "O ponto de partida só se faz no computador que serve o Kustos.",
+    "Update": "Atualizar",
+    "Update…": "Atualizar…",
+    "Update now": "Atualizar agora",
+    "Asking GitHub…": "Consultando o GitHub…",
+    "Load the page again": "Carregar a página de novo",
+    "Save or discard the changes made here first.": "Salve ou descarte antes as alterações feitas aqui.",
+    "Trying the new version on the base, then a checkpoint. It may take a minute…":
+        "Testando a versão nova na base e fazendo um ponto de partida. Pode levar um minuto…",
+    "Brought in. The program itself did not change: there is nothing to open again.":
+        "Trazido. O programa em si não mudou: não é preciso abrir nada de novo.",
+    "Close Kustos and open it again to use the new version.":
+        "Feche o Kustos e abra-o de novo para usar a versão nova.",
+    "Kustos is changing to the new version…": "O Kustos está passando para a versão nova…",
+    "The new version is running.": "A versão nova está rodando.",
+    "The version before is still the one running: the new one may not have started.":
+        "A versão anterior ainda é a que está rodando: a nova pode não ter iniciado.",
+    "git was not found on this computer.": "O git não foi encontrado neste computador.",
+    "git took too long to answer; try again.": "O git demorou demais para responder; tente de novo.",
+    "This program is not a git checkout: it is updated by tools\\update-instance.cmd.":
+        "Este programa não é uma cópia do git: ele se atualiza por tools\\update-instance.cmd.",
+    "The program's folder is not on main: nothing was changed.":
+        "A pasta do programa não está no main: nada foi alterado.",
+    "The program here has {n} change(s) that GitHub has not: send them first.":
+        "O programa daqui tem {n} alteração(ões) que o GitHub não tem: envie-as antes.",
+    "The program's files were changed here and not committed: nothing was touched.":
+        "Os arquivos do programa foram alterados aqui e não registrados no git: nada foi tocado.",
+    "The new version does not run here, and was not brought in: {why}":
+        "A versão nova não roda aqui e não foi trazida: {why}",
+    "The new version finds {n} error(s) in the base that this one does not, and was not brought in: {why}":
+        "A versão nova encontra {n} erro(s) na base que esta não encontra, e não foi trazida: {why}",
+    "The new version took too long to read the base, and was not brought in.":
+        "A versão nova demorou demais para ler a base e não foi trazida.",
+    "The program is already the latest.": "O programa já é o mais recente.",
+    "Something newer was merged meanwhile: look at it first.":
+        "Algo mais novo foi mesclado nesse meio-tempo: veja o que é antes.",
+    "Updated: {a} -> {b}.": "Atualizado: {a} -> {b}.",
+    "The launcher changed too: copy {name} from the program's folder to the base's.":
+        "O lançador também mudou: copie {name} da pasta do programa para a da base.",
+    "The window changed too: on the computer, run _kustos.cmd exe.":
+        "A janela também mudou: no computador, rode _kustos.cmd exe.",
+    "{n} change(s) to bring in:": "{n} alteração(ões) a trazer:",
+    "Kustos open anywhere on this computer: close it and open it again.":
+        "Se o Kustos estiver aberto neste computador, feche-o e abra-o de novo.",
     "A cell already lives on this base. There is one per base.": "Já vive uma célula nesta base. Há uma por base.",
     "Born today, seed {seed}. It lives on what the base already holds.":
         "Nasceu hoje, semente {seed}. Vive do que a base já tem.",
