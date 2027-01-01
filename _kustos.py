@@ -23760,8 +23760,8 @@ function renderRecord(changed) {
     }
     if (fd.k === "entries" && r.ledger) { flush(); put(sec(label, ledgerHtml(r))); continue; }
     if (v == null || v === "") continue;
-    const linked = fd.k === "source" && r.source && r.source.id;
-    if ((fd.w === "line" || fd.w === "choice" || fd.w === "suggest") && !linked && !["tags", "domains"].includes(fd.k) && String(v).length <= 48) {
+    const sourced = fd.k === "source" && r.source && r.source.id;
+    if ((fd.w === "line" || fd.w === "choice" || fd.w === "suggest") && !sourced && !["tags", "domains"].includes(fd.k) && String(v).length <= 48) {
       facts.push(`<div${m ? ' class="changed"' : ""} data-f="${fd.k}"><span class="lbl">${esc(label)}</span><div class="val">${fd.w === "choice" ? esc(optLabel(fd, v)) : linked(v)}</div></div>`);
       continue;
     }
