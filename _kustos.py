@@ -750,6 +750,12 @@ def format_aliases(aliases):
 # of {lang, name}, in every collection but the drafts, whose aliases are
 # Obsidian's own property in the file's header (note_aliases), plain lines.
 
+def alias_items(items):
+    """Names as they are stored: a plain one, as a script or an agent brings it
+    (`propose`), becomes an item without a language."""
+    return [a if isinstance(a, dict) else {"lang": "", "name": str(a).strip()} for a in items or [] if a]
+
+
 def alias_text(rec):
     """A record's aliases as search text."""
     return "  ".join(f"{a.get('lang', '')} {a.get('name', '')}".strip()
@@ -786,7 +792,7 @@ def fix_person(p):
     p.setdefault("observator", "")
     p.setdefault("links", [])
     p.setdefault("interactions", [])
-    p.setdefault("aliases", [])
+    p["aliases"] = alias_items(p.get("aliases"))
     p.setdefault("place", "")
     p.setdefault("geo", "")
     p.setdefault("notes_raw", "")
@@ -1855,7 +1861,7 @@ def fix_entry(e):
     e.setdefault("geo", "")
     e.setdefault("tags", [])
     e.setdefault("links", [])
-    e.setdefault("aliases", [])
+    e["aliases"] = alias_items(e.get("aliases"))
     if not e.get("domains"):
         e.pop("domains", None)          # the old field, empty (# ---- domains)
     if e.get("kind", "concept") == "concept":
@@ -2012,7 +2018,7 @@ def fix_source(s):
     s.setdefault("extra", [])
     s.setdefault("tags", [])
     s.setdefault("links", [])
-    s.setdefault("aliases", [])
+    s["aliases"] = alias_items(s.get("aliases"))
     s.setdefault("updated", TODAY())
     return s
 
@@ -2679,7 +2685,7 @@ def fix_metric(m):
     m.setdefault("notes", "")
     m.setdefault("tags", [])
     m.setdefault("links", [])
-    m.setdefault("aliases", [])
+    m["aliases"] = alias_items(m.get("aliases"))
     m.setdefault("readings", [])
     m.setdefault("updated", TODAY())
     return m
@@ -3247,7 +3253,7 @@ def fix_res(r):
     r.setdefault("notes", "")
     r.setdefault("tags", [])
     r.setdefault("links", [])
-    r.setdefault("aliases", [])
+    r["aliases"] = alias_items(r.get("aliases"))
     r.setdefault("updated", TODAY())
     return r
 
@@ -8223,6 +8229,7 @@ def propose_plan(data, rows):
             was = rec[k]
             if isinstance(was, list):
                 v = [x for x in (v if isinstance(v, list) else [v]) if x]
+                v = alias_items(v) if k == "aliases" else v
                 v = v if over or not was or k not in ("tags", "extra", "links", "aliases") else \
                     was + [x for x in v if x not in was]
             elif isinstance(was, bool):
