@@ -606,6 +606,20 @@ It refuses any folder it did not make, so it never touches a real base.
   *Arrange* moves and turns the furniture (`R`), sizes the room and adds
   pieces of your own; the layout is saved in the base, so every machine has
   the same office.
+- **The reading room** (the *reading* box, View › Reading room,
+  `python _kustos.py reading`): what others publish, on your own terms. You add
+  each source by its address -- a blog, a newspaper, a podcast, a YouTube
+  channel (its shorts are left out) -- and once a day, when you first open the
+  room, Kustos makes one edition: ten pieces (1 to 30, as you choose), in turn
+  from each source, newest first, none shown before, none older than 30 days.
+  Then it says *That is all for today*. Nothing is recommended, counted or
+  played. Keep a piece or let it go; what is kept stays in the room's list, and
+  nothing of it enters the base. It is words only: no picture is loaded, and a
+  piece opens at its own site. Kept in `reading/reading.json`, in your base's folder.
+  This is where Kustos goes online by itself: only to the sources you chose,
+  once a day and when you add one, saying nothing of who asks. Each site sees
+  your internet address, as with any visit. Sites that give no open feed, such
+  as Instagram, cannot be a source.
 - **The officina** (the *officina* box beside *office*, View › Officina,
   `python _kustos.py officina`): the workshop, where a thing has its volume and
   its measurements before it is made. Each object is a folder of `officina/` in
@@ -1225,6 +1239,14 @@ Ideas that span several sections:
   the open record between the list and the office. Colours come from `gColors`, shades are
   dithers of the ink (`lbTone`; fewer dots, not more, on a phosphor). Time a
   change on 5 000 invented records.
+- **The reading room** (`# ---- the reading room`; `READING_HTML`, served at
+  `/reading` and framed by `#reading`). `reading_today` makes the day's edition
+  (`reading_pick`) and spends the day only if a source answered; `reading_add`
+  finds a page's feed (`reading_find`) and fills only the places left. What
+  comes from outside is distrusted: `reading_get` connects, looks at the address
+  reached (`reading_far`) and only then asks, at each redirect, within a limit
+  of bytes and time; `reading_feed` refuses entities; `reading_words` leaves
+  plain text. Its POSTs wait on other sites, so they stay outside the base's lock.
 - **The officina** (`# ---- the officina`, before `web_api`; the page is
   `OFFICINA_HTML`, served at `/officina` and framed by `#officina`, as the health
   report is). It never reads or writes the records. `Scad` parses and works out

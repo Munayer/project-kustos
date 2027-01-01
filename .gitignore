@@ -23,6 +23,8 @@ _kustos.beancount
 _kustos_conflicts/
 _kustos_old/
 notes/
+officina/
+reading/
 _kustos_draft_*.html
 _kustos_drafts_*.md
 *.sync-conflict-*

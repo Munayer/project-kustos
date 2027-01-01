@@ -117,6 +117,7 @@ USAGE
     python _kustos.py corpus          open the body map, in the web app
     python _kustos.py health          open the health report, in the web app
     python _kustos.py office          open the office: the base as a room of files
+    python _kustos.py reading         the reading room: a daily edition of the sources you chose
     python _kustos.py officina [check | step [object] [version]]
                                       open the workshop: the objects of officina/ in 3D,
                                       from their OpenSCAD texts; check: what each version
@@ -14218,7 +14219,7 @@ WEB_STRINGS = (
     "drawer", "edit", "index", "next", "open", "open the drawer", "piece", "threads", "tie to…",
     "drag a piece · R turns it · Delete takes a piece you added", "drawer {n}",
     "dusted off · {n} left in today's round", "empty", "empty shelf", "floor lamp", "front",
-    "never visited", "no domain", "no links", "office", "officina", "Officina", "plan", "plant", "previous", "register", "room",
+    "never visited", "no domain", "no links", "office", "officina", "Officina", "reading", "Reading room", "plan", "plant", "previous", "register", "room",
     "round", "rug", "shelf {n}", "something already stands there", "table", "the doctor: {t}",
     "the office, or back to the list", "in the office: choose, turn the room",
     "in the office: the drawer or the piece beside", "there is no room to turn it there", "today's round is done: the lamp is lit", "visited today",
@@ -15984,6 +15985,474 @@ def office_layout(raw):
         if isinstance(v, list) and len(v) == 2 and re.fullmatch(r"x[0-9]{1,4}", str(v[0])) and v[1] in OFFICE_DECOR:
             decor.append([v[0], v[1]])
     return {"room": room if room and None not in room else None, "at": at, "decor": decor}
+
+
+# ---- the reading room: what others publish, on the reader's own terms
+# reading/reading.json holds the sources the reader chose, the day's edition and
+# what was kept. An edition is made once a day, when the room is first opened: a
+# fixed number of pieces, in turn from each source, newest first, none shown
+# before. When it is read there is no more until tomorrow. Nothing is
+# recommended and no picture is loaded: the page has words only, and a
+# piece opens at its own address.
+# The room is where Kustos goes online by itself, so what comes is distrusted:
+# http and https only, never an address of this computer or its network, a limit
+# of bytes and of time, no XML entities, and markup is turned into plain words.
+
+READING_DIR = BASE / "reading"
+READING_FILE = READING_DIR / "reading.json"
+READING_MOST, READING_SOURCES, READING_DAYS = 10, 60, 30    # pieces a day; sources; how old a piece may be
+READING_BYTES, READING_SECONDS, READING_TEXT = 6 * 1024 * 1024, 25, 420
+READING_AGENT = "Mozilla/5.0 (compatible; feed reader)"     # says nothing of whose it is
+READING_ADS = re.compile(r"https?://|sponsor|patroc[ií]n|% off|\b(?:use|promo|discount) code\b|cupom|▀|\b0?0:00\b", re.I)    # where a video's text turns to ads
+READING_TAIL = re.compile(r"\s*(The post .{1,300} (first )?appeared (first )?on .{1,120}|O post .{1,300} apareceu primeiro em .{1,120})$")
+READING_SHUT = ("instagram.com", "facebook.com", "tiktok.com", "threads.net", "threads.com", "x.com", "twitter.com")
+READING_LOCK = threading.Lock()         # the file
+READING_MAKING = threading.Lock()       # one edition, or one new source, at a time
+
+
+def reading_far(address):
+    """Is this address out on the internet, and not this computer or its network?"""
+    import ipaddress
+    ip = ipaddress.ip_address(address.split("%")[0])
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_global and not ip.is_multicast
+
+
+def reading_url(url, base=""):
+    """A web address in full, without what follows a reader about; "" when it is not one."""
+    from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+    try:
+        u = urlsplit(urljoin(base, str(url or "").strip()))
+        u.port                                              # a port that is not a number raises
+    except ValueError:
+        return ""
+    if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password \
+            or re.search(r"[\x00-\x20\x7f\\]", u.netloc + u.path):
+        return ""
+    query = u.query
+    if re.search(r"(^|&)(utm_|fbclid|gclid)", query):
+        query = urlencode([(k, v) for k, v in parse_qsl(query, keep_blank_values=True)
+                           if not k.startswith("utm_") and k not in ("fbclid", "gclid")])
+    return urlunsplit((u.scheme, u.netloc, u.path or "/", query, ""))
+
+
+def reading_get(url):
+    """(the address it came from, its bytes). Each step of a redirect is looked at again."""
+    import http.client
+    import ssl
+    import zlib
+    from urllib.parse import urlsplit
+    until = time.monotonic() + READING_SECONDS
+    for _step in range(6):
+        u = urlsplit(url)
+        kind = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        more = {"context": ssl.create_default_context()} if u.scheme == "https" else {}
+        c = kind(u.hostname.encode("idna").decode("ascii"), u.port, timeout=12, **more)
+        try:
+            c.connect()
+            if not reading_far(c.sock.getpeername()[0]):    # the address reached, before a word is sent
+                raise ValueError(tr("That address is on this computer or its network."))
+            path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+            path = "".join(ch if "!" <= ch <= "~" else "".join(f"%{b:02X}" for b in ch.encode()) for ch in path)
+            c.request("GET", path, headers={"User-Agent": READING_AGENT, "Accept-Encoding": "identity",
+                                            "Accept": "application/atom+xml, application/rss+xml, text/html;q=0.8, */*;q=0.5"})
+            r = c.getresponse()
+            if r.status in (301, 302, 303, 307, 308):
+                url = reading_url(r.getheader("Location"), url)
+                if not url:
+                    raise ValueError(tr("It sends to an address that is not a web page's."))
+                continue
+            if r.status != 200:
+                raise ValueError(tr("The site answered {n}.", n=r.status))
+            got = b""
+            while part := r.read1(65536):
+                got += part
+                if len(got) > READING_BYTES:
+                    raise ValueError(tr("It is too big."))
+                if time.monotonic() > until:
+                    raise ValueError(tr("The site took too long."))
+            if got[:2] == b"\x1f\x8b":                      # packed though not asked for
+                z = zlib.decompressobj(31)
+                got = z.decompress(got, READING_BYTES)
+                if z.unconsumed_tail:
+                    raise ValueError(tr("It is too big."))
+            return url, got
+        except (http.client.HTTPException, UnicodeError, zlib.error):
+            raise ValueError(tr("The site's answer does not read."))
+        except TimeoutError:
+            raise ValueError(tr("The site took too long."))
+        except ssl.SSLError:
+            raise ValueError(tr("The site's certificate is not good."))
+        except OSError:
+            raise ValueError(tr("The site could not be reached."))
+        finally:
+            c.close()
+    raise ValueError(tr("It sends from one address to another without end."))
+
+
+def reading_words(s, most=0):
+    """Plain words out of what may be HTML: no markup, no script, nothing that hides or turns the text."""
+    from html.parser import HTMLParser
+    out, deep = [], [0]
+
+    class Words(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            deep[0] += tag in ("script", "style")
+            out.append(" " if tag in ("p", "br", "div", "li", "h1", "h2", "h3", "h4", "tr", "td") else "")
+
+        def handle_endtag(self, tag):
+            deep[0] = max(0, deep[0] - (tag in ("script", "style")))
+            out.append(" " if tag in ("p", "div", "li", "h1", "h2", "h3", "h4", "tr", "td") else "")
+
+        def handle_data(self, d):
+            out.append("" if deep[0] else d)
+
+    p = Words(convert_charrefs=True)
+    p.feed(str(s or "")[:200000])
+    p.close()
+    text = "".join(ch for ch in "".join(out) if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co") or ch in "\n\t\r")
+    text = " ".join(text.split())
+    if most and len(text) > most:
+        text = text[:most].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
+    return text
+
+
+def reading_when(s):
+    """A feed's date as the day and time in UTC, "" when it does not read; a date to come is today's."""
+    from email.utils import parsedate_to_datetime
+    from datetime import timezone
+    s = str(s or "").strip()
+    for read in (lambda: datetime.fromisoformat(s.replace("Z", "+00:00")), lambda: parsedate_to_datetime(s)):
+        try:
+            d = read()
+            d = d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
+            return min(d, datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (ValueError, TypeError, IndexError, OverflowError):
+            pass
+    return ""
+
+
+def reading_feed(raw, url):
+    """(the source's name, its pieces) of an RSS or Atom text; None when it is not one."""
+    import xml.etree.ElementTree as ET
+    from xml.parsers import expat
+    raw = raw.lstrip(b"\xef\xbb\xbf \t\r\n") if raw[:3] == b"\xef\xbb\xbf" or raw[:1].isspace() else raw
+
+    def refuse(*_a):
+        raise ValueError(tr("It declares entities: not read."))
+
+    look = expat.ParserCreate()
+    look.EntityDeclHandler = refuse
+    try:
+        look.Parse(raw, True)
+        root = ET.fromstring(raw)
+    except (expat.ExpatError, ET.ParseError, LookupError):
+        return None
+    tag = lambda e: e.tag.rsplit("}", 1)[-1].lower() if isinstance(e.tag, str) else ""
+    if tag(root) not in ("rss", "feed", "rdf"):
+        return None
+
+    def first(e, *names):
+        for n in names:
+            for x in e:
+                if tag(x) == n and "".join(x.itertext()).strip():
+                    return "".join(x.itertext())
+        return ""
+
+    head = next((x for x in root if tag(x) == "channel"), root)
+    out = []
+    for e in [x for x in root.iter() if tag(x) in ("item", "entry")][:200]:
+        link = next((x.get("href") for x in e if tag(x) == "link" and x.get("href")
+                     and x.get("rel", "alternate") == "alternate"), "") or first(e, "link")
+        sound = next((x.get("url") for x in e if tag(x) == "enclosure" and x.get("url")), "")
+        gid = first(e, "guid", "id").strip()
+        link = reading_url(link, url) if link.strip() else reading_url(gid) or reading_url(sound, url)
+        title = reading_words(first(e, "title"), 240)
+        text = first(e, "description", "summary", "encoded", "content")
+        if not text:                                        # YouTube says it inside media:group
+            text = next(("".join(x.itertext()) for x in e.iter() if tag(x) == "description"), "")
+            text = READING_ADS.split(text, maxsplit=1)[0].strip() or \
+                "\n".join(x for x in text.splitlines() if not READING_ADS.search(x))
+        if not link or re.match(r"https?://(www\.|m\.)?youtube\.com/shorts/", link):
+            continue
+        out.append({"key": hashlib.sha256(link.encode()).hexdigest()[:20], "title": title or link, "url": link,
+                    "at": reading_when(first(e, "pubdate", "published", "date", "issued", "updated")),
+                    "text": reading_words(READING_TAIL.sub("", reading_words(text)), READING_TEXT)})
+    return reading_words(first(head, "title"), 120), out
+
+
+def reading_find(url):
+    """The feed of an address, which may be the feed or a page that names it:
+    (the feed's address, name, pieces)."""
+    at, raw = reading_get(url)
+    got = reading_feed(raw, at)
+    if got:
+        return at, *got
+    from html.parser import HTMLParser
+    named = []
+
+    class Links(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            a = {k: v or "" for k, v in attrs}
+            if tag == "link" and "alternate" in a.get("rel", "").lower().split() \
+                    and a.get("type", "").lower() in ("application/rss+xml", "application/atom+xml"):
+                named.append((a.get("href", ""), a.get("title", "")))
+
+    Links(convert_charrefs=True).feed(raw.decode("utf-8", "replace"))
+    talk = re.compile(r"comment|coment", re.I)
+    tries = [reading_url(h, at) for h, t in named if h and not talk.search(h + " " + t)][:3]
+    tries += [reading_url(x, at) for x in ("/feed/", "/rss.xml", "/feed.xml")]
+    for t in dict.fromkeys(x for x in tries if x):
+        try:
+            f, raw = reading_get(t)
+            got = reading_feed(raw, f)
+        except ValueError:
+            continue
+        if got:
+            return f, *got
+    raise ValueError(tr("No feed was found there: the site may not have one, or may refuse readers."))
+
+
+def reading_load():
+    """The room's file, each part as it should be."""
+    try:
+        d = json.loads(READING_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        d = {}
+    except ValueError:
+        raise ValueError(tr("{name} does not read; it was left as it is.", name="reading/reading.json"))
+    d = d if isinstance(d, dict) else {}
+    for k, blank in (("most", READING_MOST), ("sources", []), ("edition", {}), ("seen", {}), ("kept", [])):
+        if not isinstance(d.get(k), type(blank)):
+            d[k] = blank
+    return d
+
+
+def reading_save(d):
+    READING_DIR.mkdir(exist_ok=True)
+    _officina_put(READING_FILE, json.dumps(d, ensure_ascii=False, indent=1) + "\n")
+
+
+def reading_state(d, said=""):
+    """What the page is told: never what was seen, nor how much is left at the sources."""
+    day = d["edition"] if d["edition"].get("day") == TODAY() else {}
+    kept = {x["key"] for x in d["kept"]}
+    return {"day": TODAY(), "made": bool(day), "most": d["most"], "sources": d["sources"], "kept": d["kept"][::-1],
+            "items": [dict(x, what="kept" if x["key"] in kept else "gone" if x.get("gone") else "") for x in day.get("items", [])],
+            "silent": day.get("silent", []), "said": said}
+
+
+def reading_pick(came, seen, most):
+    """`most` pieces out of [(source, pieces)]: in turn from each source, newest first."""
+    from datetime import timedelta, timezone
+    old = (datetime.now(timezone.utc) - timedelta(days=READING_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows, taken, out = [], set(seen), []
+    for s, pieces in came:
+        fit = [dict(x, source=s["name"]) for x in pieces if x["key"] not in taken and (not x["at"] or x["at"] >= old)]
+        rows.append(sorted(fit, key=lambda x: x["at"], reverse=True))
+    rows.sort(key=lambda r: r[0]["at"] if r else "", reverse=True)
+    while len(out) < most and any(rows):
+        for r in rows:
+            while r and r[0]["key"] in taken:
+                r.pop(0)
+            if r and len(out) < most:
+                out.append(r.pop(0))
+                taken.add(out[-1]["key"])
+    return out
+
+
+def reading_today():
+    """Today's edition: the one made already, or a new one, its sources asked all at once."""
+    from concurrent.futures import ThreadPoolExecutor
+    with READING_MAKING:
+        d = reading_load()
+        if d["edition"].get("day") == TODAY() or not d["sources"]:
+            return reading_state(d)
+
+        def ask(s):
+            try:
+                at, raw = reading_get(s["url"])
+                got = reading_feed(raw, at)
+                return (got[1], "") if got else ([], tr("It is no longer a feed."))
+            except Exception as exc:                        # one source never stops the others
+                return [], str(exc) if isinstance(exc, ValueError) else tr("The site's answer does not read.")
+
+        with ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(ask, d["sources"]))
+        silent = [{"name": s["name"], "why": why} for s, (_p, why) in zip(d["sources"], got) if why]
+        if len(silent) == len(d["sources"]):                # offline, most likely: the day is not spent
+            return dict(reading_state(d, tr("No source answered. Is this computer online? Today's edition is still to be made.")),
+                        silent=silent)
+        with READING_LOCK:
+            d = reading_load()
+            items = reading_pick([(s, p) for s, (p, _w) in zip(d["sources"], got)], d["seen"], d["most"])
+            d["edition"] = {"day": TODAY(), "items": items, "silent": silent}
+            _reading_seen(d, items)
+            reading_save(d)
+        return reading_state(d)
+
+
+def _reading_seen(d, items):
+    d["seen"].update({x["key"]: TODAY() for x in items})
+    d["seen"] = dict(sorted(d["seen"].items(), key=lambda x: x[1])[-20000:])
+
+
+def reading_add(url):
+    """A source, from its feed or its page; its pieces take only the places today's edition has free."""
+    url = str(url or "").strip()
+    url = reading_url(url if re.match(r"(?i)https?://", url) else "https://" + url)
+    if not url:
+        raise ValueError(tr("A source is a web address."))
+    host = re.sub(r"^https?://(www\.|m\.)?|[/:?].*", "", url.lower())
+    if host in READING_SHUT:
+        raise ValueError(tr("{site} gives no open feed of its accounts. Does this person publish somewhere else?", site=host))
+    with READING_MAKING:
+        at, name, pieces = reading_find(url)
+        with READING_LOCK:
+            d = reading_load()
+            if any(s["url"] == at for s in d["sources"]):
+                raise ValueError(tr("This source is there already."))
+            if len(d["sources"]) >= READING_SOURCES:
+                raise ValueError(tr("{n} sources at most: take one out first.", n=READING_SOURCES))
+            s = {"id": secrets.token_hex(4), "name": name or re.sub(r"^https?://|/.*", "", at), "url": at, "since": TODAY()}
+            d["sources"].append(s)
+            day = d["edition"]
+            if day.get("day") == TODAY():
+                new = reading_pick([(s, pieces)], d["seen"], max(0, d["most"] - len(day["items"])))
+                day["items"] += new
+                _reading_seen(d, new)
+            reading_save(d)
+    return reading_state(d, tr("Added: {name}.", name=s["name"]))
+
+
+def reading_change(what, body):
+    """Everything the room changes without going online."""
+    with READING_MAKING, READING_LOCK:
+        d, said = reading_load(), ""
+        if what == "drop":
+            left = [s for s in d["sources"] if s["id"] != body.get("id")]
+            if len(left) == len(d["sources"]):
+                raise ValueError(tr("This source is not there any more."))
+            d["sources"] = left
+        elif what == "most":
+            n = body.get("n")
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 30:
+                raise ValueError(tr("An edition has from 1 to 30 pieces."))
+            d["most"], said = n, tr("From the next edition on.")
+        else:
+            key, mark = body.get("key"), body.get("what")
+            x = next((x for x in d["edition"].get("items", []) if x["key"] == key), None)
+            had = next((k for k in d["kept"] if k["key"] == key), None)
+            if mark not in ("kept", "gone", "") or not (x or had):
+                raise ValueError(tr("This piece is not there any more."))
+            if mark == "kept" and not had:
+                d["kept"].append({**{k: x[k] for k in ("key", "title", "url", "at", "text", "source")}, "kept": TODAY()})
+            elif mark != "kept" and had:
+                d["kept"].remove(had)
+            if x:
+                x["gone"] = mark == "gone"
+        reading_save(d)
+    return reading_state(d, said)
+
+
+READING_STRINGS = (
+    "Reading room", "today", "kept", "sources", "That is all for today.", "The next edition is tomorrow's.",
+    "Keep", "Let go", "Undo", "Kept.", "Let go.", "Take out", "Add", "Site, channel or feed", "Looking for its feed…",
+    "Asking your sources…", "Pieces in an edition", "Nothing kept yet.", "No sources yet: add the first below.",
+    "Nobody is here that you did not choose.", "Nothing new from your sources today.", "No answer today: {names}",
+    "opens at {site}", "Try again", "The address of a blog, a newspaper, a podcast or a YouTube channel. Shorts are left out.",
+    "First choose your sources.", "Take {name} out?", "Kustos did not answer.",
+)
+
+READING_HTML = r"""<!doctype html>
+<html lang="@@LANG@@"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>@@TITLE@@</title>
+<style>
+:root{/*__THEME__*/}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:var(--wash);color:var(--ink);font:14px/1.55 var(--mono)}
+header{position:sticky;top:0;background:var(--wash);border-bottom:1px solid var(--rule);padding:8px 16px}
+nav{display:flex;max-width:680px;margin:auto}nav button+button{border-left:0}
+main{max-width:680px;margin:auto;padding:20px 16px 64px}
+button,input{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--rule);border-radius:0;padding:5px 12px;min-height:34px}
+button{cursor:pointer}button[aria-pressed=true]{background:var(--ink);color:var(--paper);border-color:var(--ink)}button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+h1{font:inherit;font-size:17px;font-weight:600;margin:0 0 14px}h2{font:inherit;font-size:16px;font-weight:600;line-height:1.35;margin:2px 0 4px;overflow-wrap:anywhere}
+article{background:var(--paper);border:1px solid var(--rule);padding:14px 16px;margin:0 0 12px}
+article.done{background:none;padding:8px 16px;display:flex;gap:12px;align-items:center;color:var(--soft)}article.done span{flex:1;min-width:0;overflow-wrap:anywhere}
+a{color:var(--ink);text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}a:hover{color:var(--accent)}
+p{margin:4px 0;overflow-wrap:anywhere}.soft{color:var(--soft)}.warn{color:var(--warn)}
+.acts{display:flex;gap:8px;margin-top:10px}
+.end{text-align:center;border-top:1px solid var(--ink);margin-top:28px;padding-top:18px}
+ul{list-style:none;margin:0;padding:0}li{display:flex;gap:12px;align-items:center;border-bottom:1px solid var(--rule);padding:8px 0}li>div{flex:1;min-width:0;overflow-wrap:anywhere}
+form{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 6px}form input{flex:1;min-width:0}label.n{display:flex;gap:10px;align-items:center;margin-top:24px}label.n input{width:76px;text-align:right}
+</style></head><body>
+<header><nav id="tabs"></nav></header><main id="main"></main><div id="say" role="status" class="soft" style="max-width:680px;margin:-48px auto 32px;padding:0 16px"></div>
+<script nonce="@@NONCE@@">
+"use strict";
+const BOOT = /*__BOOT__*/null;
+const T = (s, k = {}) => (BOOT.T[s] || s).replace(/\{(\w+)\}/g, (m, a) => a in k ? k[a] : m);
+const esc = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const $ = s => document.querySelector(s);
+let R = BOOT.state, tab = R.sources.length ? "today" : "sources", busy = "", typed = "";
+const day = (s, long) => { const d = new Date(s.length > 10 ? s : s + "T12:00"); return isNaN(d) ? "" : d.toLocaleDateString(document.documentElement.lang, long ? {weekday: "long", day: "numeric", month: "long"} : {day: "numeric", month: "short"}); };
+const site = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } };
+const link = x => `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(T("opens at {site}", {site: site(x.url)}))}">${esc(x.title)}</a>`;
+const by = x => `<p class="soft">${esc(x.source)}${x.at ? " · " + esc(day(x.at)) : ""}</p>`;
+async function ask(what, body = {}) {
+  if (busy) return; busy = what; draw();
+  try {
+    const r = await fetch("api/reading/" + what, {method: "POST", headers: {"Content-Type": "application/json", "X-Kustos-Token": BOOT.token}, body: JSON.stringify(body)});
+    const j = await r.json(); if (!r.ok) throw new Error(j.error); R = j; $("#say").textContent = j.said || ""; $("#say").className = "soft";
+    if (what === "add") typed = "";
+  } catch (e) { $("#say").textContent = e instanceof TypeError || e instanceof SyntaxError ? T("Kustos did not answer.") : e.message; $("#say").className = "warn"; }
+  busy = ""; draw();
+}
+function piece(x) {
+  if (x.what) return `<article class="done"><span>${esc(T(x.what === "kept" ? "Kept." : "Let go."))} ${link(x)}</span><button data-mark="" data-key="${x.key}">${esc(T("Undo"))}</button></article>`;
+  return `<article>${by(x)}<h2>${link(x)}</h2>${x.text ? `<p>${esc(x.text)}</p>` : ""}<div class="acts"><button data-mark="kept" data-key="${x.key}">${esc(T("Keep"))}</button><button data-mark="gone" data-key="${x.key}">${esc(T("Let go"))}</button></div></article>`;
+}
+function today() {
+  const h = `<h1>${esc(day(R.day, true))}</h1>`;
+  if (!R.sources.length && !R.items.length) return h + `<p>${esc(T("First choose your sources."))}</p>`;
+  if (!R.made) return h + (busy === "today" ? `<p>${esc(T("Asking your sources…"))}</p>` : `<button data-again>${esc(T("Try again"))}</button>`);
+  return h + R.items.map(piece).join("") + `<div class="end"><p>${esc(T(R.items.length ? "That is all for today." : "Nothing new from your sources today."))}</p><p class="soft">${esc(T("The next edition is tomorrow's."))}</p>` +
+    (R.silent.length ? `<p class="soft" title="${esc(R.silent.map(s => s.name + ": " + s.why).join("\n"))}">${esc(T("No answer today: {names}", {names: R.silent.map(s => s.name).join(", ")}))}</p>` : "") + `</div>`;
+}
+const kept = () => `<h1>${esc(T("kept"))}</h1>` + (R.kept.length ? `<ul>${R.kept.map(x => `<li><div>${link(x)}${by(x)}</div><button data-mark="" data-key="${x.key}">${esc(T("Take out"))}</button></li>`).join("")}</ul>` : `<p>${esc(T("Nothing kept yet."))}</p>`);
+const sources = () => `<h1>${esc(T("sources"))}</h1><p class="soft">${esc(T(R.sources.length ? "Nobody is here that you did not choose." : "No sources yet: add the first below."))}</p>` +
+  `<ul>${R.sources.map(s => `<li><div>${esc(s.name)}<p class="soft">${esc(site(s.url))}</p></div><button data-drop="${esc(s.id)}" aria-label="${esc(T("Take {name} out?", {name: s.name}))}">${esc(T("Take out"))}</button></li>`).join("")}</ul>` +
+  `<form id="add"><input id="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="2000" value="${esc(typed)}" aria-label="${esc(T("Site, channel or feed"))}" placeholder="${esc(T("Site, channel or feed"))}"><button${busy ? " disabled" : ""}>${esc(T(busy === "add" ? "Looking for its feed…" : "Add"))}</button></form>` +
+  `<p class="soft">${esc(T("The address of a blog, a newspaper, a podcast or a YouTube channel. Shorts are left out."))}</p>` +
+  `<label class="n">${esc(T("Pieces in an edition"))}<input id="most" type="number" min="1" max="30" value="${R.most}"></label>`;
+function draw() {
+  $("#tabs").innerHTML = ["today", "kept", "sources"].map(t => `<button data-tab="${t}" aria-pressed="${t === tab}">${esc(T(t))}</button>`).join("");
+  $("#main").innerHTML = {today, kept, sources}[tab]();
+}
+const open = () => { if (tab === "today" && !R.made && R.sources.length && !busy) ask("today"); };
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const d = b.dataset;
+  if (d.tab) { tab = d.tab; $("#say").textContent = ""; draw(); scrollTo(0, 0); open(); }
+  else if ("again" in d) ask("today");
+  else if (d.key) ask("mark", {key: d.key, what: d.mark});
+  else if (d.drop) { const s = R.sources.find(s => s.id === d.drop); if (confirm(T("Take {name} out?", {name: s.name}))) ask("drop", {id: d.drop}); }
+});
+document.addEventListener("input", e => { if (e.target.id === "url") typed = e.target.value; });
+document.addEventListener("submit", e => { e.preventDefault(); if (typed.trim()) ask("add", {url: typed}); });
+document.addEventListener("change", e => { if (e.target.id === "most") ask("most", {n: Number(e.target.value)}); });
+draw(); open();
+</script></body></html>"""
+
+
+def reading_page(boot, data, nonce):
+    """The room, as a page that #reading frames."""
+    _pal, css = web_theme(data)
+    html = READING_HTML.replace("/*__THEME__*/", css).replace("@@NONCE@@", nonce).replace("@@TITLE@@", tr("Reading room"))
+    html = html.replace("@@LANG@@", "pt-BR" if LANG == "pt" else "en")
+    blob = json.dumps(dict(boot, T={s: tr(s) for s in READING_STRINGS}, state=reading_state(reading_load())),
+                      ensure_ascii=False, separators=(",", ":"))
+    blob = blob.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return html.replace("/*__BOOT__*/null", blob)
 
 
 # ---- the officina: the workshop, where a thing is made in 3D before it is made
@@ -19333,7 +19802,7 @@ def cmd_web(rest=()):
                     raise SystemExit(tr("--port needs a number"))
             elif a == "--page":
                 first_page = {"skills": "skills", "practice": "#practice", "corpus": "#corpus",
-                              "health": "#health", "office": "#lib", "officina": "#officina",
+                              "health": "#health", "office": "#lib", "officina": "#officina", "reading": "#reading",
                               "mens": "#mens"}.get(
                     rest[i + 1].strip().lower(), "")
             else:
@@ -19595,7 +20064,7 @@ def cmd_web(rest=()):
             if self.headers.get("Host", "").lower() not in hosts:
                 return self.answer(403, {"error": tr("Not found.")})
             url = urlsplit(self.path)
-            pages = ("/", "/index.html", "/skills", "/health", "/corpus", "/officina")
+            pages = ("/", "/index.html", "/skills", "/health", "/corpus", "/officina", "/reading")
             session = None
             if serve:                   # behind the login: nothing but it without a session
                 if method == "GET" and url.path == "/login":
@@ -19627,14 +20096,15 @@ def cmd_web(rest=()):
                                           "home": "/", "auth": serve}, data, nonce)
                             if url.path == "/skills" else web_page(web_boot(tok, serve, data), data, nonce))
                 return self.answer(200, page, "text/html; charset=utf-8", self.page_csp(nonce))
-            if method == "GET" and url.path in ("/health", "/corpus", "/officina"):
+            if method == "GET" and url.path in ("/health", "/corpus", "/officina", "/reading"):
                 # framed by the page's own #health, #corpus and #officina (same origin only),
                 # its one script allowed by a nonce
                 nonce = secrets.token_urlsafe(16)
                 with guard:
                     data = load_json()
                     page = health_report(data) if url.path == "/health" else \
-                        corpus_page(data) if url.path == "/corpus" else officina_page({"token": tok}, data, nonce)
+                        corpus_page(data) if url.path == "/corpus" else \
+                        (reading_page if url.path == "/reading" else officina_page)({"token": tok}, data, nonce)
                 page = page.replace("<script>", f'<script nonce="{nonce}">')
                 return self.answer(200, page, "text/html; charset=utf-8",
                                    self.page_csp(nonce).replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
@@ -19676,6 +20146,15 @@ def cmd_web(rest=()):
                 access_log("logout", **self.who())
                 return self.answer(200, {"ok": True}, cookie=(
                     f"{SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"))
+            if method == "POST" and url.path.startswith("/api/reading/"):  # it waits on other sites: the base goes on
+                what = url.path.rsplit("/", 1)[1]
+                try:
+                    if what not in ("today", "add", "drop", "most", "mark"):
+                        return self.answer(404, {"error": tr("Not found.")})
+                    return self.answer(200, reading_today() if what == "today" else
+                                       reading_add(body.get("url")) if what == "add" else reading_change(what, body))
+                except (ValueError, OSError) as exc:
+                    return self.answer(400, {"error": str(exc)})
             if method == "GET" and url.path == "/api/officina/room":       # the office's wing: files only, not the base
                 try:
                     now = officina_stamp()
@@ -20359,7 +20838,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   <nav class="menubar" id="menubar"></nav>
   <div class="ixbar"><span class="ix" id="ixlabel"></span><span class="qslot" id="qslot"></span>
     <span class="cnt" id="topcount"></span>
-    <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button><button class="bx" data-act="officina" id="rcOfficina"></button></span>
+    <span class="seg2"><button class="bx" data-act="rc-list" id="rcList"></button><button class="bx" data-act="rc-graph" id="rcGraph"></button><button class="bx" data-act="office" id="rcOffice"></button><button class="bx" data-act="officina" id="rcOfficina"></button><button class="bx" data-act="reading" id="rcReading"></button></span>
     <button class="bx" data-act="dust" id="dustBtn"></button><button class="bx" data-act="maint" id="maintBtn"></button><button class="bx" data-act="loose" id="looseBtn"></button><button class="bx" data-act="mens" id="mensBtn"></button><button class="bx" data-act="new" id="newBox"></button></div>
 </header>
 <div id="app">
@@ -20554,9 +21033,9 @@ function go(hash, replace) {
 function route() {
   here = location.hash;
   const h = decodeURIComponent(location.hash.slice(1));
-  if (h !== "officina" && !h.startsWith("officina/") && document.body.classList.contains("officina")) {
+  if (h !== "officina" && !h.startsWith("officina/") && h !== "reading" && document.body.classList.contains("officina")) {
     document.body.classList.remove("officina");
-    $("#rcOfficina").setAttribute("aria-pressed", "false"); $("#rcList").setAttribute("aria-pressed", "true");
+    $("#rcOfficina").setAttribute("aria-pressed", "false"); $("#rcReading").setAttribute("aria-pressed", "false"); $("#rcList").setAttribute("aria-pressed", "true");
   }
   if (!h.startsWith("tl")) stopTimeline();
   if (!h.startsWith("mo/")) stopMonads();
@@ -20574,7 +21053,7 @@ function route() {
   stopMap();
   if (h === "links") return showLinks();
   if (h === "publish") return showPublish();
-  if (h === "health" || h === "corpus" || h === "officina") return showFramed(h);
+  if (h === "health" || h === "corpus" || h === "officina" || h === "reading") return showFramed(h);
   if (h.startsWith("officina/")) return showFramed("officina", h.slice(9));
   if (h === "practice") return showPractice();
   if (h === "mens") { history.replaceState(null, "", location.pathname); here = ""; closeRecord(); mensOpen(); return; }
@@ -24043,7 +24522,7 @@ function newSheet() {
       `<span class="dot c-${c}"></span>${esc(BOOT.kinds[k])}</button>`).join("") + `</div>`);
 }
 function menuSheet() {
-  openSheet(`<div class="grid"><button class="btn" data-act="office">${esc(T("Office"))}</button><button class="btn" data-act="officina">${esc(T("Officina"))}</button><button class="btn" data-act="practice">${esc(T("Practice"))}</button>` +
+  openSheet(`<div class="grid"><button class="btn" data-act="office">${esc(T("Office"))}</button><button class="btn" data-act="officina">${esc(T("Officina"))}</button><button class="btn" data-act="reading">${esc(T("Reading room"))}</button><button class="btn" data-act="practice">${esc(T("Practice"))}</button>` +
     `<button class="btn" data-act="graph0">${esc(T("Link graph"))}</button>` +
     `<button class="btn" data-act="monads0">${esc(T("Monads"))}</button>` +
     `<button class="btn" data-act="timeline">${esc(T("Timeline"))}</button>` +
@@ -25053,10 +25532,10 @@ function showFramed(which, thing) {
   document.body.classList.add("open");
   S.rec = null; S.edit = null; S.sel = null;
   markSel();
-  const title = which === "health" ? T("Health report") : which === "corpus" ? T("Body map") : T("Officina");
-  if (which === "officina") {
+  const title = which === "health" ? T("Health report") : which === "corpus" ? T("Body map") : which === "reading" ? T("Reading room") : T("Officina");
+  if (which === "officina" || which === "reading") {      // the class is the wide page, for either room
     document.body.classList.add("officina");
-    $("#rcOfficina").setAttribute("aria-pressed", "true"); $("#rcList").setAttribute("aria-pressed", "false");
+    $("#rcOfficina").setAttribute("aria-pressed", String(which === "officina")); $("#rcReading").setAttribute("aria-pressed", String(which === "reading")); $("#rcList").setAttribute("aria-pressed", "false");
   }
   document.title = title + " · Kustos";
   $("#rec").innerHTML = `<div class="framed">` + head(
@@ -25764,7 +26243,7 @@ document.addEventListener("click", e => {
   else if (act === "lo-undo") looseUndo(+b.dataset.i);
   else if (act === "lo-no") looseNo(+b.dataset.i);
   else if (act === "maint-x") { S.maint = null; renderRecord(); }
-  else if (act === "health" || act === "corpus" || act === "officina") { menuShut(); closeSheet(); S.fromList = true; go(act); }
+  else if (act === "health" || act === "corpus" || act === "officina" || act === "reading") { menuShut(); closeSheet(); S.fromList = true; go(act); }
   else if (act === "fr-print") { try { $("#frame").contentWindow.print(); } catch (e) { toast(e.message, 5000); } }
 
   else if (act === "file") api("api/open-file", {id: S.rec.id, name: b.dataset.name}).catch(e => toast(e.message, 5000));
@@ -26025,7 +26504,7 @@ const MENUS = () => [
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
                ["export", T("Export sources (CSL-JSON)"), {k: "csl"}], ["export", T("Export drafts (one markdown file)"), {k: "drafts"}], ["-"],
                ["health", T("Health report")], ["corpus", T("Body map")], ["@skills", T("Skills")]]],
-  [T("View"), [["sw", T("Go to…")], ["office", T("Office")], ["officina", T("Officina")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
+  [T("View"), [["sw", T("Go to…")], ["office", T("Office")], ["officina", T("Officina")], ["reading", T("Reading room")], ["rc-graph", T("Graph of the cut")], ["timeline", T("Timeline")], ["book0", T("Logbook")], ["monads0", T("Monads")],
                ["graph0", T("Link graph")], ["map0", T("Map")], ["links", T("Links")], ["practice", T("Practice")],
                ...(S.rec && S.rec.id ? [["-"], ["read", T("Read")]] : [])]],
   [T("Help"), [["keys", T("Shortcuts")]]],
@@ -26085,6 +26564,7 @@ $("#rcList").textContent = T("list");
 $("#rcGraph").textContent = T("graph");
 $("#rcOffice").textContent = T("office");
 $("#rcOfficina").textContent = T("officina");
+$("#rcReading").textContent = T("reading");
 $("#rcList").setAttribute("aria-pressed", "true");
 $("#dustBtn").textContent = T("dust off");
 $("#maintBtn").textContent = T("maintenance");
@@ -43509,6 +43989,8 @@ def main():
         return cmd_web(list(rest) + ["--page", "mens"])
     if cmd == "office":
         return cmd_web(list(rest) + ["--page", "office"])
+    if cmd == "reading":
+        return cmd_web(list(rest) + ["--page", "reading"])
     if cmd == "officina":
         return cmd_officina(rest)
     if cmd == "search" and rest:
@@ -43563,6 +44045,56 @@ def main():
 # must match on both sides.
 
 PT = {
+    "Reading room": "Sala de leitura",
+    "reading": "leitura",
+    "today": "hoje",
+    "kept": "guardados",
+    "sources": "fontes",
+    "That is all for today.": "É tudo por hoje.",
+    "The next edition is tomorrow's.": "A próxima edição é a de amanhã.",
+    "Keep": "Guardar",
+    "Let go": "Deixar ir",
+    "Kept.": "Guardado.",
+    "Let go.": "Deixado.",
+    "Take out": "Tirar",
+    "Site, channel or feed": "Site, canal ou feed",
+    "Looking for its feed…": "Procurando o feed…",
+    "Asking your sources…": "Perguntando às suas fontes…",
+    "Pieces in an edition": "Peças por edição",
+    "Nothing kept yet.": "Nada guardado ainda.",
+    "No sources yet: add the first below.": "Ainda sem fontes: acrescente a primeira abaixo.",
+    "Nobody is here that you did not choose.": "Aqui só está quem você escolheu.",
+    "Nothing new from your sources today.": "Nada de novo nas suas fontes hoje.",
+    "No answer today: {names}": "Sem resposta hoje: {names}",
+    "opens at {site}": "abre em {site}",
+    "Try again": "Tentar de novo",
+    "The address of a blog, a newspaper, a podcast or a YouTube channel. Shorts are left out.": "O endereço de um blog, um jornal, um podcast ou um canal do YouTube. Os shorts ficam de fora.",
+    "First choose your sources.": "Primeiro escolha as suas fontes.",
+    "Take {name} out?": "Tirar {name}?",
+    "Kustos did not answer.": "O Kustos não respondeu.",
+    "That address is on this computer or its network.": "Esse endereço é deste computador ou da rede dele.",
+    "It sends to an address that is not a web page's.": "Ele manda para um endereço que não é de página da web.",
+    "The site answered {n}.": "O site respondeu {n}.",
+    "It is too big.": "É grande demais.",
+    "The site took too long.": "O site demorou demais.",
+    "The site's answer does not read.": "A resposta do site não se deixa ler.",
+    "The site's certificate is not good.": "O certificado do site não é válido.",
+    "The site could not be reached.": "Não foi possível chegar ao site.",
+    "It sends from one address to another without end.": "Ele manda de um endereço a outro sem fim.",
+    "It declares entities: not read.": "Ele declara entidades: não foi lido.",
+    "No feed was found there: the site may not have one, or may refuse readers.": "Nenhum feed encontrado ali: o site pode não ter um, ou recusar leitores.",
+    "{name} does not read; it was left as it is.": "{name} não se deixa ler; ficou como está.",
+    "It is no longer a feed.": "Já não é um feed.",
+    "No source answered. Is this computer online? Today's edition is still to be made.": "Nenhuma fonte respondeu. Este computador está na internet? A edição de hoje ainda está por fazer.",
+    "{site} gives no open feed of its accounts. Does this person publish somewhere else?": "{site} não dá um feed aberto das suas contas. Essa pessoa publica em outro lugar?",
+    "A source is a web address.": "Uma fonte é um endereço da web.",
+    "This source is there already.": "Essa fonte já está aí.",
+    "{n} sources at most: take one out first.": "{n} fontes no máximo: tire uma antes.",
+    "Added: {name}.": "Acrescentada: {name}.",
+    "This source is not there any more.": "Essa fonte já não está aí.",
+    "An edition has from 1 to 30 pieces.": "Uma edição tem de 1 a 30 peças.",
+    "From the next edition on.": "A partir da próxima edição.",
+    "This piece is not there any more.": "Essa peça já não está aí.",
     "Office": "Gabinete",
     "office": "gabinete",
     "Officina": "Officina",
