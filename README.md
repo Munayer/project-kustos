@@ -453,6 +453,19 @@ It refuses any folder it did not make, so it never touches a real base.
   `_kustos.py` that comes any other way, as by Syncthing, is taken up by itself
   in a few seconds, and nobody is logged out.
   Never `tailscale funnel`: that would open it to the internet.
+- **Updating the program** (Help › *Update…*, in the phone's menu too, or
+  `python _kustos.py update`): for a program that is a git checkout on `main`.
+  It asks GitHub what was merged that this program has not, lists it, and
+  *Update now* (`update --apply`) brings it in: the new version first reads your
+  base from a temporary folder, and is refused if it does not run or finds
+  errors the present one does not; then a checkpoint is taken, and the program
+  moves forward to the very version you were shown. It never touches a folder
+  with changes of its own. Behind the login (`web --serve`) the new version is
+  taken up in a few seconds, and nobody is logged out; a Kustos already open on
+  the computer has to be closed and opened again. Nothing of the base is sent,
+  and GitHub is asked only when you ask. What the trial sees is the base and
+  the doctor, not the look of the page: a fault there is undone with the
+  checkpoint's copy of the program.
 - **Encrypted backup, every day** (Windows: **`_kustos.cmd backup`** in the
   Kustos folder). It uses [restic](https://restic.net), installed once with
   `winget install restic.restic`, which encrypts on this computer before
@@ -973,6 +986,7 @@ python _kustos.py app [id]              the Tk window, on a record (also: tk)
 python _kustos.py doctor                data-health check
 python _kustos.py doctor --observe [--days N]   the audit of the observing (read-only)
 python _kustos.py checkpoint [name]     before changing the program: dated copies in _kustos_old/
+python _kustos.py update [--apply]      what was merged on GitHub and is not here yet; --apply brings it in
 python _kustos.py cell [new [seed] | trace [days]] [--at YYYY-MM-DD]   the cell that lives on the base
 python _kustos.py rename <old_id> <new_id> [--apply] [--force]   a new id, everything repointed
 python _kustos.py set <id> FIELD=value ... [--apply] [--force]   change fields from the shell
@@ -1078,7 +1092,7 @@ language (`tr`), common, the collections (**people** `p_`, **verba**
 `c_`/`f_` concepts and forms, **sources** `s_`, **corpus** `h_` health
 records, **notes** `n_` — shown as "drafts", **res** `r_` things), geo, observator,
 observations, file, register, conflicts, lock, doctor, editing from the shell,
-checkpoint, cellula, monad files, mirror, search, history, migration, upgrade,
+checkpoint, update, cellula, monad files, mirror, search, history, migration, upgrade,
 citation, body map (the page's `#corpus`), health report, peritia, practice,
 mens, web, themes, motion, cards (the Tk `*Card` editors), body map (Tk) (the same
 figure and plates on a Canvas), window (`App`, the main window), livro
@@ -1196,6 +1210,14 @@ Ideas that span several sections:
   `_kustos_old/` (`before-<name>.<stamp>`) and the doctor's count to start
   from. It copies the JSON's bytes once they parse, so it is safe while
   Kustos is open; it never overwrites or deletes.
+- **Update** (`# ==== update`, `update [--apply]`, Help › Update… on the page,
+  behind the login too): `update_look` fetches `origin`'s `main` and says what
+  stands in the way, `update_try` runs the new file's doctor on the base from a
+  temporary folder (so the doctor must go on writing nothing), `update_apply`
+  takes the checkpoint and does `git merge --ff-only` to the commit the page
+  showed. Its calls (`/api/update`, `/api/update/apply`) wait on git, so they
+  stay outside the base's lock; `/api/program` tells the page which program is
+  running. Test it with a bare repository for an origin, never the real one.
 - **Cellula** (`# ==== cellula`, `cell`, Base › Cellula on the page): a
   simulated cell rebuilt on every run, day by day since its birth, from the
   logs, the base and the visit files -- no running state, so every machine
@@ -1688,7 +1710,7 @@ did not make. The doctor must report 0 errors on it. Then, when the owner asks,
 on a **temporary copy** of the personal data (a `kustos_*` folder in `%TEMP%`),
 never on the instance itself; delete the copy, and any screenshots, afterwards.
 Health data is sensitive. It comes in by a pull request to `main`, which the
-owner merges, and by `git pull` in the checkout after a checkpoint.
+owner merges, and by *Update…* on the page (or a checkpoint and `git pull`).
 
 An instance that keeps the program beside its records, without a
 `_kustos_program.txt`, gets a copy instead: `tools\update-instance.cmd`.
