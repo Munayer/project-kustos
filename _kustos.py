@@ -21360,6 +21360,8 @@ pre.out { white-space: pre-wrap; font: 13px/1.5 var(--mono); max-height: 64vh; o
 .bulk textarea { width: 100%; min-height: 220px; font: 14px/1.5 var(--mono); padding: 8px; border: 1px solid var(--rule);
   background: var(--paper); color: var(--ink); border-radius: var(--radius); box-sizing: border-box; }
 .bulk .row3 { display: grid; grid-template-columns: 9em 7em 1fr; gap: 8px; margin: 6px 0 8px; }
+@media (max-width: 600px) { .bulk .row3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .bulk .row3 input:last-child { grid-column: 1 / -1; } }
+.bulk .row3 > * { min-width: 0; }
 .bulk select, .bulk input { padding: 6px 8px; border: 1px solid var(--rule); background: var(--paper); color: var(--ink);
   border-radius: var(--radius); font: 14px var(--mono); }
 .bulk .hint { font-size: 13px; color: var(--soft); margin: 0 0 6px; }
@@ -21604,9 +21606,11 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
 .dverdict.right { color: var(--accent); } .dverdict.almost { color: var(--soft); } .dverdict.wrong { color: var(--warn); }
 .sheet { position: fixed; inset: 0; z-index: 10; background: rgba(0, 0, 0, .35); display: grid; align-items: end; }
 .panel { background: var(--paper); border-radius: 16px 16px 0 0; padding: 16px;
-  padding-bottom: max(16px, env(safe-area-inset-bottom)); max-width: 560px; width: 100%; margin: 0 auto; }
+  padding-bottom: max(16px, env(safe-area-inset-bottom)); max-width: 560px; width: 100%; margin: 0 auto;
+  max-height: 92vh; max-height: 92dvh; overflow-y: auto; overscroll-behavior: contain; }
 @media (min-width: 900px) { .sheet { align-items: center; } .panel { border-radius: 16px; } }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+.pmenu .grid { margin: 6px 0 16px; } .pmenu .btn { padding: 8px 10px; font-size: 14px; line-height: 1.25; }
 .grid .btn { text-align: left; display: flex; gap: 8px; align-items: center; text-decoration: none; color: inherit; }
 .grid .btn[aria-pressed="true"] { color: var(--paper); }
 #toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
@@ -21808,7 +21812,7 @@ textarea.prose { font: 17px/1.55 var(--serif); min-height: 10em; }
   .office .gbar { padding: 6px 8px; padding-top: max(6px, env(safe-area-inset-top)); }
   .office .grow-row { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .office .grow-row > * { flex: none; }
   .lbnav .btn { padding: 4px 9px; min-height: 34px; font: 13px var(--mono); } .office .gbar .btn { min-height: 32px; padding: 3px 10px; font: 13px var(--mono); }
-  .rechead { gap: 2px; padding-left: 6px; padding-right: 6px; } .rechead .btn { padding: 6px 8px; font-size: 14px; white-space: nowrap; }        /* the card's bar fits a phone */
+  .rechead { gap: 2px; padding-left: 6px; padding-right: 6px; flex-wrap: wrap; justify-content: flex-end; } .rechead .btn { padding: 6px 8px; font-size: 14px; white-space: nowrap; }        /* the card's bar fits a phone */
 }
 @media (pointer: coarse) { .office .ghint:not(.now) { display: none; } }
 @media (prefers-reduced-motion: reduce) { .folder, .cover { animation: none; } }
@@ -25566,27 +25570,15 @@ function newSheet() {
     BOOT.new.map(([c, k]) => `<button class="btn" data-act="mk" data-coll="${c}" data-kind="${k}">` +
       `<span class="dot c-${c}"></span>${esc(BOOT.kinds[k])}</button>`).join("") + `</div>`);
 }
+/* a phone's menu: the desk's menus (MENUS), one under the other, so a tool put
+   there is on the phone too; only the keyboard's shortcuts stay behind */
 function menuSheet() {
-  openSheet(`<div class="grid"><button class="btn" data-act="office">${esc(T("Office"))}</button><button class="btn" data-act="officina">${esc(T("Officina"))}</button><button class="btn" data-act="reading">${esc(T("Reading room"))}</button><button class="btn" data-act="practice">${esc(T("Practice"))}</button>` +
-    `<button class="btn" data-act="graph0">${esc(T("Link graph"))}</button>` +
-    `<button class="btn" data-act="monads0">${esc(T("Monads"))}</button>` +
-    `<button class="btn" data-act="timeline">${esc(T("Timeline"))}</button>` +
-    `<button class="btn" data-act="book0">${esc(T("Logbook"))}</button>` +
-    `<button class="btn" data-act="dust">${esc(T("Dust off"))}</button>` +
-    `<button class="btn" data-act="loose">${esc(T("Loose ends"))}</button>` +
-    `<button class="btn" data-act="mens">${esc(T("By heart (Mens)"))}</button>` +
-    `<button class="btn" data-act="rels">${esc(T("Link types"))}</button>` +
-    `<button class="btn" data-act="map0">${esc(T("Map"))}</button>` +
-    `<button class="btn" data-act="links">${esc(T("Links"))}</button>` +
-    `<button class="btn" data-act="workout">${esc(T("Log a workout…"))}</button>` +
-    `<button class="btn" data-act="health">${esc(T("Health report"))}</button>` +
-    `<button class="btn" data-act="corpus">${esc(T("Body map"))}</button>` +
-    `<a class="btn" href="skills">${esc(T("Skills"))}</a>` +
-    `<button class="btn" data-act="update">${esc(T("Update…"))}</button>` +
-    (BOOT.auth ? `<button class="btn" data-act="logout">${esc(T("Log out"))}</button>` : "") + `</div>` +
-    `<div class="lbl">${esc(T("Theme"))}</div><div class="grid">` + BOOT.themes.map(([k, l]) =>
-      `<button class="btn" data-act="theme" data-k="${esc(k)}" aria-pressed="${k === BOOT.theme}">${esc(l)}</button>`).join("") +
-    `</div>`);
+  const [file, base, view, help] = MENUS();
+  const grid = items => `<div class="grid">` + items.filter(([act]) => act !== "-" && act !== "keys" && act !== "new").map(([act, label, x]) =>
+    act[0] === "@" ? `<a class="btn" href="${act.slice(1)}">${esc(label)}</a>` :
+    `<button class="btn" data-act="${act}"${x ? ` data-k="${esc(x.k)}" data-fmt="${esc(x.k)}"${x.on !== undefined ? ` aria-pressed="${x.on}"` : ""}` : ""}>${esc(label)}</button>`).join("") + `</div>`;
+  openSheet(`<div class="pmenu">` + [view, base, help, [T("Theme"), file[1]]].map(([title, items]) =>
+    `<div class="lbl">${esc(title)}</div>${grid(items)}`).join("") + `</div>`);
 }
 
 /* ---------------------------------------------------------------- the link graph
@@ -27263,6 +27255,7 @@ document.addEventListener("click", e => {
   if (!b) return;
   const act = b.dataset.act;
   if (act === "close") { if (e.target === b) closeSheet(); return; }
+  if (b.closest(".pmenu") && act !== "theme") closeSheet();     // a phone's menu goes once something is chosen in it
   if (MN.on && ["open", "q", "practice"].includes(act)) readClose();
   if (act === "open") {
     if (!S.rec || !S.rec.id || b.classList.contains("row")) S.listY = window.scrollY;

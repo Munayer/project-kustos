@@ -508,7 +508,8 @@ It refuses any folder it did not make, so it never touches a real base.
   their birthday:/death: tags), the list as one line a row (its next rows
   come by themselves as it is scrolled), the card's fields between rules,
   the interface in the theme's monospace and the text in Times New Roman, and
-  the status line at the bottom; a phone keeps the page as it was.
+  the status line at the bottom; a phone keeps the page as it was, and its menu
+  button (`⋯`) lists what the desk's menus have.
   The INDEX bar's *list | graph* turns the card's pane into the **graph of
   the cut**: what the rail and the search leave, with the links among it (at
   most 300, the most linked); without a search, the base cut by its eight
