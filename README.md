@@ -829,6 +829,24 @@ It refuses any folder it did not make, so it never touches a real base.
   history); **Print** prints the view on screen, to paper or to a PDF, when
   you need it. Both are made on request and framed in the page: no HTML file
   with health data is written beside the base.
+- **Anatomy and training**: a concept can say which *part of the body* it is
+  (114 of them: muscles, joints, bones, organs and regions of the skin), and
+  health records meet in it. An exercise `trains` a muscle, a medication
+  `acts_on` a part and `affects` a measurement it may move, a measurement is
+  `measured_at` a place; each of them shows a small figure with its parts inked
+  in, and the concept goes on being linked to your other ideas as any concept.
+  `python _kustos.py anatomy --open --apply` opens the concepts, as proposals
+  (`--lang pt`: their names in Portuguese, whatever the interface speaks).
+  **Base › Log a workout…** takes one exercise a line (`dumbbell curl 3x10
+  20kg`), with what you did last a tap away; an exercise of the list of 61 is
+  made the first time, tied to its muscles. The body map's *training* tab and
+  the report show the sets each muscle had in the week, on the figure, and the
+  estimated strength of each exercise over time, also for each kilogram of lean
+  mass when weight and body fat are recorded. A medication keeps a diary of when
+  it was *taken*, and the report says beside a measurement which medication in
+  use may move it. It records; it does not diagnose or prescribe. The list of
+  exercises follows [free-exercise-db](https://github.com/yuhonas/free-exercise-db)
+  (public domain), its muscles read again.
 - **Res, the things of the house**: an *item* is a thing you own — its
   category (furniture, electronics, tools, books… or your own), how many,
   where it is in the home (`home › office › shelf 2`), its status (in use,
@@ -1015,6 +1033,8 @@ python _kustos.py propose --loose <file> [--least 0.6]   writes such a file from
 python _kustos.py merge <keep_id> <other_id> [--apply] [--force]   a repeated record joined into another
 python _kustos.py mirror | merge | history <id> | replay
 python _kustos.py corpus | health          the body map, the health report, inside Kustos
+python _kustos.py anatomy [muscle|joint|bone|organ|skin] [--open [--lang pt] [--apply]]   the parts of the body and their concepts
+python _kustos.py workout ["<exercise> 3x10 20kg" …] [--on 2026-09-01]   the week's sets, or a workout written down
 python _kustos.py office                   the base as a room of files, inside Kustos
 python _kustos.py officina                 the workshop: the objects of officina/ in 3D, inside Kustos
 python _kustos.py officina check | step [<object>] [<version>]   what each version is; its exact .step, by FreeCAD
@@ -1162,6 +1182,20 @@ Ideas that span several sections:
   through `write_link`, as a save of the record they start from, so the log,
   replay and conflict merges stay right; one that does not fit stays a draft.
   RELS ends may list alternatives (`"source|person"`, read by `kind_fits`).
+- **Anatomy** (`# ==== anatomy`): `PARTS` is the one table of the body's parts
+  (key: group, name, gloss, front and back drawings as primitives) and `PLATES`
+  the body map's plates made of them; the page (`_svg_prims`, `body_svg`) and the
+  window (`BodyMap.draw_prims`) draw the same primitives. A concept's `part` is a
+  key of `PARTS` (`parts_index`), and `PART_RELS` are the links that end in it.
+  The drawings are ours, on Leonardo's canon; only places and proportions were
+  checked against an atlas.
+- **Training** (`# ==== training`): nothing new is stored. An exercise is a corpus
+  activity with `trains` links (one whose reason starts with `HELPS` counts
+  half), and `parse_sets` reads the sets from its `sessions` as typed;
+  `training` works out everything from there, on request. `workout_plan` checks
+  all the lines before `log_workout` writes any. `EXERCISES` names parts by key;
+  a new one needs its name in `PT`. Medical claims never go into the program: what
+  a drug acts on or may move is a link in the base, with its reason and source.
 - **Res** (`# ==== res`): the things of the house, wired as the corpus is --
   an internal type `rtype` (`RES_TYPES`: `item`, `account`; `kind_of` gives
   it, `graph_kind` gives `item` for both, an `r` on the graphs),

@@ -120,6 +120,14 @@ USAGE
     python _kustos.py mirror          rebuild the markdown mirror
     python _kustos.py corpus          open the body map, in the web app
     python _kustos.py health          open the health report, in the web app
+    python _kustos.py anatomy [muscle|joint|bone|organ|skin] [--open [--lang pt] [--apply]]
+                                      the parts of the body, the concept that is each, and
+                                      what trains it, acts on it or is measured at it;
+                                      --open makes the concepts missing, as proposals
+                                      (--lang: the language of their names)
+    python _kustos.py workout ["dumbbell curl 3x10 20kg" ...] [--on 2026-09-01]
+                                      the sets each muscle had and the strength of each
+                                      exercise; with lines, writes a workout down
     python _kustos.py office          open the office: the base as a room of files
     python _kustos.py reading         the reading room: a daily edition of the sources you chose
     python _kustos.py officina [check | step [object] [version]]
@@ -1115,6 +1123,9 @@ RELS = {
     # corpus
     "affects":       ("*", "metric"),
     "correlates":    ("metric", "metric"),
+    "trains":        ("metric", "concept"),     # an exercise, the muscle it works (# ==== training)
+    "acts_on":       ("metric", "concept"),     # a medication, the part of the body (# ==== anatomy)
+    "measured_at":   ("metric", "concept"),     # a measure, where on the body it is taken
     # res
     "lent_to":       ("item", "person"),
     "bought_from":   ("item", "org"),
@@ -1138,6 +1149,7 @@ REL_LABEL = {
     "measured_in": "measured in", "part_of": "part of", "edition_of": "edition of",
     "translates": "translates", "comments_on": "comments on", "responds_to": "responds to",
     "affects": "affects", "correlates": "correlates with",
+    "trains": "trains", "acts_on": "acts on", "measured_at": "measured at",
     "lent_to": "lent to", "bought_from": "bought from", "manual_in": "manual in",
     "kept_in": "kept in", "paid_from": "paid from",
 }
@@ -1866,6 +1878,7 @@ def fix_entry(e):
         e.pop("domains", None)          # the old field, empty (# ---- domains)
     if e.get("kind", "concept") == "concept":
         e.setdefault("domain", False)
+        e.setdefault("part", "")        # the part of the body it is (# ==== anatomy)
     e.setdefault("updated", TODAY())
     if e["kind"] == "form":
         e["lang"] = lang_code(e.get("lang"))        # one language, one code: it, la -> ita, lat
@@ -7114,6 +7127,8 @@ def check(data):
         if e["kind"] == "concept" and not (e.get("gloss") or "").strip():
             (warnings if e.get("domain") else errors).append(
                 tr("{id}: concept without a gloss", id=e["id"]))
+        if e.get("part") and e["part"] not in PARTS:
+            warnings.append(tr("{id}: no part of the body is called “{part}”", id=e["id"], part=e["part"]))
         if e["kind"] == "form":
             if not e.get("lang"):
                 errors.append(tr("{id}: form without a language", id=e["id"]))
@@ -10052,6 +10067,12 @@ def cmd_compare(rest):
 
 # ================================================================ mirror
 
+def days_taken(m, days=30):
+    """On how many of the last `days` days the diary says a medication was taken."""
+    since = (date.fromisoformat(TODAY()) - timedelta(days=days - 1)).isoformat()
+    return len({x["date"][:10] for x in m.get("sessions", []) if since <= (x.get("date") or "")[:10] <= TODAY()})
+
+
 def health_facts(m, data):
     """The type-specific facts of a corpus record, as short phrases."""
     t, out = htype(m), []
@@ -10066,6 +10087,8 @@ def health_facts(m, data):
             out.append(tr("for: ") + m["purpose"])
         if m.get("prescriber"):
             out.append(tr("prescribed by ") + who_is(m["prescriber"], data))
+        if m.get("sessions"):
+            out.append(tr("taken on {n} of the last 30 days", n=days_taken(m)))
     elif t == "activity":
         if m.get("target"):
             out.append(tr("aim: ") + m["target"])
@@ -11328,6 +11351,800 @@ def cmd_import_zotero(path_str):
     return 0
 
 
+# ================================================================ anatomy
+#
+# The parts of the body, each with its key, its name and its place on one figure:
+# 400 units high, as wide as it is tall, facing us (its right is on the left of
+# the page; seen from behind, its left is). A CONCEPT says which part it is in
+# its field `part`, and that is the meeting point: an exercise `trains` the
+# concept, a medication `acts_on` it, a measure is `measured_at` it, and the
+# idea it is to the observator hangs from it as from any concept. `anatomy
+# --open` makes the concepts. The drawings are schemes of place, not of form.
+
+def _mir(p):                            # the same on the other side of the body
+    return [(200 - x, y) for x, y in p]
+
+
+def _fill(*p, o=.14): return [("fill", list(p), o)]
+def _line(*p, d=None, w=1.2): return [("line", list(p), w, d)]
+def _dot(x, y, r=2): return [("dot", x, y, r)]
+def _both(f, *p, **k): return f(*p, **k) + f(*_mir(p), **k)
+def _pair(*p): return [("fill", list(p), .14), ("fill", _mir(p), .14)]
+
+
+def _kidney(x, y, s=1):                 # leaning: the upper end nearer the spine
+    return _fill(*[(x + s * (a - .22 * b), y + b) for a, b in
+                   ((3, -10), (-4, -9), (-8, -2), (-8, 5), (-4, 11), (3, 10), (4, 5), (1, 1), (4, -4))], o=.3)
+
+
+TORSO = [(60, 97), (140, 97), (137, 150), (132, 176), (137, 222), (63, 222), (68, 176), (63, 150), (60, 97)]
+FIGURE = ([("frame", [(-100, 28), (300, 28), (300, 428), (-100, 428), (-100, 28)], 1, None), ("ring", 100, 185, 243)]
+          + [("echo", q, 1, (3, 3)) for p in ([(60, 97), (-85.5, 28)], [(80, 222), (-15, 399)]) for q in (p, _mir(p))]
+          + [("body", q, 1.6, None) for p in ([(60, 97), (0, 98.5), (-100, 99)], [(80, 222), (79, 325), (76, 428)])
+             for q in (p, _mir(p))]
+          + [("body", [(100, 78), (100, 97)], 1.6, None), ("body", TORSO, 1.6, None), ("bodyring", 100, 53, 25)])
+_HALF = [(100, 28), (84, 32), (77, 44), (78, 60), (86, 74), (89, 79), (89, 89), (62, 93), (0, 93), (-58, 95), (-72, 91),
+         (-100, 96), (-100, 101), (-72, 106), (-58, 103), (0, 106), (40, 107), (60, 112), (64, 135), (68, 176), (62, 205),
+         (60, 226), (64, 270), (68, 318), (68, 336), (65, 352), (73, 410), (67, 428), (88, 428), (86, 410), (92, 352),
+         (89, 336), (90, 318), (97, 238), (100, 234)]
+OUTLINE = _HALF + _mir(_HALF)[::-1]
+
+_DELT = _pair((67, 94), (54, 93), (34, 95), (43, 105), (60, 110), (65, 101))
+# key: (name, gloss, front, back). The names and glosses go through tr(); they are the concepts' own.
+MUSCLES = {
+    "sternocleidomastoid": ("sternocleidomastoid", "turns and bends the head",
+                            _pair((91, 77), (95, 80), (99, 94), (95, 95)), []),
+    "deltoid": ("deltoid", "raises the arm forwards, sideways and backwards", _DELT, _DELT),
+    "pectoralis_major": ("pectoralis major", "brings the arm forwards and across the chest",
+                         _pair((98, 99), (98, 122), (86, 128), (70, 122), (63, 111), (68, 99)), []),
+    "biceps": ("biceps brachii", "bends the elbow and turns the palm up",
+               _pair((33, 96), (4, 95.5), (4, 101), (37, 104)), []),
+    "forearm_flexors": ("forearm flexors", "bend the wrist and close the hand",
+                        _pair((-3, 94.5), (-56, 96.5), (-56, 101.5), (-3, 105)), []),
+    "serratus_anterior": ("serratus anterior", "holds the shoulder blade to the ribs and carries it forwards",
+                          _pair((65, 125), (73, 127), (77, 146), (67, 141)), []),
+    "rectus_abdominis": ("rectus abdominis", "bends the trunk forwards and steadies the pelvis",
+                         _pair((98, 127), (88, 131), (86, 160), (91, 214), (98, 224)), []),
+    "external_oblique": ("external oblique", "turns the trunk and bends it sideways",
+                         _pair((85, 132), (79, 149), (68, 146), (71, 176), (66, 202), (88, 216), (83, 160)), []),
+    "iliopsoas": ("iliopsoas", "bends the hip; lies deep", _pair((68, 208), (88, 220), (87, 230), (78, 226)), []),
+    "sartorius": ("sartorius", "bends the hip and the knee and turns the thigh outwards",
+                  _pair((65, 212), (69, 214), (90, 300), (89, 313), (85, 300)), []),
+    "quadriceps": ("quadriceps femoris", "straightens the knee; four heads, one of them also bends the hip",
+                   _pair((64, 222), (70, 226), (84, 292), (85, 313), (72, 313), (66, 275)), []),
+    "adductors": ("hip adductors", "bring the thigh towards the middle", _pair((77, 230), (96, 237), (91, 285)), []),
+    "tibialis_anterior": ("tibialis anterior", "raises the foot",
+                          _pair((76, 338), (82, 338), (84, 380), (80, 406), (76, 380)), []),
+    "fibulares": ("fibularis muscles", "turn the sole outwards and steady the ankle",
+                  _pair((69, 338), (74, 339), (74, 380), (77, 407), (70, 376)), []),
+    "trapezius": ("trapezius", "raises, draws back and lowers the shoulder blade", [],
+                  _pair((100, 72), (93, 80), (88, 91), (69, 94), (80, 110), (100, 158))),
+    "infraspinatus": ("infraspinatus", "turns the arm outwards and steadies the shoulder; part of the rotator cuff", [],
+                      _pair((67, 104), (77, 110), (83, 121), (67, 117))),
+    "triceps": ("triceps brachii", "straightens the elbow", [], _pair((33, 96), (2, 95), (2, 103), (37, 105))),
+    "forearm_extensors": ("forearm extensors", "raise the wrist and open the hand", [],
+                          _pair((-4, 94.5), (-56, 96.5), (-56, 101.5), (-4, 105))),
+    "latissimus_dorsi": ("latissimus dorsi", "draws the arm down and back", [],
+                         _pair((65, 121), (84, 127), (98, 162), (98, 188), (88, 190), (70, 168))),
+    "erector_spinae": ("erector spinae", "straightens the spine and holds it up; lies deep", [],
+                       _pair((98, 191), (91, 192), (92, 210), (98, 213))),
+    "gluteus_medius": ("gluteus medius", "takes the thigh outwards and keeps the pelvis level on one leg", [],
+                       _pair((69, 189), (86, 197), (80, 206), (65, 211))),
+    "gluteus_maximus": ("gluteus maximus", "straightens the hip", [],
+                        _pair((98, 216), (86, 207), (67, 213), (63, 228), (74, 241), (97, 236))),
+    "hamstrings": ("hamstrings", "bend the knee and straighten the hip", [],
+                   _pair((66, 242), (95, 241), (89, 312), (71, 312))),
+    "gastrocnemius": ("gastrocnemius", "points the foot and helps to bend the knee", [],
+                      _pair((70, 326), (88, 326), (90, 350), (85, 368), (73, 368), (67, 350))),
+    "soleus": ("soleus", "points the foot, above all with the knee bent", [],
+               _pair((73, 371), (85, 371), (83, 392), (75, 392))),
+}
+_skull = _fill((84, 38), (93, 31), (107, 31), (116, 38), (118, 52), (113, 62), (109, 73), (91, 73), (87, 62), (82, 52))
+
+
+def _vertebrae(a, b):
+    return _line((100, a), (100, b)) + [x for y in range(a, b + 1, 7) for x in _line((96.5, y), (103.5, y))]
+
+
+BONES = {
+    "skull": ("skull", _skull),
+    "mandible": ("mandible", _fill((87, 62), (113, 62), (109, 73), (91, 73), o=.3)),
+    "clavicle": ("clavicle", _both(_line, (100, 99), (80, 95), (60, 98), w=1.8)),
+    "scapula": ("scapula", _pair((66, 102), (62, 110), (75, 130), (80, 108))),
+    "sternum": ("sternum", _fill((97, 101), (103, 101), (102, 138), (100, 144), (98, 138))),
+    "ribs": ("ribs", [x for y, w, e in ((100, 21, 107), (109, 30, 117), (119, 34, 128), (129, 36, 138))
+                      for x in _both(_line, (100, y), (100 - w, y + 9), (104 - w, e + 6), (98, e - 2))]
+             + _both(_line, (100, 140), (64, 152), (66, 164), (84, 156), (98, 140))),
+    "cervical_spine": ("cervical spine", _vertebrae(78, 99)),
+    "thoracic_spine": ("thoracic spine", _vertebrae(99, 162)),
+    "lumbar_spine": ("lumbar spine", _vertebrae(162, 197)),
+    "sacrum": ("sacrum and coccyx", _fill((93, 197), (107, 197), (103, 211), (100, 217), (97, 211))),
+    "hip_bone": ("hip bone", _pair((96, 196), (84, 184), (69, 187), (67, 199), (76, 211), (82, 222), (91, 228), (99, 223),
+                                   (99, 216), (90, 213))),
+    "humerus": ("humerus", _both(_line, (60, 98), (0, 98.5), w=1.8)),
+    "radius": ("radius", _both(_line, (0, 96.5), (-58, 98), w=1.8)),
+    "ulna": ("ulna", _both(_line, (0, 101.5), (-58, 100.5), w=1.8)),
+    "hand_bones": ("bones of the hand", _both(_line, (-60, 99), (-98, 95)) + _both(_line, (-60, 99), (-98, 99))
+                   + _both(_line, (-60, 99), (-96, 103))),
+    "femur": ("femur", _both(_line, (78, 214), (72, 219), (79, 325), w=1.8)),
+    "patella": ("patella", _pair((76, 318), (82, 318), (82, 324), (79, 327), (76, 324))),
+    "tibia": ("tibia", _both(_line, (79, 327), (76, 424), w=1.8)),
+    "fibula": ("fibula", _both(_line, (75, 332), (74, 414), w=1.8)),
+    "foot_bones": ("bones of the foot", _both(_line, (76, 424), (70, 428), w=1.8)),
+}
+JOINTS = {
+    "temporomandibular_joint": ("temporomandibular joint", _both(_line, (86, 57), (86, 60), w=3)),
+    "shoulder_joint": ("shoulder joint", _dot(60, 98, 3.5) + _dot(140, 98, 3.5)),
+    "elbow": ("elbow joint", _dot(0, 98.5, 3.5) + _dot(200, 98.5, 3.5)),
+    "wrist": ("wrist joint", _dot(-58, 99, 3.5) + _dot(258, 99, 3.5)),
+    "sacroiliac_joint": ("sacroiliac joint", _dot(91, 200, 3) + _dot(109, 200, 3)),
+    "hip_joint": ("hip joint", _dot(78, 214, 3.5) + _dot(122, 214, 3.5)),
+    "knee": ("knee joint", _dot(79, 325, 3.5) + _dot(121, 325, 3.5)),
+    "ankle": ("ankle joint", _dot(76, 420, 3.5) + _dot(124, 420, 3.5)),
+}
+_thymus = _both(_fill, (99, 100), (94, 101), (90, 111), (95, 117), (99, 114))
+_gray = lambda prims: [("line", p[1] + p[1][:1], .8, (2, 2)) for p in prims if p[0] == "fill"]
+_kidneys = _kidney(84, 174) + _kidney(116, 169, -1)     # the right one sits lower
+ORGANS = {
+    "brain": ("brain", _both(_fill, (99, 34), (88, 36), (80, 45), (80, 56), (88, 61), (99, 59))),
+    "cerebellum": ("cerebellum", _fill((91, 62), (109, 62), (106, 68), (94, 68))),
+    "eyes": ("eyes", _dot(91, 50, 3) + _dot(109, 50, 3)),
+    "spinal_cord": ("spinal cord", _line((100, 68), (100, 163), w=2.2)),        # it ends at L1-L2
+    "peripheral_nerves": ("peripheral nerves", _both(_line, (100, 163), (94, 192), (90, 216)) + _line((100, 163), (100, 210))
+                          + _both(_line, (100, 88), (78, 97), (0, 98.5), (-92, 99))
+                          + [x for y in (112, 126, 140) for x in _both(_line, (100, y), (82, y + 5), (70, y + 3))]
+                          + _both(_line, (90, 216), (80, 226), (79, 325), (77, 420))),
+    "heart": ("heart", _line((98, 116), (98, 106), (103, 101), (109, 105), (109, 120), w=2.4)
+              + _fill((91, 119), (98, 114), (110, 116), (119, 129), (123, 143), (113, 148), (94, 146), (89, 133), o=.3)),
+    "blood_vessels": ("blood vessels", _line((103, 148), (103, 187))
+                      + _line((103, 187), (84, 212), (78, 226), (77, 325), (74, 420))
+                      + _line((103, 187), (118, 212), (122, 226), (123, 325), (126, 420))
+                      + _line((96, 190), (96, 148), d=(2, 2)) + _line((95, 117), (95, 102), d=(2, 2))
+                      + _line((99, 105), (92, 97), (93, 76)) + _line((106, 102), (108, 97), (107, 76))
+                      + _line((92, 97), (60, 101), (0, 102.5), (-92, 102)) + _line((108, 97), (140, 101), (220, 103), (292, 102))
+                      + _line((103, 172), (87, 176)) + _line((103, 170), (115, 172))),
+    "lungs": ("lungs", _fill((88, 91), (94, 100), (94, 122), (91, 146), (80, 143), (65, 154), (64, 132), (70, 109), (80, 93))
+              + _line((65, 126), (94, 121)) + _line((91, 140), (80, 128), (68, 110))
+              + _fill((112, 91), (120, 93), (130, 109), (136, 132), (135, 157), (121, 147), (116, 149), (120, 139), (114, 127),
+                      (107, 121), (106, 100)) + _line((109, 110), (122, 130), (135, 150))),
+    "airways": ("trachea and bronchi", _line((100, 74), (100, 107), w=2.4) + _line((100, 107), (88, 118))
+                + _line((100, 107), (114, 119)) + _line((88, 118), (80, 115)) + _line((88, 118), (83, 126))
+                + _line((114, 119), (123, 116)) + _line((114, 119), (122, 125))),
+    "diaphragm": ("diaphragm", _line((63, 165), (66, 156), (80, 146), (94, 150), (108, 152), (121, 150), (134, 160), (136, 167),
+                                     d=(3, 2))),
+    "oesophagus": ("oesophagus", _line((100, 72), (100, 138), (107, 148), w=1.8)),
+    "stomach": ("stomach", _fill((107, 148), (113, 145), (122, 144), (130, 151), (129, 162), (119, 171), (104, 173), (98, 170),
+                                 (100, 166), (111, 163), (112, 155))),
+    "liver": ("liver", _fill((66, 156), (72, 148), (82, 145), (96, 149), (117, 150), (106, 158), (93, 169), (80, 176), (69, 177),
+                             o=.3)),
+    "gallbladder": ("gallbladder", _fill((86, 172), (91, 169), (92, 177), (88, 180), o=.05)),
+    "small_intestine": ("small intestine", _line((90, 194), (116, 194), (84, 199), (120, 200), (84, 205), (108, 206), (88, 211),
+                                                 (80, 209))),
+    "large_intestine": ("large intestine", _line((78, 210), (72, 205), (72, 183), (86, 189), (106, 189), (130, 174), (130, 204),
+                                                 (118, 212), (104, 209), (100, 221), w=3.2)),
+    "pancreas": ("pancreas", _fill((88, 174), (91, 168), (99, 168), (114, 163), (128, 157), (130, 161), (116, 169), (102, 174),
+                                   (95, 181), (89, 180), o=.3)),
+    "kidneys": ("kidneys", _kidneys),
+    "bladder": ("bladder and ureters", _line((88, 176), (91, 195), (94, 211)) + _line((112, 171), (109, 195), (106, 211))
+                + _fill((93, 209), (107, 209), (110, 215), (105, 221), (95, 221), (90, 215)) + _line((100, 221), (100, 228))),
+    "prostate": ("prostate", _fill((96, 221), (104, 221), (105, 225), (100, 228), (95, 225), o=.4)),
+    "testes": ("testes", _both(_fill, (97, 229), (93, 230), (92, 235), (95, 238), (98, 235))),
+    "pituitary": ("pituitary gland", _fill((97, 54), (103, 54), (102, 59), (98, 59), o=.4)),
+    "thyroid": ("thyroid", _both(_fill, (99, 90), (94, 83), (90, 84), (91, 93), (97, 95))),
+    "adrenals": ("adrenal glands", _fill((79, 165), (85, 157), (92, 163), o=.4) + _fill((108, 158), (116, 152), (121, 160), o=.4)),
+    "thymus": ("thymus", _thymus),
+    "spleen": ("spleen", _fill((124, 150), (131, 149), (134, 156), (131, 165), (125, 161), o=.3)),
+    "lymph_nodes": ("lymph nodes", _line((85, 221), (92, 200), (99, 176)) + _line((115, 221), (108, 200), (99, 176))
+                    + _line((99, 168), (97, 132), (103, 124), (106, 100), (111, 96), d=(2, 2))
+                    + [x for a, b in ((89, 82), (66, 106), (71, 113), (79, 217), (85, 221), (0, 98.5), (79, 325))
+                       for x in _dot(a, b) + _dot(200 - a, b)]),
+    "bone_marrow": ("bone marrow", _pair((84, 186), (70, 189), (72, 200), (84, 206)) + _fill((98, 104), (102, 104), (101, 136), (99, 136), o=.4)),
+}
+_ARM = {"shoulder": [(62, 93), (40, 93.3), (40, 107), (60, 112), (64, 100)], "upper": [(40, 93.3), (8, 93), (8, 106), (40, 107)],
+        "elbow": [(8, 93), (-8, 93.4), (-8, 105.7), (8, 106)], "fore": [(-8, 93.4), (-58, 95), (-58, 103), (-8, 105.7)],
+        "hand": [(-58, 95), (-72, 91), (-100, 96), (-100, 101), (-72, 106), (-58, 103)]}
+_ears = _pair((78, 48), (74, 46), (74, 57), (78, 60))
+_shin = [(68, 338), (89, 338), (92, 352), (86, 408), (73, 408), (65, 352)]
+_foot = [(73, 408), (86, 408), (88, 428), (67, 428)]
+SKIN = {                                # key: (name, front, back)
+    "scalp": ("scalp", _fill((100, 28), (84, 32), (79, 40), (90, 36), (110, 36), (121, 40), (116, 32)),
+              _fill((100, 28), (84, 32), (77, 44), (78, 60), (86, 72), (114, 72), (122, 60), (123, 44), (116, 32))),
+    "face": ("face", _fill((79, 40), (90, 36), (110, 36), (121, 40), (122, 60), (114, 74), (100, 79), (86, 74), (78, 60)), []),
+    "ear": ("ear", _ears, _ears),
+    "neck": ("front of the neck", _fill((87, 75), (100, 79), (113, 75), (111, 89), (100, 96), (89, 89)), []),
+    "shoulder_skin": ("skin of the shoulder", _pair(*_ARM["shoulder"]), _pair(*_ARM["shoulder"])),
+    "chest_skin": ("skin of the chest", _pair((100, 96), (89, 89), (62, 93), (64, 100), (62, 120), (64, 135), (82, 133), (100, 128)), []),
+    "abdomen_skin": ("skin of the abdomen", _pair((100, 128), (82, 133), (64, 135), (68, 176), (62, 205), (80, 214), (100, 218)), []),
+    "armpit": ("armpit", _pair((60, 112), (64, 100), (62, 120)), []),
+    "arm_skin": ("front of the arm", _pair(*_ARM["upper"]), []),
+    "elbow_crease": ("elbow crease", _pair(*_ARM["elbow"]), []),
+    "forearm_skin": ("front of the forearm", _pair(*_ARM["fore"]), []),
+    "palm": ("palm of the hand", _pair(*_ARM["hand"]), []),
+    "groin": ("groin", _pair((62, 205), (80, 214), (92, 217), (92, 238), (60, 226)), []),
+    "genital_skin": ("genital region", _fill((92, 216), (108, 216), (110, 238), (100, 244), (90, 238)), []),
+    "thigh_skin": ("front of the thigh", _pair((60, 226), (92, 239), (96, 250), (90, 314), (68, 314), (64, 270)), []),
+    "knee_skin": ("skin of the knee", _pair((68, 314), (90, 314), (89, 338), (68, 338)), []),
+    "shin_skin": ("front of the leg", _pair(*_shin), []),
+    "foot_top": ("top of the foot", _pair(*_foot), []),
+    "nape": ("nape", [], _fill((87, 72), (113, 72), (111, 89), (89, 89))),
+    "upper_back_skin": ("skin of the upper back", [], _pair((100, 89), (89, 89), (62, 93), (64, 100), (62, 120), (65, 150), (100, 150))),
+    "lower_back_skin": ("skin of the lower back", [], _pair((100, 150), (65, 150), (68, 176), (63, 200), (100, 200))),
+    "arm_back_skin": ("back of the arm", [], _pair(*_ARM["upper"])),
+    "elbow_skin": ("skin of the elbow", [], _pair(*_ARM["elbow"])),
+    "forearm_back_skin": ("back of the forearm", [], _pair(*_ARM["fore"])),
+    "hand_back": ("back of the hand", [], _pair(*_ARM["hand"])),
+    "buttock": ("buttock", [], _pair((100, 200), (63, 200), (60, 226), (62, 242), (97, 242), (100, 234))),
+    "thigh_back_skin": ("back of the thigh", [], _pair((62, 242), (97, 242), (90, 314), (68, 314), (64, 270))),
+    "knee_crease": ("knee crease", [], _pair((68, 314), (90, 314), (89, 338), (68, 338))),
+    "calf_skin": ("skin of the calf", [], _pair(*_shin)),
+    "heel_sole": ("heel and sole", [], _pair(*_foot)),
+}
+_all = lambda table, i: [p for row in table.values() for p in row[i]]
+# key: (group, name, gloss, front, back)
+PARTS = {"skeletal_muscle": ("muscle", "skeletal muscle", "the muscles moved at will, as a whole", _all(MUSCLES, 2), _all(MUSCLES, 3)),
+         **{k: ("muscle", *v) for k, v in MUSCLES.items()},
+         "achilles_tendon": ("joint", "Achilles tendon", "ties the calf to the heel", [], _pair((77, 394), (81, 394), (82, 418), (76, 418))),
+         **{k: ("joint", n, "a joint of the body", f, []) for k, (n, f) in JOINTS.items()},
+         "skeleton": ("bone", "skeleton", "the bones of the body, as a whole", _all(BONES, 1), []),
+         **{k: ("bone", n, "a bone, or group of bones, of the body", f, []) for k, (n, f) in BONES.items()},
+         **{k: ("organ", n, "an organ, or set of organs, of the body", f, []) for k, (n, f) in ORGANS.items()},
+         **{k: ("skin", n, "a region of the skin", f, b) for k, (n, f, b) in SKIN.items()}}
+PART_GROUPS = (("muscle", "Muscles"), ("joint", "Joints and tendons"), ("bone", "Bones"), ("organ", "Organs"), ("skin", "Skin"))
+PART_RELS = {"trains": "trained by", "acts_on": "acted on by", "measured_at": "measured by"}
+
+_of = lambda *keys: [p for k in keys for p in PARTS[k][3]]
+PLATES = {                              # the plate each body system opens, as the window and the page draw it
+    "neuro": _of("brain", "cerebellum", "spinal_cord", "peripheral_nerves"),
+    "cardio": _of("blood_vessels", "heart"),
+    "lungs": _of("lungs", "airways", "diaphragm"),
+    "digestive": _of("oesophagus", "large_intestine", "small_intestine", "stomach", "liver", "gallbladder"),
+    "renal": _line((103, 150), (103, 187), d=(2, 2)) + _line((97, 150), (97, 190), d=(2, 2)) + _line((87, 174), (103, 172))
+             + _line((116, 170), (103, 168)) + _of("kidneys", "bladder"),
+    "metabolic": _of("pituitary", "thyroid", "thymus", "adrenals", "pancreas", "testes") + _gray(_kidneys),
+    "hema": _of("thymus", "spleen", "lymph_nodes"),
+    "musculo": _of(*BONES, *JOINTS),
+    "skin": _of("scalp", "face", "ear", "neck", "shoulder_skin", "chest_skin", "abdomen_skin", "groin", "thigh_skin", "knee_skin",
+                "shin_skin", "foot_top"),
+    "eyes": _of("eyes"),
+}
+
+
+def part_label(key):
+    return tr(PARTS[key][1]) if key in PARTS else key
+
+
+def said_in(text, lang=""):
+    """A name of these tables in a language of its own, whatever the interface speaks: (it, its aliases in the other)."""
+    lang = lang or LANG
+    both = {"en": text, "pt": PT.get(text, text)}
+    return both[lang], [{"lang": lang_code(k), "name": v} for k, v in both.items() if k != lang and v != both[lang]]
+
+
+def _svg_prims(prims, level=None):
+    """Primitives as SVG, in the ink of the page (currentColor); `level` (0 to 1) says how dark a part is."""
+    out, n = [], lambda v: f"{v:g}"
+    for p in prims:
+        kind = p[0]
+        if kind == "fill":
+            o = p[2] if level is None else .08 + .72 * level
+            out.append(f'<polygon points="{" ".join(f"{n(x)},{n(y)}" for x, y in p[1])}" fill="currentColor" '
+                       f'fill-opacity="{o:.2f}" stroke="currentColor"/>')
+        elif kind == "dot" or kind in ("ring", "bodyring"):
+            fill = f'fill="currentColor" fill-opacity="{.14 if level is None else level:.2f}"' if kind == "dot" else 'fill="none"'
+            out.append(f'<circle class="{kind}" cx="{n(p[1])}" cy="{n(p[2])}" r="{n(p[3])}" {fill} stroke="currentColor"/>')
+        else:
+            dash = f' stroke-dasharray="{p[3][0]} {p[3][1]}"' if p[3] else ""
+            out.append(f'<polyline class="{kind}" points="{" ".join(f"{n(x)},{n(y)}" for x, y in p[1])}" fill="none" '
+                       f'stroke="currentColor" stroke-width="{n(p[2])}"{dash}/>')
+    return "".join(out)
+
+
+def body_svg(levels, back=False, label="", group=None):
+    """The figure with the parts of `levels` ({key: 0 to 1}) inked in; `group` draws that group's other parts faintly."""
+    import html as H
+    side = 4 if back else 3
+    faint = "".join(_svg_prims(v[side], 0) for k, v in PARTS.items()
+                    if v[0] == group and k not in levels and k not in ("skeletal_muscle", "skeleton"))
+    inked = "".join(f"<g><title>{H.escape(part_label(k))}</title>{_svg_prims(PARTS[k][side], lv)}</g>"
+                    for k, lv in levels.items() if k in PARTS)
+    a, b = (tr("L"), tr("R")) if back else (tr("R"), tr("L"))
+    text = "".join(f'<text x="{x}" y="165" font-size="13" text-anchor="middle" fill="currentColor" opacity=".55">{t}</text>'
+                   for x, t in ((36, a), (164, b)))
+    return (f'<svg class="bodyfig" viewBox="-106 20 412 414" role="img" aria-label="{H.escape(label or tr("Body map"), True)}" '
+            f'stroke-width=".9" stroke-linejoin="round" stroke-linecap="round">'
+            f'<polygon points="{" ".join(f"{x:g},{y:g}" for x, y in OUTLINE)}" fill="none" stroke="currentColor" opacity=".4"/>'
+            f'<g opacity=".45">{faint}</g>{text}{inked}</svg>')
+
+
+def parts_index(data):
+    """{part key: the id of the concept that is it}; the first one, when two say so."""
+    out = {}
+    for e in data.get("entries", []):
+        if e.get("part") in PARTS and e.get("kind", "concept") == "concept":
+            out.setdefault(e["part"], e["id"])
+    return out
+
+
+def part_ties(data):
+    """{part key: [(rel, record, link)]}: what trains it, acts on it or is measured at it."""
+    parts = {e["id"]: e["part"] for e in data.get("entries", []) if e.get("part") in PARTS}
+    health, out = {m["id"]: m for m in data.get("corpus", [])}, {}
+    for a in data.get("edges", []):
+        if a.get("rel") in PART_RELS and a["to"] in parts and a["from"] in health:
+            out.setdefault(parts[a["to"]], []).append((a["rel"], health[a["from"]], a))
+    return out
+
+
+def record_parts(data, rec):
+    """The parts a record is about, each with how much (1, or .5 for what an exercise only helps)."""
+    if rec.get("part") in PARTS:
+        return {rec["part"]: 1}
+    if not rec.get("id", "").startswith("h_"):
+        return {}
+    idx = by_id(data)
+    out = {}
+    for a in edges_from(data, rec["id"]):
+        key = (idx.get(a["to"]) or {}).get("part")
+        if a.get("rel") in PART_RELS and key in PARTS:
+            out[key] = max(out.get(key, 0), SECOND if is_second(a) else 1)
+    return out
+
+
+def record_figure(data, rec):
+    """The small figure of a record's page: the sides on which its parts show, or ""."""
+    levels = record_parts(data, rec)
+    sides = [b for b in (False, True) if any(PARTS[k][4 if b else 3] for k in levels)]
+    return "".join(body_svg(levels, b, ", ".join(part_label(k) for k in levels)) for b in sides)
+
+
+def open_parts(keys, proposed=False, lang=""):
+    """Makes the concepts of these parts that the base lacks, in one save; {key: concept id} of them all. A concept
+    of the same name that is no part yet is that part, and only gains the field."""
+    stamp = _disk_stamp()
+    data = load_json()
+    have = parts_index(data)
+    new = [k for k in dict.fromkeys(keys) if k not in have]
+    if new:
+        taken = set(by_id(data)) | {d.get("id") for d in data.get("deleted", [])}
+        named, at, lines = {}, put_index(data), []
+        for e in data["entries"]:
+            if e.get("kind", "concept") == "concept" and not e.get("part") and not e["id"].startswith("__"):
+                named.setdefault(slug(e.get("name", "")), e)
+        for key in new:
+            name, also = said_in(PARTS[key][1], lang)
+            was = named.pop(slug(name), None)
+            rec = dict(was, part=key) if was else fix_entry(
+                {"kind": "concept", "name": name, "gloss": said_in(PARTS[key][2], lang)[0], "part": key,
+                 "aliases": also, "tags": [said_in("anatomy", lang)[0]]})
+            if not was:
+                rec["id"] = new_id("concept", rec["name"], taken)
+                taken.add(rec["id"])
+            touch(rec)
+            lines += put_record(data, "entries", rec, proposed=proposed, at=at)
+            have[key] = rec["id"]
+        guarded_write(data, stamp)
+        log_many(lines)
+    return {k: have[k] for k in keys}
+
+
+def cmd_anatomy(rest):
+    """`anatomy`: the parts and the concepts that are them; `--open [group ...] [--apply]` makes those missing."""
+    data, groups, lang = load_json(), [g for g, _ in PART_GROUPS], ""
+    if "--lang" in rest:
+        i = rest.index("--lang")
+        lang, rest = (rest[i + 1:i + 2] or ["?"])[0], rest[:i] + rest[i + 2:]
+    asked = [a for a in rest if not a.startswith("--")]
+    if lang not in ("", *LANGS) or [a for a in asked if a not in groups] or [a for a in rest if a.startswith("--") and a not in ("--open", "--apply", "--force")]:
+        print(tr("usage: anatomy [{groups}] [--open [--lang en|pt] [--apply]]", groups=" | ".join(groups)))
+        return 2
+    have, idx, ties = parts_index(data), by_id(data), part_ties(data)
+    keys = [k for k, v in PARTS.items() if not asked or v[0] in asked]
+    for g, title in PART_GROUPS:
+        rows = [k for k in keys if PARTS[k][0] == g]
+        if rows:
+            print(f"\n{tr(title)}")
+        for k in rows:
+            print(f"  {part_label(k):34} {have.get(k, '—'):34} " + ", ".join(m["name"] for _, m, _a in ties.get(k, [])))
+    new = [k for k in keys if k not in have]
+    print("\n" + tr("{n} part(s), {m} without a concept.", n=len(keys), m=len(new)))
+    if "--open" in rest and new:
+        if "--apply" not in rest:
+            print(tr("A plan only. Add --apply to write it."))
+            return 0
+        before = check(data)[0]
+        try:
+            edit_guard("--force" in rest)
+            if len(new) >= EDIT_BACKUP_AT:
+                print("  " + tr("copy before: {name}", name=edit_backup("anatomy").name))
+            open_parts(new, proposed=True, lang=lang)
+        except EditRefused as exc:
+            print(tr("refused: {why}", why=exc))
+            return 1
+        print(tr("Opened as proposals: is:proposed shows them; sign-proposals signs them."))
+        return 1 if edit_report(before, load_json()) else 0
+    return 0
+
+
+# ================================================================ training
+#
+# An exercise is an activity of the corpus with `trains` links to the muscles it
+# works; what was done is its diary of SESSIONS, as of any activity. The sets
+# are read from the line as it was typed -- "3x10 20 kg", "3x10 20kg, 1x8 22,5kg",
+# "3x40s" -- and nothing else is stored: a line with no sets ("60 min, legs") is
+# still a session. From them come the sets a muscle had in a week and the
+# strength of each exercise over time.
+#
+# A set counts whole for the muscles an exercise trains and half for those it
+# only helps (the link's reason says `helps`): the "fractional" count of Pelland
+# et al., Sports Medicine, 2025. The most one could lift once is Epley's estimate,
+# weight x (1 + reps / 30), from sets of ten at most, past which it strays.
+# WEEK_SETS, the mark on the table, is the ACSM's 2026 position stand: some ten
+# sets a week for a muscle to grow. A mark to read by, not an order.
+
+SECOND, WEEK_SETS, E1RM_REPS = .5, 10, 10
+HELPS = ("helps", "ajuda")
+SETS_RE = re.compile(r"(?<![\d.,])(\d{1,2})\s*[x×]\s*(\d{1,3})(?:\s*[-–]\s*\d{1,3})?(?:\s*(s|seg|sec|min)\b)?"
+                     r"(?:\s*(?:@|[x×]|com|with|a)?\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*(kg|lbs?)\b)?", re.I)
+
+# name, equipment, trains, helps. The names go through tr(). The choice and the
+# equipment follow free-exercise-db (public domain); the muscles were read again.
+EXERCISES = (
+    ("bench press", "barbell", "pectoralis_major", "triceps deltoid"),
+    ("incline bench press", "barbell", "pectoralis_major", "deltoid triceps"),
+    ("dumbbell bench press", "dumbbell", "pectoralis_major", "triceps deltoid"),
+    ("incline dumbbell press", "dumbbell", "pectoralis_major", "deltoid triceps"),
+    ("dumbbell fly", "dumbbell", "pectoralis_major", "deltoid"),
+    ("cable crossover", "cable", "pectoralis_major", "deltoid"),
+    ("machine chest press", "machine", "pectoralis_major", "triceps deltoid"),
+    ("push-up", "body only", "pectoralis_major", "triceps deltoid serratus_anterior rectus_abdominis"),
+    ("dip", "body only", "triceps pectoralis_major", "deltoid"),
+    ("overhead press", "barbell", "deltoid", "triceps trapezius serratus_anterior"),
+    ("dumbbell shoulder press", "dumbbell", "deltoid", "triceps trapezius"),
+    ("lateral raise", "dumbbell", "deltoid", "trapezius"),
+    ("front raise", "dumbbell", "deltoid", "pectoralis_major"),
+    ("reverse fly", "dumbbell", "deltoid", "trapezius infraspinatus"),
+    ("face pull", "cable", "deltoid", "trapezius infraspinatus"),
+    ("external rotation", "cable", "infraspinatus", "deltoid"),
+    ("shrug", "dumbbell", "trapezius", "forearm_flexors"),
+    ("pull-up", "body only", "latissimus_dorsi", "biceps trapezius forearm_flexors"),
+    ("chin-up", "body only", "latissimus_dorsi biceps", "trapezius forearm_flexors"),
+    ("lat pulldown", "cable", "latissimus_dorsi", "biceps trapezius"),
+    ("barbell row", "barbell", "latissimus_dorsi trapezius", "biceps erector_spinae deltoid"),
+    ("one-arm dumbbell row", "dumbbell", "latissimus_dorsi trapezius", "biceps deltoid"),
+    ("seated cable row", "cable", "latissimus_dorsi trapezius", "biceps deltoid"),
+    ("barbell curl", "barbell", "biceps", "forearm_flexors"),
+    ("dumbbell curl", "dumbbell", "biceps", "forearm_flexors"),
+    ("alternating dumbbell curl", "dumbbell", "biceps", "forearm_flexors"),
+    ("hammer curl", "dumbbell", "biceps", "forearm_extensors"),
+    ("preacher curl", "e-z curl bar", "biceps", "forearm_flexors"),
+    ("concentration curl", "dumbbell", "biceps", "forearm_flexors"),
+    ("cable curl", "cable", "biceps", "forearm_flexors"),
+    ("incline dumbbell curl", "dumbbell", "biceps", "forearm_flexors"),
+    ("triceps pushdown", "cable", "triceps", ""),
+    ("lying triceps extension", "e-z curl bar", "triceps", ""),
+    ("overhead triceps extension", "dumbbell", "triceps", ""),
+    ("triceps kickback", "dumbbell", "triceps", ""),
+    ("close-grip bench press", "barbell", "triceps", "pectoralis_major deltoid"),
+    ("wrist curl", "barbell", "forearm_flexors", ""),
+    ("reverse wrist curl", "barbell", "forearm_extensors", ""),
+    ("squat", "barbell", "quadriceps gluteus_maximus", "adductors erector_spinae soleus"),
+    ("front squat", "barbell", "quadriceps", "gluteus_maximus adductors erector_spinae"),
+    ("goblet squat", "dumbbell", "quadriceps gluteus_maximus", "adductors erector_spinae"),
+    ("hack squat", "machine", "quadriceps", "gluteus_maximus adductors"),
+    ("bulgarian split squat", "dumbbell", "quadriceps gluteus_maximus", "gluteus_medius adductors"),
+    ("lunge", "dumbbell", "quadriceps gluteus_maximus", "gluteus_medius adductors hamstrings"),
+    ("leg press", "machine", "quadriceps gluteus_maximus", "adductors"),
+    ("leg extension", "machine", "quadriceps", ""),
+    ("leg curl", "machine", "hamstrings", "gastrocnemius"),
+    ("deadlift", "barbell", "gluteus_maximus hamstrings erector_spinae", "quadriceps trapezius forearm_flexors latissimus_dorsi"),
+    ("romanian deadlift", "barbell", "hamstrings gluteus_maximus", "erector_spinae forearm_flexors"),
+    ("hip thrust", "barbell", "gluteus_maximus", "hamstrings quadriceps"),
+    ("glute bridge", "body only", "gluteus_maximus", "hamstrings"),
+    ("hip abduction", "machine", "gluteus_medius", ""),
+    ("hip adduction", "machine", "adductors", ""),
+    ("standing calf raise", "machine", "gastrocnemius", "soleus"),
+    ("seated calf raise", "machine", "soleus", "gastrocnemius"),
+    ("back extension", "body only", "erector_spinae", "gluteus_maximus hamstrings"),
+    ("crunch", "body only", "rectus_abdominis", "external_oblique"),
+    ("plank", "body only", "rectus_abdominis", "external_oblique erector_spinae"),
+    ("side plank", "body only", "external_oblique", "gluteus_medius"),
+    ("hanging leg raise", "body only", "rectus_abdominis iliopsoas", "external_oblique forearm_flexors"),
+    ("cable woodchop", "cable", "external_oblique", "rectus_abdominis"),
+)
+
+
+def is_second(link):
+    return (link.get("why") or "").strip().casefold().startswith(HELPS)
+
+
+def parse_sets(text):
+    """[(sets, reps, kg or None)] of a session's line; held for a time, the reps are 0."""
+    out = []
+    for m in SETS_RE.finditer(text or ""):
+        sets, reps, kg = int(m.group(1)), int(m.group(2)), None
+        if not sets or not reps:
+            continue
+        if m.group(4):
+            kg = float(m.group(4).replace(",", ".")) * (.45359237 if m.group(5).lower().startswith("lb") else 1)
+        out.append((sets, 0 if m.group(3) else reps, kg))
+    return out
+
+
+def one_rep_max(sets):
+    """The best estimate of what could be lifted once, from a session's sets, or None."""
+    got = [kg if r == 1 else kg * (1 + r / 30) for _n, r, kg in sets if kg and 0 < r <= E1RM_REPS]
+    return max(got) if got else None
+
+
+def body_measure(data, unit, *names):
+    """[(date, number)] of the first measure in this unit whose name has one of these words."""
+    for m in data.get("corpus", []):
+        words = set(slug(m.get("name", "")).split("_"))
+        if htype(m) == "measure" and (m.get("unit") or "").strip().lower() == unit and words & set(names):
+            rows = [(r.get("date", "")[:10], reading_number(r.get("value"))) for r in m.get("readings", [])]
+            return sorted((d, v) for d, v in rows if v)
+    return []
+
+
+def near_day(rows, day, within=90):
+    """The value read nearest to a day, `within` so many days of it, or None: an old weight says nothing of today."""
+    try:
+        at = date.fromisoformat(day[:10])
+        got = [(abs((date.fromisoformat(d) - at).days), v) for d, v in rows]
+    except ValueError:
+        return None
+    return min(got)[1] if got and min(got)[0] <= within else None
+
+
+def lean_mass(data):
+    """[(date, kg)]: the weight less its fat, on the days both were read."""
+    fat = dict(body_measure(data, "%", "fat", "gordura", "bodyfat"))
+    return [(d, w * (1 - fat[d] / 100)) for d, w in body_measure(data, "kg", "weight", "peso", "bodyweight")
+            if 0 < fat.get(d, 0) < 75]
+
+
+def training(data, today=None):
+    """{"exercises": [...], "parts": {key: (sets in 7 days, a week's mean over 28)}, "lean": [(date, kg)]}."""
+    day = date.fromisoformat(today or TODAY())
+    since = [(day - timedelta(days=n - 1)).isoformat() for n in (7, 28)]
+    concept, links = {e["id"]: e["part"] for e in data.get("entries", []) if e.get("part") in PARTS}, {}
+    for a in data.get("edges", []):
+        if a.get("rel") == "trains" and a["to"] in concept:
+            links.setdefault(a["from"], []).append((concept[a["to"]], SECOND if is_second(a) else 1))
+    weight, lean, parts, rows = body_measure(data, "kg", "weight", "peso", "bodyweight"), lean_mass(data), {}, []
+    for m in data.get("corpus", []):
+        done = [(s.get("date", "")[:10], parse_sets(s.get("text"))) for s in m.get("sessions", [])]
+        done = sorted((d, x) for d, x in done if x and d <= day.isoformat()) if htype(m) == "activity" else []
+        if not done and m["id"] not in links:
+            continue
+        days = {}
+        for d, x in done:
+            days[d] = days.get(d, []) + x
+            n = sum(s for s, _r, _k in x)
+            for key, share in links.get(m["id"], ()):
+                was = parts.setdefault(key, [0, 0])
+                was[0] += n * share if d >= since[0] else 0
+                was[1] += n * share / 4 if d >= since[1] else 0
+        best = [(d, one_rep_max(x)) for d, x in sorted(days.items()) if one_rep_max(x)]
+        last = best[-1] if best else None
+        ratio = lambda rows_: last[1] / near_day(rows_, last[0]) if last and near_day(rows_, last[0]) else None
+        rows.append({"id": m["id"], "name": m.get("name", ""), "parts": links.get(m["id"], []), "days": len(days),
+                     "last": max((s.get("date", "") for s in m.get("sessions", [])), default=""),
+                     "text": max(((s.get("date", ""), s.get("text", "")) for s in m.get("sessions", [])), default=("", ""))[1],
+                     "best": best, "by_weight": ratio(weight), "by_lean": ratio(lean)})
+    return {"exercises": sorted(rows, key=lambda r: (r["last"], r["name"]), reverse=True),
+            "parts": {k: tuple(v) for k, v in parts.items()}, "lean": lean}
+
+
+def _exercise_keys(text):
+    return slug(re.sub(r"\([^)]*\)", "", text or ""))
+
+
+def workout_plan(data, text, day=""):
+    """The lines of a workout: ([{name, text, rec or None, row or None}], the day). Raises ValueError, naming the
+    line, when one does not read: nothing is written by halves."""
+    names, known = {}, {}
+    for m in data.get("corpus", []):
+        if htype(m) == "activity":
+            for n in [m.get("name", "")] + [a.get("name", "") for a in alias_items(m.get("aliases"))]:
+                names.setdefault(_exercise_keys(n), m)
+    for row in EXERCISES:               # by its name in either language: it is made in the one it was typed in
+        for lang in sorted(LANGS, key=lambda k: k != LANG):
+            known.setdefault(_exercise_keys(said_in(row[0], lang)[0]), (row, lang))
+    out = []
+    for n, line in enumerate((text or "").splitlines(), 1):
+        line = line.strip().lstrip("-•* ").strip()
+        if not line:
+            continue
+        if is_day(line):
+            day = line
+            continue
+        m = SETS_RE.search(line)
+        name = (line[:m.start()] if m else line).strip(" :,-–—")
+        if not m:
+            raise ValueError(tr("line {n}: no sets in “{said}” (write e.g. 3x10 20kg)", n=n, said=line))
+        key = _exercise_keys(name)
+        rec, row = names.get(key), known.get(key)
+        if not key or not (rec or row):
+            import difflib
+            near = difflib.get_close_matches(key, list(names) + list(known), 3, .6)
+            near = [names[k]["name"] if k in names else said_in(known[k][0][0], known[k][1])[0] for k in near]
+            raise ValueError(tr("line {n}: no exercise called “{name}”.", n=n, name=name)
+                             + (" " + tr("Perhaps: {names}.", names=", ".join(dict.fromkeys(near))) if near else ""))
+        out.append({"name": rec["name"] if rec else said_in(row[0][0], row[1])[0], "text": line[m.start():].strip(), "rec": rec, "row": row})
+    if not out:
+        raise ValueError(tr("Nothing to write down: one exercise a line, e.g.  {name} 3x10 20kg", name=tr("dumbbell curl")))
+    if day and not is_day(day):
+        raise ValueError(tr("The day is written 2026-09-01."))
+    if day > TODAY():
+        raise ValueError(tr("That day has not come yet."))
+    return out, day or TODAY()
+
+
+def log_workout(text, day=""):
+    """Writes a workout down: each line a session of its exercise. An exercise of the list that the base lacks is
+    made, with its links to the muscles; what is there already, the same line on the same day, is left alone."""
+    plan, day = workout_plan(load_json(), text, day)
+    made, wrote = [], 0
+    for one in plan:
+        data = load_json()
+        rec = next((m for m in data["corpus"] if one["rec"] and m["id"] == one["rec"]["id"]), None) or \
+            next((m for m in data["corpus"] if m["id"] in made and m["name"] == one["name"]), None)
+        edges = None
+        if rec is None:
+            (name, gear, main, helps), lang = one["row"]
+            word = lambda t: said_in(t, lang)[0]
+            try:
+                ids = open_parts((main + " " + helps).split(), lang=lang)
+            except EditRefused as exc:      # another save in between: said on the form, which keeps its text
+                raise ValueError(str(exc))
+            data = load_json()
+            rec = fix_metric({"ctype": "activity", "name": one["name"], "system": "musculoesquelético",
+                              "aliases": said_in(name, lang)[1], "tags": [word("training"), word(gear)]})
+            rec["id"] = new_metric_id(rec, set(by_id(data)) | {d.get("id") for d in data.get("deleted", [])})
+            edges = [{"from": rec["id"], "rel": "trains", "to": ids[k], "when": "", "why": why, "source": "",
+                      "certainty": "established"}
+                     for keys, why in ((main, word("the muscle it works")), (helps, word("helps"))) for k in keys.split()]
+            made.append(rec["id"])
+        else:
+            rec = dict(rec)
+        line = {"date": day, "text": one["text"]}
+        if line in rec.get("sessions", []):
+            continue
+        rec["sessions"] = sorted(rec.get("sessions", []) + [line], key=lambda s: s.get("date", ""))
+        touch(rec)
+        save_record("corpus", rec, edges)
+        wrote += 1
+    return {"message": tr("{n} exercise(s) written down on {date}, {m} new.", n=wrote, date=day, m=len(made)),
+            "made": made, "n": wrote}
+
+
+def workout_names(data):
+    """What the form offers: the exercises done, the latest first, each with its last line; then the list's others."""
+    rows = [r for r in training(data)["exercises"] if r["last"]]
+    mine = {_exercise_keys(r["name"]) for r in rows}
+    known = dict.fromkeys(said_in(e[0], k)[0] for e in EXERCISES for k in LANGS)
+    return {"recent": [[r["name"], r["text"]] for r in rows[:24]],
+            "names": sorted([r["name"] for r in rows] + [n for n in known if _exercise_keys(n) not in mine],
+                            key=sort_key)}
+
+
+def cmd_workout(rest):
+    """`workout`: the sets of the week and the strength of each exercise; `workout "line" ...` writes them down."""
+    day = ""
+    if "--on" in rest:
+        i = rest.index("--on")
+        day, rest = (rest[i + 1:i + 2] or ["?"])[0], rest[:i] + rest[i + 2:]
+    if rest:
+        try:
+            print(log_workout("\n".join(rest), day)["message"])
+            return 0
+        except ValueError as exc:
+            print(tr("refused: {why}", why=exc))
+            return 1
+    t = training(load_json())
+    print(tr("Sets by muscle: last 7 days, and a week's mean over 28"))
+    for k, (a, b) in sorted(t["parts"].items(), key=lambda x: -x[1][0]):
+        print(f"  {part_label(k):34} {a:6g} {b:8.1f}")
+    print("\n" + tr("Exercises"))
+    for r in t["exercises"]:
+        print(f"  {r['last'] or '—':11} {r['name']:34} {r['text'][:30]:30} " + (f"1RM ~ {r['best'][-1][1]:.1f} kg" if r["best"] else ""))
+    return 0
+
+
+def _e1rm_line(best):
+    """The strength of an exercise over time, as the measures are drawn."""
+    return _sparkline({"readings": [{"date": d, "value": f"{v:.1f}"} for d, v in best]}, 170, 40) if len(best) > 1 else ""
+
+
+def training_html(data, figures=True):
+    """The week's sets on the two sides of the figure and in a table, and the strength of each exercise."""
+    import html as H
+    esc, t, none = lambda x: H.escape(str(x)), training(data), "—"
+    if not t["exercises"]:
+        return f'<p class="empty">{esc(tr("No exercise with sets yet: Base › Log a workout…"))}</p>'
+    out = []
+    shade = {k: min(1, a / WEEK_SETS) for k, (a, _b) in t["parts"].items() if a}
+    if figures:
+        out.append('<div class="bodies">' + "".join(
+            f'<figure>{body_svg(shade, b, tr("Sets by muscle, last 7 days"), "muscle")}<figcaption>{esc(tr(s))}</figcaption></figure>'
+            for b, s in ((False, "front"), (True, "back"))) + "</div>")
+    rows = "".join(f"<tr><td><b>{esc(part_label(k))}</b></td><td>{a:g}</td><td>{b:.1f}</td></tr>"
+                   for k, (a, b) in sorted(t["parts"].items(), key=lambda x: (-x[1][0], -x[1][1])) if a or b)
+    if rows:
+        out.append(f'<table><thead><tr><th>{esc(tr("Muscle"))}</th><th>{esc(tr("Sets, last 7 days"))}</th>'
+                   f'<th>{esc(tr("Sets a week, last 28 days"))}</th></tr></thead><tbody>{rows}</tbody></table>')
+        out.append("<p><small>" + esc(tr(
+            "A set counts whole for the muscle it works and half for one it helps. For growth, the ACSM's 2026 position "
+            "stand speaks of some {n} sets a week for each muscle group; the darkest ink is that much.", n=WEEK_SETS)) + "</small></p>")
+    kg = lambda v: none if v is None else f"{v:.2f}"
+    top = lambda best: f"{best[-1][1]:.1f} kg" if best else none
+    rows = "".join(
+        f"<tr><td><b>{esc(r['name'])}</b><br><small>{esc(', '.join(part_label(k) for k, s in r['parts'] if s == 1))}</small></td>"
+        f"<td>{esc(r['last'])}<br><small>{esc(r['text'])}</small></td>"
+        f"<td>{top(r['best'])}</td><td>{_e1rm_line(r['best']) or none}</td>"
+        f"<td>{kg(r['by_weight'])}</td><td>{kg(r['by_lean'])}</td></tr>" for r in t["exercises"] if r["last"])
+    if rows:
+        heads = ("Exercise", "Last time", "One lift, estimated", "Trend", "Per kg of weight", "Per kg of lean mass")
+        out.append(f'<table><thead><tr>{"".join(f"<th>{esc(tr(h))}</th>" for h in heads)}</tr></thead><tbody>{rows}</tbody></table>')
+        out.append("<p><small>" + esc(tr(
+            "Estimated by Epley's formula from sets of up to {n} repetitions; compare an exercise with itself. The last two "
+            "columns need a weight, and a body fat of the same day, read within 90 days of the session: strength for each "
+            "kilogram of lean mass is the nearest thing here to the quality of the muscle.", n=E1RM_REPS)) + "</small></p>")
+    if t["lean"]:
+        (d0, a), (d1, b) = t["lean"][0], t["lean"][-1]
+        out.append("<p>" + esc(tr("Lean mass (weight less fat): {b} kg on {d1}", b=f"{b:.1f}", d1=d1)
+                               + (tr("; {a} kg on {d0}", a=f"{a:.1f}", d0=d0) if d0 != d1 else "")) + "</p>")
+    return "".join(out)
+
+
+def parts_html(data):
+    """Every part by group: the figure, and under it what trains, acts on or is measured at each."""
+    import html as H
+    esc, ties, have, out = lambda x: H.escape(str(x)), part_ties(data), parts_index(data), []
+
+    def tied(key):                      # [(how, the names)], what only helps apart
+        got = {}
+        for rel, m, a in ties.get(key, []):
+            got.setdefault("helped by" if rel == "trains" and is_second(a) else PART_RELS[rel], []).append(m["name"])
+        return sorted(got.items(), reverse=True)
+
+    for g, title in PART_GROUPS:
+        keys = [k for k, v in PARTS.items() if v[0] == g]
+        full = {k: 1 for k in keys if k in ties}
+        sides = [b for b in (False, True) if any(PARTS[k][4 if b else 3] for k in keys)]
+        figs = "".join(f'<figure>{body_svg(full, b, tr(title), g)}<figcaption>{esc(tr("back" if b else "front"))}</figcaption></figure>'
+                       for b in sides)
+        rows = "".join(
+            f"<tr><td>{f'<b>{esc(part_label(k))}</b>' if k in have else esc(part_label(k))}</td><td>"
+            + ("<br>".join(f"<small>{esc(tr(said))}</small> {esc(', '.join(names))}" for said, names in tied(k)) or "—") + "</td></tr>"
+            for k in sorted(keys, key=lambda k: (k not in ties, sort_key(part_label(k)))))
+        out.append(f'<details{" open" if full else ""}><summary>{esc(tr(title))} · {len(full)}/{len(keys)}</summary>'
+                   f'<div class="bodies">{figs}</div><table><tbody>{rows}</tbody></table></details>')
+    return "".join(out)
+
+
+def medication_ties(data, rec):
+    """(the parts a medication acts on, the measures it may move with the reason), from its links."""
+    idx = by_id(data)
+    acts, moves = [], []
+    for a in edges_from(data, rec["id"]):
+        o = idx.get(a["to"])
+        if o and a.get("rel") == "acts_on":
+            acts.append(label_any(o, data))
+        elif o and a.get("rel") == "affects":
+            moves.append((o["name"], a.get("why", "")))
+    return acts, moves
+
+
+def moved_by(data, mid):
+    """The medications in use that say they may move this measure."""
+    idx = by_id(data)
+    got = [(idx.get(a["from"]), a) for a in edges_to(data, mid) if a.get("rel") == "affects"]
+    return [(m["name"], a.get("why", "")) for m, a in got
+            if m and m["id"].startswith("h_") and htype(m) == "medication" and med_in_use(m)]
+
+
 # ================================================================ body map
 #
 # The body map from the "Corpus" prototype (the Vitruvian Man with one
@@ -11341,16 +12158,13 @@ def cmd_import_zotero(path_str):
 # which anatomical plate each corpus system uses, and where its marker sits on
 # the figure. Systems not in this table go in a separate row.
 PLATE_OF = {
-    "nervoso": "neuro", "sono": "neuro",
-    "cardiovascular": "cardio", "respiratório": "cardio",
-    "metabólico": "metabolic", "endócrino": "metabolic",
-    "renal": "renal", "hepático": "renal", "digestivo": "renal",
-    "hematológico": "hema", "imunológico": "hema",
-    "musculoesquelético": "musculo", "antropometria": "musculo",
-    "atividade": "musculo",
+    "nervoso": "neuro", "sono": "neuro", "cardiovascular": "cardio", "respiratório": "lungs",
+    "metabólico": "metabolic", "endócrino": "metabolic", "renal": "renal", "hepático": "digestive",
+    "digestivo": "digestive", "hematológico": "hema", "imunológico": "hema", "musculoesquelético": "musculo",
+    "antropometria": "musculo", "atividade": "musculo", "dermatológico": "skin", "oftalmológico": "eyes",
 }
-MARKER_OF = {"neuro": (100, 38), "cardio": (100, 110), "metabolic": (100, 160),
-             "renal": (100, 210), "hema": (50, 108), "musculo": (76, 352)}
+MARKER_OF = {"neuro": (100, 40), "cardio": (108, 130), "lungs": (76, 128), "metabolic": (100, 88), "digestive": (78, 164),
+             "renal": (116, 180), "hema": (128, 156), "musculo": (79, 325), "skin": (20, 98), "eyes": (91, 50)}
 
 
 def corpus_payload(data):
@@ -11391,15 +12205,22 @@ def corpus_payload(data):
 
 def corpus_page(data):
     """The body map page, as HTML text."""
-    payload = json.dumps({"systems": corpus_payload(data), "built": TODAY(),
-                          "summary": summary(data)}, ensure_ascii=False)
-    html = CORPUS_HTML.replace("/*__DATA__*/null", payload)
+    dump = lambda x: json.dumps(x, ensure_ascii=False).replace("<", "\\u003c")     # inside a <script>
+    payload = dump({"systems": corpus_payload(data), "built": TODAY(), "summary": summary(data)})
+    html = CORPUS_HTML
+    html = html.replace("<!--FIGURE-->", "".join(
+        f'<g class="{c}">{_svg_prims([p for p in FIGURE if p[0] in kinds])}</g>'
+        for c, kinds in (("vitruvian", ("frame", "ring")), ("echoes", ("echo",)), ("figure", ("body", "bodyring")))))
     html = html.replace("@@LANG@@", "pt-BR" if LANG == "pt" else "en")
     html = html.replace("@@MONTHS@@", json.dumps(
         ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
         if LANG == "pt" else
         ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]))
-    return re.sub(r"@@(.+?)@@", lambda m: tr(m.group(1)), html)
+    html = re.sub(r"@@(.+?)@@", lambda m: tr(m.group(1)), html)     # before the records go in
+    for mark, text in (("/*__PLATES__*/{}", dump({k: _svg_prims(v) for k, v in PLATES.items()})),
+                       ("/*__DATA__*/null", payload), ("<!--TRAINING-->", training_html(data)), ("<!--PARTS-->", parts_html(data))):
+        html = html.replace(mark, text)
+    return html
 
 
 def cmd_corpus(rest=()):
@@ -11486,6 +12307,11 @@ def health_report(data):
     by_type = {t: [m for m in corpus if htype(m) == t] for t in HEALTH_TYPES}
     subject = (data.get("ui") or {}).get("corpus_subject") or ""
     who = lambda v: who_is(v, data)
+    lifts = {a["from"] for a in data["edges"] if a.get("rel") == "trains"}      # the exercises: one line for them all
+    days = sorted({(x.get("date") or "")[:10] for m in by_type["activity"] if m["id"] in lifts for x in m.get("sessions", [])})
+    activities = sorted((m for m in by_type["activity"] if m["id"] not in lifts), key=lambda m: sort_key(m.get("name", "")))
+    if days:
+        activities.insert(0, {"name": tr("Training"), "target": "", "sessions": [{"date": d} for d in days]})
 
     def table(head, rows, empty):
         if not rows:
@@ -11502,11 +12328,20 @@ def health_report(data):
         lo, hi = m.get("ref_low") or "", m.get("ref_high") or ""
         return esc(f"{lo or '…'}–{hi or '…'} {m.get('unit', '')}".strip()) if (lo or hi) else ""
 
+    def ties(m):                        # what a medication acts on, and the measures it may move
+        acts, moves = medication_ties(data, m)
+        return esc(", ".join(acts)) + "".join(
+            f"<br><small>{esc(tr('may move {name}', name=n))}{esc(' — ' + w if w else '')}</small>" for n, w in moves)
+
+    def moved(m):
+        return "".join(f"<br><small>{esc(tr('may be moved by {name}', name=n))}{esc(' — ' + w if w else '')}</small>"
+                       for n, w in moved_by(data, m["id"]))
+
     # ---- consultation
     meds_now = sorted((m for m in by_type["medication"] if med_in_use(m, today)),
                       key=lambda m: sort_key(m.get("name", "")))
     med_rows = [([f"<b>{esc(m['name'])}</b>", esc(m.get("dose")), esc(m.get("frequency")),
-                  esc(m.get("start")), esc(m.get("purpose")), esc(who(m.get("prescriber")))],
+                  esc(m.get("start")), esc(m.get("purpose")), esc(who(m.get("prescriber"))), ties(m)],
                  False) for m in meds_now]
     latest = []
     for m in sorted(by_type["measure"], key=lambda m: (sort_key(system_label(m.get("system"))),
@@ -11515,7 +12350,7 @@ def health_report(data):
         if not lr:
             continue
         st = reading_status(m, lr.get("value"))
-        latest.append(([f"<b>{esc(m['name'])}</b>", esc(system_label(m.get("system"))),
+        latest.append(([f"<b>{esc(m['name'])}</b>{moved(m)}", esc(system_label(m.get("system"))),
                         f"{esc(lr.get('value'))} {esc(m.get('unit'))}", esc(lr.get("date", "")[:10]),
                         ref_text(m), status_tag(st)], st == "out"))
     events_recent = sorted((m for m in by_type["event"] if (m.get("date") or "") >= year_ago),
@@ -11524,7 +12359,7 @@ def health_report(data):
                  f"<b>{esc(m['name'])}</b>", esc(who(m.get("doctor"))),
                  esc(one_liner(m.get("notes"), 120))], False) for m in events_recent]
     act_rows = []
-    for m in sorted(by_type["activity"], key=lambda m: sort_key(m.get("name", ""))):
+    for m in activities:
         ss = m.get("sessions", [])
         recent = sum(1 for x in ss if (x.get("date") or "") >= month_ago)
         last = max((x.get("date") or "" for x in ss), default="")
@@ -11533,7 +12368,7 @@ def health_report(data):
     consult = [
         f"<h2>{esc(tr('Medications in use'))}</h2>",
         table([tr("Medication"), tr("Dose"), tr("Frequency"), tr("Since"), tr("For"),
-               tr("Prescribed by")], med_rows, tr("No medication in use.")),
+               tr("Prescribed by"), tr("Acts on")], med_rows, tr("No medication in use.")),
         f"<h2>{esc(tr('Latest measurements'))}</h2>",
         table([tr("Measurement"), tr("System"), tr("Latest"), tr("Date"), tr("Reference"),
                tr("Status")], latest, tr("No measurement with readings.")),
@@ -11560,7 +12395,7 @@ def health_report(data):
                             esc(stats) + (f"<br><small>{esc(tr('since {date}', date=first))}</small>"
                                           if first else ""), ref_text(m)], False))
     steady = []
-    for m in sorted(by_type["activity"], key=lambda m: sort_key(m.get("name", ""))):
+    for m in activities:
         ss = m.get("sessions", [])
         steady.append(([f"<b>{esc(m['name'])}</b><br><small>{esc(m.get('target'))}</small>",
                         _weeks_strip(ss), esc(len(ss))], False))
@@ -11571,7 +12406,7 @@ def health_report(data):
     med_hist = [([f"<b>{esc(m['name'])}</b>", esc(m.get("dose")), esc(m.get("start")),
                   esc(m.get("end") or "—"),
                   esc(tr("in use") if med_in_use(m, today) else tr("ended")),
-                  esc(m.get("purpose"))], False)
+                  esc(days_taken(m) if m.get("sessions") else "—"), esc(m.get("purpose"))], False)
                 for m in sorted(by_type["medication"], key=lambda m: m.get("start") or "",
                                 reverse=True)]
     follow = [
@@ -11581,11 +12416,13 @@ def health_report(data):
         f"<h2>{esc(tr('Activities: sessions per week, last 12 weeks'))}</h2>",
         table([tr("Activity"), tr("Weeks"), tr("Sessions in total")], steady,
               tr("No activities recorded.")),
+        f"<h2>{esc(tr('Training'))}</h2>", training_html(data),
         f"<h2>{esc(tr('All events'))}</h2>",
         table([tr("Date"), tr("Kind"), tr("Event"), tr("With"), tr("Place"), tr("Notes")],
               all_ev, tr("No events recorded.")),
         f"<h2>{esc(tr('Medication history'))}</h2>",
-        table([tr("Medication"), tr("Dose"), tr("Since"), tr("Until"), tr("Status"), tr("For")],
+        table([tr("Medication"), tr("Dose"), tr("Since"), tr("Until"), tr("Status"),
+               tr("Days taken, of the last 30"), tr("For")],
               med_hist, tr("No medication recorded.")),
     ]
 
@@ -11624,8 +12461,10 @@ def health_report(data):
   .st.out {{ color:var(--bad); }} .st.near {{ color:var(--near); }} .st.ok {{ color:var(--ok); }} .st.unknown {{ color:var(--soft); }}
   .spark .band {{ fill:var(--band); }} .spark .line {{ fill:none; stroke:var(--ink); stroke-width:1.5; }}
   .spark .dot {{ fill:var(--paper); stroke:var(--ink); stroke-width:1.2; }} .spark .dot.bad {{ fill:var(--bad); stroke:var(--bad); }}
+  .bodies {{ display:flex; flex-wrap:wrap; gap:16px; }} .bodies figure {{ margin:0; flex:1 1 240px; max-width:380px; text-align:center; }}
+  .bodies figcaption {{ color:var(--soft); }}
   .weeks .bar {{ fill:var(--ink); }} .weeks .bar.zero {{ fill:var(--rule); }}
-  .view {{ display:none; }} .view.on {{ display:block; }}
+  .view {{ display:none; overflow-x:auto; }} .view.on {{ display:block; }}
   footer {{ margin-top:30px; color:var(--soft); font:11px ui-monospace, Consolas, monospace; }}
   @media print {{ nav {{ display:none; }} body {{ background:#fff; color:#000; }}
                   tr {{ break-inside:avoid; }} h2 {{ break-after:avoid; }} }}
@@ -11741,18 +12580,14 @@ CORPUS_HTML = r"""<!doctype html>
   .status-tag.unknown { color: var(--ink-faint); }
   .figure-wrap { display: flex; flex-direction: column; align-items: center; }
   .figure-caption { font-style: italic; color: var(--ink-muted); font-size: 12px; margin-top: 10px; text-align: center; }
-  svg .body-line { fill: none; stroke: var(--ink-faint); stroke-width: 1.6; }
   svg .marker-hit { fill: transparent; cursor: pointer; }
   svg .marker.selected { stroke-width: 2.4; }
-  svg .vitruvian { fill: none; stroke: var(--line-strong); stroke-width: 1; opacity: 0.6; }
-  svg .body-line-echo { fill: none; stroke: var(--ink-faint); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.6; }
-  svg .anatomy-layer { fill: none; stroke-width: 1.5; stroke-linecap: round; }
+  svg .vitruvian { color: var(--line-strong); opacity: 0.6; }
+  svg .echoes { color: var(--ink-faint); opacity: 0.6; }
+  svg .figure { color: var(--ink-faint); }
+  svg .anatomy-layer { stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
   svg .anatomy-layer.ok { color: var(--ok); } svg .anatomy-layer.monitor { color: var(--warn); }
   svg .anatomy-layer.flagged { color: var(--accent); } svg .anatomy-layer.unknown { color: var(--ink-faint); }
-  svg .anatomy-layer .stroke { stroke: currentColor; fill: none; }
-  svg .anatomy-layer .dot { stroke: currentColor; fill: var(--surface); }
-  svg .anatomy-layer .organ { stroke: currentColor; fill: currentColor; fill-opacity: 0.14; }
-  svg .anatomy-layer .bone { stroke: currentColor; fill: var(--surface); }
   svg .marker { fill: var(--surface); stroke: var(--ink); stroke-width: 1.6; cursor: pointer; }
   svg .marker-cross { stroke: var(--ink); stroke-width: 1.2; pointer-events: none; }
   svg .marker.ok, svg .marker-cross.ok { stroke: var(--ok); }
@@ -11794,6 +12629,14 @@ CORPUS_HTML = r"""<!doctype html>
   .timeline li.head { font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-faint); border-bottom: 2px solid var(--ink); }
   .timeline .value.flagged { color: var(--accent); } .timeline .value.monitor { color: var(--warn); }
   .timeline .note { color: var(--ink-muted); font-size: 12px; }
+  .bodies { display: flex; flex-wrap: wrap; gap: 20px; margin-bottom: 18px; } .bodies figure { margin: 0; flex: 1 1 260px; max-width: 480px; text-align: center; }
+  .bodies figcaption, .plain small { color: var(--ink-muted); }
+  .plain { overflow-x: auto; } .plain table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+  .plain th { text-align: left; font-weight: 400; font-size: 11px; color: var(--ink-muted); border-bottom: 1px solid var(--ink); padding: 5px 8px 5px 0; }
+  .plain td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .plain summary { cursor: pointer; padding: 10px 0; border-bottom: 1px solid var(--line-strong); font-size: 16px; }
+  .plain .line { fill: none; stroke: var(--ink); stroke-width: 1.5; } .plain .dot { fill: var(--surface); stroke: var(--ink); }
+  .tabs { flex-wrap: wrap; }
   .foot-note { margin-top: 26px; font-size: 11.5px; color: var(--ink-muted); }
   .empty { padding: 40px 18px; color: var(--ink-muted); font-style: italic; }
   @media (max-width: 860px) {
@@ -11824,6 +12667,8 @@ CORPUS_HTML = r"""<!doctype html>
     <button class="tab" role="tab" aria-selected="true" data-panel="overview">@@overview@@</button>
     <button class="tab" role="tab" aria-selected="false" data-panel="full">@@full panel@@</button>
     <button class="tab" role="tab" aria-selected="false" data-panel="timeline">@@timeline@@</button>
+    <button class="tab" role="tab" aria-selected="false" data-panel="training">@@training@@</button>
+    <button class="tab" role="tab" aria-selected="false" data-panel="parts">@@anatomy@@</button>
   </nav>
   <section class="panel active" id="panel-overview">
     <div class="overview-grid" id="overviewGrid">
@@ -11833,20 +12678,8 @@ CORPUS_HTML = r"""<!doctype html>
       </div>
       <div class="col figure-wrap">
         <div class="col-title" style="align-self:flex-start;">@@Map@@</div>
-        <svg viewBox="-140 -20 480 500" width="240" role="img" aria-label="@@Figure inscribed in a circle and a square, in the Vitruvian manner, with one anatomical plate per system@@">
-          <rect class="vitruvian" x="-100" y="28" width="400" height="400" />
-          <circle class="vitruvian" cx="100" cy="228" r="235" />
-          <path class="body-line-echo" d="M60,92 C10,72 -30,55 -51,48" />
-          <path class="body-line-echo" d="M140,92 C190,72 230,55 251,48" />
-          <path class="body-line-echo" d="M76,262 C10,330 -30,375 -51,408" />
-          <path class="body-line-echo" d="M124,262 C190,330 230,375 251,408" />
-          <path class="body-line" d="M100,64 L100,84" />
-          <path class="body-line" d="M60,92 C50,140 55,205 66,262 L134,262 C145,205 150,140 140,92 C128,80 72,80 60,92 Z" />
-          <path class="body-line" d="M60,93 C10,90 -50,92 -90,97" />
-          <path class="body-line" d="M140,93 C190,90 250,92 290,97" />
-          <path class="body-line" d="M74,262 C68,320 64,385 58,444" />
-          <path class="body-line" d="M126,262 C132,320 136,385 142,444" />
-          <circle class="body-line" cx="100" cy="38" r="26" />
+        <svg viewBox="-150 -65 500 500" width="100%" style="max-width:420px" role="img" aria-label="@@Figure inscribed in a circle and a square, in the Vitruvian manner, with one anatomical plate per system@@">
+          <!--FIGURE-->
           <g id="anatomyLayer"></g>
           <g id="markers"></g>
         </svg>
@@ -11864,6 +12697,8 @@ CORPUS_HTML = r"""<!doctype html>
   <section class="panel" id="panel-timeline">
     <ul class="timeline" id="timelineList"></ul>
   </section>
+  <section class="panel plain" id="panel-training"><!--TRAINING--></section>
+  <section class="panel plain" id="panel-parts"><!--PARTS--></section>
   <div class="foot-note" id="foot"></div>
 </div>
 <script>
@@ -11990,68 +12825,14 @@ CORPUS_HTML = r"""<!doctype html>
     });
   }
 
-  var ANATOMY_LAYERS = {
-    neuro: function () {
-      var vertebrae = [90, 120, 150, 180, 210, 240];
-      return '<path class="stroke" d="M82,30 Q100,20 118,30"></path><path class="stroke" d="M80,44 Q100,54 120,44"></path>' +
-        '<line class="stroke" x1="100" y1="64" x2="100" y2="258"></line>' +
-        vertebrae.map(function (y) { return '<circle class="dot" cx="100" cy="' + y + '" r="2"></circle>'; }).join("") +
-        '<path class="stroke" d="M100,100 L66,96"></path><path class="stroke" d="M100,100 L134,96"></path>' +
-        '<path class="stroke" d="M100,230 L78,258"></path><path class="stroke" d="M100,230 L122,258"></path>';
-    },
-    cardio: function () {
-      return '<path class="organ" d="M100,100 C92,88 74,90 74,107 C74,123 88,133 100,145 C112,133 126,123 126,107 C126,90 108,88 100,100 Z"></path>' +
-        '<path class="stroke" d="M100,98 C100,84 112,74 128,78"></path><path class="stroke" d="M100,98 C100,84 88,74 72,78"></path>' +
-        '<path class="stroke" d="M128,78 C138,86 138,112 130,144"></path>' +
-        '<path class="stroke" d="M128,78 L118,62"></path><path class="stroke" d="M128,78 L144,92"></path>' +
-        '<path class="stroke" d="M72,78 L82,62"></path><path class="stroke" d="M72,78 L56,92"></path>';
-    },
-    metabolic: function () {
-      return '<circle class="dot" cx="100" cy="40" r="2"></circle>' +
-        '<line class="stroke" x1="100" y1="46" x2="100" y2="167" stroke-dasharray="1 4"></line>' +
-        '<ellipse class="organ" cx="91" cy="76" rx="6" ry="4"></ellipse><ellipse class="organ" cx="109" cy="76" rx="6" ry="4"></ellipse>' +
-        '<path class="organ" d="M82,168 C95,159 116,159 127,170 C118,178 89,178 82,168 Z"></path>' +
-        '<path class="organ" d="M67,196 C64,190 70,186 76,190 C76,196 72,200 67,196 Z"></path>' +
-        '<path class="organ" d="M133,196 C136,190 130,186 124,190 C124,196 128,200 133,196 Z"></path>';
-    },
-    renal: function () {
-      return '<path class="organ" d="M104,154 C122,146 143,153 143,171 C143,185 126,191 107,186 C99,180 97,163 104,154 Z"></path>' +
-        '<path class="organ" d="M66,196 C60,203 60,218 68,226 C77,222 78,206 72,197 C70,195 68,195 66,196 Z"></path>' +
-        '<path class="organ" d="M134,196 C140,203 140,218 132,226 C123,222 122,206 128,197 C130,195 132,195 134,196 Z"></path>' +
-        '<path class="stroke" d="M69,222 C78,236 88,246 96,251"></path><path class="stroke" d="M131,222 C122,236 112,246 104,251"></path>' +
-        '<ellipse class="organ" cx="100" cy="255" rx="9" ry="7"></ellipse>';
-    },
-    hema: function () {
-      var pts = [[72, 95], [50, 108], [92, 258], [108, 258]];
-      var chain = pts.map(function (p, i) { if (i === 0) return ""; var a = pts[i - 1];
-        return '<line class="stroke" x1="' + a[0] + '" y1="' + a[1] + '" x2="' + p[0] + '" y2="' + p[1] + '" stroke-dasharray="1 3"></line>'; }).join("");
-      return '<ellipse class="organ" cx="100" cy="90" rx="11" ry="6"></ellipse>' +
-        '<ellipse class="organ" cx="74" cy="160" rx="7" ry="12" transform="rotate(-12 74 160)"></ellipse>' + chain +
-        pts.map(function (p) { return '<circle class="dot" cx="' + p[0] + '" cy="' + p[1] + '" r="3"></circle>'; }).join("");
-    },
-    musculo: function () {
-      var bones = [[60, 92, -15, 93], [-15, 93, -90, 96], [140, 92, 215, 93], [215, 93, 290, 96],
-        [76, 262, 66, 352], [66, 352, 58, 440], [124, 262, 132, 352], [132, 352, 142, 440]];
-      var joints = [[60, 92], [-15, 93], [-90, 96], [140, 92], [215, 93], [290, 96], [76, 262], [66, 352], [58, 440], [124, 262], [132, 352], [142, 440]];
-      var ribs = [["M100,95 C112,96 122,104 124,116", "M100,95 C88,96 78,104 76,116"],
-        ["M100,104 C114,105 126,114 128,128", "M100,104 C86,105 74,114 72,128"],
-        ["M100,113 C116,114 130,124 130,140", "M100,113 C84,114 70,124 70,140"]];
-      return '<path class="stroke" d="M84,54 Q100,64 116,54"></path><line class="stroke" x1="100" y1="64" x2="100" y2="258"></line>' +
-        [90, 120, 150, 180, 210, 240].map(function (y) { return '<circle class="dot" cx="100" cy="' + y + '" r="2"></circle>'; }).join("") +
-        ribs.map(function (p) { return '<path class="stroke" d="' + p[0] + '"></path><path class="stroke" d="' + p[1] + '"></path>'; }).join("") +
-        '<line class="stroke" x1="100" y1="92" x2="100" y2="140"></line>' +
-        '<path class="bone" d="M70,254 C64,240 76,226 100,228 C124,226 136,240 130,254 C122,248 108,246 100,248 C92,246 78,248 70,254 Z"></path>' +
-        bones.map(function (b) { return '<line class="stroke" x1="' + b[0] + '" y1="' + b[1] + '" x2="' + b[2] + '" y2="' + b[3] + '"></line>'; }).join("") +
-        joints.map(function (j) { return '<circle class="dot" cx="' + j[0] + '" cy="' + j[1] + '" r="2.5"></circle>'; }).join("");
-    }
-  };
+  var ANATOMY_LAYERS = /*__PLATES__*/{};
 
   function renderAnatomyLayer() {
     var g = document.getElementById("anatomyLayer");
     var sys = data.systems.filter(function (s) { return s.id === selectedSystemId; })[0];
     if (!sys || !sys.plate || !ANATOMY_LAYERS[sys.plate]) { g.setAttribute("class", "anatomy-layer"); g.innerHTML = ""; return; }
     g.setAttribute("class", "anatomy-layer " + systemStatus(sys));
-    g.innerHTML = ANATOMY_LAYERS[sys.plate]();
+    g.innerHTML = ANATOMY_LAYERS[sys.plate];
   }
 
   function buildTrendSvg(m) {
@@ -14280,7 +15061,8 @@ WEB_STRINGS = (
     "loose ends: tie that row, undo the last", "a number, or a click on its thread: tie · u: undo · l: the next",
     "{pos} of {total} · {e} with errors, {w} with warnings",
     "Files", "Open", "History", "Change id…", "Copy id", "Copy register number", "Copy as a link line",
-    "New id (it keeps its prefix):", "Bulk entries…", "Bulk entries", "Add", "KIND", "LANGUAGE", "SOURCE",
+    "New id (it keeps its prefix):", "Bulk entries…", "Bulk entries", "Log a workout…", "Log a workout", "an exercise of the list", "Write down",
+    "One exercise a line, the sets after its name:  3x10 20kg   or   3x10 20kg, 1x8 22,5kg   or   3x40s", "Taken today: how much", "Add", "KIND", "LANGUAGE", "SOURCE",
     "person", "concept", "form", "source", "Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…",
     "A Zotero export: a .json (CSL-JSON), .bib (BibTeX, BibLaTeX) or .ris file.",
     "Export sources (ABNT, text)", "Export sources (BibTeX)", "Export sources (CSL-JSON)",
@@ -14472,6 +15254,8 @@ def web_fields():
             f("gloss", "GLOSS", "text"),
             f("domain", "DOMAIN", "choice", only=["concept"],
               opts=[["", tr("no")], ["domain", tr("a domain")]]),
+            f("part", "PART OF THE BODY", "choice", only=["concept"],
+              opts=[["", ""]] + sorted(([k, part_label(k)] for k in PARTS), key=lambda o: sort_key(o[1]))),
             tags, source, geo, f("notes", "NOTES", "md"), edges, aka, links,
         ],
         "sources": [
@@ -14501,8 +15285,10 @@ def web_fields():
             f("purpose", "FOR", only=["medication"]),
             f("prescriber", "PRESCRIBED BY  (a person's p_…, or a name)", only=["medication"]),
             f("target", "AIM  (e.g. 3 times a week)", only=["activity"]),
-            f("sessions", "SESSIONS  (one per line:  2026-10-15  60 min  note)", "text",
+            f("sessions", "SESSIONS  (one per line:  2026-10-15  60 min  note;  or sets:  3x10 20kg)", "text",
               only=["activity"]),
+            f("sessions", "TAKEN  (one per line:  2026-10-15  how much  note)", "text",
+              only=["medication"]),
             f("etype", "KIND", "choice", only=["event"],
               opts=[["", ""]] + [[k, tr(k)] for k in EVENT_KINDS]),
             f("date", "DATE", only=["event"]),
@@ -14572,7 +15358,7 @@ def web_form(rec, data):
                    interactions=format_log(rec.get("interactions")),
                    notes_raw=rec.get("notes_raw", ""))
     elif coll == "entries":
-        out.update(gloss=rec.get("gloss", ""), domain="domain" if rec.get("domain") else "",
+        out.update(gloss=rec.get("gloss", ""), domain="domain" if rec.get("domain") else "", part=rec.get("part", ""),
                    source=rec.get("source", ""), notes=rec.get("notes", ""),
                    lang=rec.get("lang", ""), roman=rec.get("roman", ""),
                    attested=rec.get("attested", ""), status=rec.get("status") or "attested")
@@ -14683,6 +15469,8 @@ def web_gather(coll, old, form):
             # a domain that holds concepts stays one (as the card's checkbox)
             out["domain"] = text("domain") == "domain" or bool(
                 old.get("domain") and domain_members(load_json(), old.get("id")))
+        if out.get("kind", "concept") == "concept" and text("part") in ("", *PARTS):
+            put("part", text("part"))
         if out.get("kind") == "form":
             for k in ("lang", "roman", "attested"):
                 put(k, text(k).strip())
@@ -15183,6 +15971,8 @@ def web_record(data, rid):
            "observations": record_observations(data, rid),
            "observed": obs_summary_line(data, rid), "mens": mens_card(data, rec),
            "html": {}}
+    if coll in ("entries", "corpus"):
+        out["figure"] = record_figure(data, rec)
     for k in ("notes_raw", "notes", "body"):
         if out["form"].get(k):
             out["html"][k] = web_md(out["form"][k], data)
@@ -18757,6 +19547,8 @@ def web_api(method, path, query, body):
             return 200, web_monads(load_json(), arg("id"), breadth, arg("kind", "all"))
         if method == "GET" and path == "/api/rels":
             return 200, web_rels(load_json())
+        if method == "GET" and path == "/api/workout":
+            return 200, workout_names(load_json())
         if method == "GET" and path == "/api/maintenance":
             return 200, web_maintenance(load_json(), arg("q"), arg("coll"), arg("after"))
         if method == "GET" and path == "/api/loose":
@@ -18800,6 +19592,8 @@ def web_api(method, path, query, body):
             return 200, {"ok": True, "data": web_delete(body)}
         if path == "/api/bulk":
             return 200, web_bulk(body.get("kind"), body.get("text"), body.get("lang"), body.get("source"))
+        if path == "/api/workout":
+            return 200, log_workout(body.get("text") or "", body.get("day") or "")
         if path == "/api/sources/import":
             return 200, web_import_sources(body.get("name"), body.get("text"))
         if path == "/api/rename":
@@ -20560,6 +21354,9 @@ button { cursor: pointer; }
 .maint li.error b { color: var(--warn); }
 .maint li.warning b { color: var(--soft); }
 pre.out { white-space: pre-wrap; font: 13px/1.5 var(--mono); max-height: 64vh; overflow: auto; margin: 6px 0 0; }
+.bodies { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 12px; color: var(--ink); } .bodies svg { width: min(230px, 48%); height: auto; }
+.wkline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; margin: 6px 0 8px; } .wkline input { min-width: 0; }
+.wkdone { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .bulk textarea { width: 100%; min-height: 220px; font: 14px/1.5 var(--mono); padding: 8px; border: 1px solid var(--rule);
   background: var(--paper); color: var(--ink); border-radius: var(--radius); box-sizing: border-box; }
 .bulk .row3 { display: grid; grid-template-columns: 9em 7em 1fr; gap: 8px; margin: 6px 0 8px; }
@@ -21858,6 +22655,31 @@ async function bulkGo() {
   const body = {kind: $("#bk-kind").value, text: $("#bk-text").value, lang: $("#bk-lang").value, source: $("#bk-src").value};
   try { const j = await api("api/bulk", body); closeSheet(); toast(j.message, 6000); loadList(false); }
   catch (e) { $("#bk-hint").textContent = e.message; }
+}
+/* a workout written down, one exercise a line: what was done last is a tap away,
+   with its last sets, and the field under it knows the list's names */
+async function workoutSheet() {
+  let w;
+  try { w = await api("api/workout"); } catch (e) { return toast(e.message, 6000); }
+  const now = new Date(), today = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  openSheet(`<div class="bulk"><div class="lbl">${esc(T("Log a workout"))}</div>` +
+    `<div class="wkline"><input id="wk-day" type="date" value="${today}" max="${today}" aria-label="${esc(T("Date"))}">` +
+    `<input id="wk-name" list="wk-names" autocomplete="off" placeholder="${esc(T("an exercise of the list"))}"></div>` +
+    `<datalist id="wk-names">${w.names.map(n => `<option value="${esc(n)}"></option>`).join("")}</datalist>` +
+    `<div class="wkdone">${w.recent.map(([n, t]) => `<button class="chip" data-act="wk-add" data-line="${esc(n + " " + t)}">${esc(n)}</button>`).join("")}</div>` +
+    `<p class="hint" id="wk-hint">${esc(T("One exercise a line, the sets after its name:  3x10 20kg   or   3x10 20kg, 1x8 22,5kg   or   3x40s"))}</p>` +
+    `<textarea id="wk-text" spellcheck="false"></textarea>` +
+    `<p><button class="btn primary" data-act="wk-go">${esc(T("Write down"))}</button></p></div>`);
+  $("#wk-name").addEventListener("change", e => { if (w.names.includes(e.target.value)) { workoutAdd(e.target.value + " "); e.target.value = ""; } });
+}
+function workoutAdd(line) {
+  const t = $("#wk-text");
+  t.value = (t.value.trim() ? t.value.trimEnd() + "\n" : "") + line;
+  t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+}
+async function workoutGo() {
+  try { const j = await api("api/workout", {text: $("#wk-text").value, day: $("#wk-day").value}); closeSheet(); toast(j.message, 6000); loadList(false); }
+  catch (e) { const h = $("#wk-hint"); h.textContent = e.message; h.classList.add("warn"); }
 }
 /* maintenance: as dust off goes through the unvisited, this goes through what
    the doctor finds wrong, a record at a time, the errors first; what is wrong
@@ -23967,9 +24789,10 @@ function renderRecord(changed) {
   const quick = {person: ["interactions", "Add to the log"], org: ["interactions", "Add to the log"],
                  item: ["log", "Add to the log"], account: ["entries", "Add an entry"],
                  measure: ["readings", "Add a reading"],
-                 activity: ["sessions", "Add a session"]}[r.kind];
+                 activity: ["sessions", "Add a session"], medication: ["sessions", "Taken today: how much"]}[r.kind];
   if (quick) out.push(`<form class="quick" data-quick="${quick[0]}"><input class="f" name="line" autocomplete="off" ` +
     `enterkeyhint="done" placeholder="${esc(T(quick[1]))}"><button class="btn primary">${esc(T("Add"))}</button></form>`);
+  if (r.figure) out.push(`<div class="bodies">${r.figure}</div>`);
   const facts = [];
   const flush = () => { if (facts.length) out.push(`<div class="facts">${facts.join("")}</div>`); facts.length = 0; };
   for (const fd of BOOT.fields[r.coll]) {
@@ -24755,6 +25578,7 @@ function menuSheet() {
     `<button class="btn" data-act="rels">${esc(T("Link types"))}</button>` +
     `<button class="btn" data-act="map0">${esc(T("Map"))}</button>` +
     `<button class="btn" data-act="links">${esc(T("Links"))}</button>` +
+    `<button class="btn" data-act="workout">${esc(T("Log a workout…"))}</button>` +
     `<button class="btn" data-act="health">${esc(T("Health report"))}</button>` +
     `<button class="btn" data-act="corpus">${esc(T("Body map"))}</button>` +
     `<a class="btn" href="skills">${esc(T("Skills"))}</a>` +
@@ -26486,6 +27310,9 @@ document.addEventListener("click", e => {
   else if (act === "import") { menuShut(); $("#importFile").value = ""; $("#importFile").click(); }
   else if (act === "bulk") { menuShut(); bulkSheet(); }
   else if (act === "bulk-go") bulkGo();
+  else if (act === "workout") { menuShut(); workoutSheet(); }
+  else if (act === "wk-add") workoutAdd(b.dataset.line);
+  else if (act === "wk-go") workoutGo();
   else if (act.startsWith("lb-")) lbDo(act, b);
   else if (act === "office") { menuShut(); closeSheet(); lbEnter(); }
   else if (act === "rc-graph") { menuShut(); S.fromList = true; go("rc"); }
@@ -26724,7 +27551,7 @@ function deskPlace() {
 const MENUS = () => [
   [T("File"), [["new", T("New")], ["-"], ...BOOT.themes.map(([k, l]) => ["theme", l, {k, on: k === BOOT.theme}]),
                ...(BOOT.auth ? [["-"], ["logout", T("Log out")]] : [])]],
-  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["loose", T("Loose ends")], ["mens", T("By heart (Mens)")], ["bulk", T("Bulk entries…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
+  [T("Base"), [["dust", T("Dust off")], ["maint", T("Maintenance")], ["loose", T("Loose ends")], ["mens", T("By heart (Mens)")], ["bulk", T("Bulk entries…")], ["workout", T("Log a workout…")], ["rels", T("Link types")], ["doctor", T("Check structure")], ["cell", T("Cellula")],
                ...(BOOT.local ? [["checkpoint", T("Checkpoint…")], ["-"], ["publish", T("Publish…")], ["cards", T("Cards for Obsidian…")], ...(BOOT.windows ? [["exe", "Kustos.exe…"]] : [])] : []), ["-"],
                ["import", T("Import sources (Zotero: CSL-JSON, BibTeX, BibLaTeX, RIS)…")],
                ["export", T("Export sources (ABNT, text)"), {k: "abnt"}], ["export", T("Export sources (BibTeX)"), {k: "bibtex"}],
@@ -28220,133 +29047,9 @@ class EntryCard:
 # SVG paths are turned into polylines by a minimal interpreter (absolute M, L,
 # C, Q, Z), which is all the plates use.
 
-# plate id -> list of primitives ("path", d) | ("circle", cx, cy, r)
-#   | ("ellipse", cx, cy, rx, ry, angle) | ("line", x1, y1, x2, y2, dash) | ("organ", d)
-PLATES = {
-    "neuro": [
-        ("path", "M82,30 Q100,20 118,30"), ("path", "M80,44 Q100,54 120,44"),
-        ("line", 100, 64, 100, 258, None),
-    ] + [("circle", 100, y, 2) for y in (90, 120, 150, 180, 210, 240)] + [
-        ("path", "M100,100 L66,96"), ("path", "M100,100 L134,96"),
-        ("path", "M100,230 L78,258"), ("path", "M100,230 L122,258"),
-    ],
-    "cardio": [
-        ("organ", "M100,100 C92,88 74,90 74,107 C74,123 88,133 100,145 C112,133 126,123 "
-                  "126,107 C126,90 108,88 100,100 Z"),
-        ("path", "M100,98 C100,84 112,74 128,78"), ("path", "M100,98 C100,84 88,74 72,78"),
-        ("path", "M128,78 C138,86 138,112 130,144"),
-        ("path", "M128,78 L118,62"), ("path", "M128,78 L144,92"),
-        ("path", "M72,78 L82,62"), ("path", "M72,78 L56,92"),
-    ],
-    "metabolic": [
-        ("circle", 100, 40, 2), ("line", 100, 46, 100, 167, (1, 4)),
-        ("ellipse", 91, 76, 6, 4, 0), ("ellipse", 109, 76, 6, 4, 0),
-        ("organ", "M82,168 C95,159 116,159 127,170 C118,178 89,178 82,168 Z"),
-        ("organ", "M67,196 C64,190 70,186 76,190 C76,196 72,200 67,196 Z"),
-        ("organ", "M133,196 C136,190 130,186 124,190 C124,196 128,200 133,196 Z"),
-    ],
-    "renal": [
-        ("organ", "M104,154 C122,146 143,153 143,171 C143,185 126,191 107,186 C99,180 97,163 104,154 Z"),
-        ("organ", "M66,196 C60,203 60,218 68,226 C77,222 78,206 72,197 C70,195 68,195 66,196 Z"),
-        ("organ", "M134,196 C140,203 140,218 132,226 C123,222 122,206 128,197 C130,195 132,195 134,196 Z"),
-        ("path", "M69,222 C78,236 88,246 96,251"), ("path", "M131,222 C122,236 112,246 104,251"),
-        ("ellipse", 100, 255, 9, 7, 0),
-    ],
-    "hema": [
-        ("ellipse", 100, 90, 11, 6, 0), ("ellipse", 74, 160, 7, 12, -12),
-        ("line", 72, 95, 50, 108, (1, 3)), ("line", 50, 108, 92, 258, (1, 3)),
-        ("line", 92, 258, 108, 258, (1, 3)),
-    ] + [("circle", x, y, 3) for x, y in ((72, 95), (50, 108), (92, 258), (108, 258))],
-    "musculo": [
-        ("path", "M84,54 Q100,64 116,54"), ("line", 100, 64, 100, 258, None),
-    ] + [("circle", 100, y, 2) for y in (90, 120, 150, 180, 210, 240)] + [
-        ("path", "M100,95 C112,96 122,104 124,116"), ("path", "M100,95 C88,96 78,104 76,116"),
-        ("path", "M100,104 C114,105 126,114 128,128"), ("path", "M100,104 C86,105 74,114 72,128"),
-        ("path", "M100,113 C116,114 130,124 130,140"), ("path", "M100,113 C84,114 70,124 70,140"),
-        ("line", 100, 92, 100, 140, None),
-        ("organ", "M70,254 C64,240 76,226 100,228 C124,226 136,240 130,254 C122,248 108,246 "
-                  "100,248 C92,246 78,248 70,254 Z"),
-    ] + [("line", a, b, c, d, None) for a, b, c, d in
-         ((60, 92, -15, 93), (-15, 93, -90, 96), (140, 92, 215, 93), (215, 93, 290, 96),
-          (76, 262, 66, 352), (66, 352, 58, 440), (124, 262, 132, 352), (132, 352, 142, 440))]
-      + [("circle", x, y, 2.5) for x, y in
-         ((60, 92), (-15, 93), (-90, 96), (140, 92), (215, 93), (290, 96), (76, 262),
-          (66, 352), (58, 440), (124, 262), (132, 352), (142, 440))],
-}
-# the base figure: the square and the circle, the open pose dashed, the body
-# in a solid line
-FIGURE = [
-    ("rect", -100, 28, 400, 400), ("circle", 100, 228, 235),
-    ("echo", "M60,92 C10,72 -30,55 -51,48"), ("echo", "M140,92 C190,72 230,55 251,48"),
-    ("echo", "M76,262 C10,330 -30,375 -51,408"), ("echo", "M124,262 C190,330 230,375 251,408"),
-    ("body", "M100,64 L100,84"),
-    ("body", "M60,92 C50,140 55,205 66,262 L134,262 C145,205 150,140 140,92 C128,80 72,80 60,92 Z"),
-    ("body", "M60,93 C10,90 -50,92 -90,97"), ("body", "M140,93 C190,90 250,92 290,97"),
-    ("body", "M74,262 C68,320 64,385 58,444"), ("body", "M126,262 C132,320 136,385 142,444"),
-    ("bodycircle", 100, 38, 26),
-]
-VIEWBOX = (-140, -20, 480, 500)
-
-
-def svg_path_points(d, steps=10):
-    """SVG path (absolute M/L/C/Q/Z) -> list of polylines [(x,y),...]."""
-    tokens = re.findall(r"[MLCQZ]|-?\d*\.?\d+", d)
-    polys, cur, pos, start = [], [], (0.0, 0.0), (0.0, 0.0)
-    i = 0
-
-    def nums(n):
-        nonlocal i
-        vals = [float(tokens[i + k]) for k in range(n)]
-        i += n
-        return vals
-
-    while i < len(tokens):
-        t = tokens[i]
-        i += 1
-        if t == "M":
-            if len(cur) > 1:
-                polys.append(cur)
-            x, y = nums(2)
-            pos = start = (x, y)
-            cur = [pos]
-        elif t == "L":
-            x, y = nums(2)
-            pos = (x, y)
-            cur.append(pos)
-        elif t == "C":
-            x1, y1, x2, y2, x, y = nums(6)
-            x0, y0 = pos
-            for k in range(1, steps + 1):
-                u = k / steps
-                cur.append((
-                    (1 - u) ** 3 * x0 + 3 * (1 - u) ** 2 * u * x1 + 3 * (1 - u) * u * u * x2 + u ** 3 * x,
-                    (1 - u) ** 3 * y0 + 3 * (1 - u) ** 2 * u * y1 + 3 * (1 - u) * u * u * y2 + u ** 3 * y))
-            pos = (x, y)
-        elif t == "Q":
-            x1, y1, x, y = nums(4)
-            x0, y0 = pos
-            for k in range(1, steps + 1):
-                u = k / steps
-                cur.append(((1 - u) ** 2 * x0 + 2 * (1 - u) * u * x1 + u * u * x,
-                            (1 - u) ** 2 * y0 + 2 * (1 - u) * u * y1 + u * u * y))
-            pos = (x, y)
-        elif t == "Z":
-            cur.append(start)
-            pos = start
-    if len(cur) > 1:
-        polys.append(cur)
-    return polys
-
-
-def ellipse_points(cx, cy, rx, ry, angle=0, n=24):
-    import math
-    a = math.radians(angle)
-    out = []
-    for k in range(n):
-        t = 2 * math.pi * k / n
-        x, y = rx * math.cos(t), ry * math.sin(t)
-        out.append((cx + x * math.cos(a) - y * math.sin(a), cy + x * math.sin(a) + y * math.cos(a)))
-    return out
+# The primitives are those of # ==== anatomy: ("fill", points, opacity), ("dot", x, y, r),
+# ("ring" | "bodyring", x, y, r), and lines ("line" | "frame" | "echo" | "body", points, width, dash).
+VIEWBOX = (-150, -65, 500, 500)
 
 
 class BodyMap:
@@ -28405,32 +29108,16 @@ class BodyMap:
         cv = self.cv
         for prim in prims:
             kind = prim[0]
-            if kind in ("path", "echo", "body"):
-                for poly in svg_path_points(prim[1]):
-                    cv.create_line(*self.flat(poly), fill=color, width=width, dash=dash,
-                                   joinstyle="round", capstyle="round")
-            elif kind == "organ":
-                for poly in svg_path_points(prim[1]):
-                    cv.create_polygon(*self.flat(poly), outline=color, fill=color,
-                                      stipple="gray12", width=width)
-            elif kind in ("circle", "bodycircle"):
+            if kind == "fill":
+                cv.create_polygon(*self.flat(prim[1]), outline=color, fill=color, width=width,
+                                  stipple="gray25" if prim[2] > .2 else "gray12")
+            elif kind in ("dot", "ring", "bodyring"):
                 _, cx, cy, r = prim
-                x0, y0 = self.P(cx - r, cy - r)
-                x1, y1 = self.P(cx + r, cy + r)
-                cv.create_oval(x0, y0, x1, y1, outline=color, width=width, fill=PAPER
-                               if kind == "circle" and r <= 3 else "")
-            elif kind == "ellipse":
-                _, cx, cy, rx, ry, ang = prim
-                cv.create_polygon(*self.flat(ellipse_points(cx, cy, rx, ry, ang)),
-                                  outline=color, fill=color, stipple="gray12", width=width)
-            elif kind == "line":
-                _, x1, y1, x2, y2, d = prim
-                cv.create_line(*self.P(x1, y1), *self.P(x2, y2), fill=color, width=width,
-                               dash=d, capstyle="round")
-            elif kind == "rect":
-                _, x, y, w, h = prim
-                cv.create_rectangle(*self.P(x, y), *self.P(x + w, y + h), outline=color,
-                                    width=width)
+                cv.create_oval(*self.P(cx - r, cy - r), *self.P(cx + r, cy + r), outline=color, width=width,
+                               fill=PAPER if kind == "dot" else "")
+            else:
+                cv.create_line(*self.flat(prim[1]), fill=color, width=width, dash=dash or prim[3],
+                               joinstyle="round", capstyle="round")
 
     # ---- data
     def systems(self):
@@ -28450,9 +29137,9 @@ class BodyMap:
         cv.delete("all")
         self.hits = []
         # the frame in a faded tone, the open pose dashed, the body in a line
-        self.draw_prims([p for p in FIGURE if p[0] in ("rect", "circle")], RULE, 1.0)
+        self.draw_prims([p for p in FIGURE if p[0] in ("frame", "ring")], RULE, 1.0)
         self.draw_prims([p for p in FIGURE if p[0] == "echo"], FAINT, 1.0, (3, 3))
-        self.draw_prims([p for p in FIGURE if p[0] in ("body", "bodycircle")], SOFT, 1.4)
+        self.draw_prims([p for p in FIGURE if p[0] in ("body", "bodyring")], SOFT, 1.4)
         systems = self.systems()
         # plate of the highlighted system
         plate = PLATE_OF.get(self.current or "")
@@ -37342,6 +38029,7 @@ REL_FAMILY = {
     "measured_in": "sources", "part_of": "sources", "edition_of": "sources",
     "translates": "sources", "comments_on": "sources", "responds_to": "sources",
     "affects": "corpus", "correlates": "corpus",
+    "trains": "corpus", "acts_on": "corpus", "measured_at": "corpus",
     "lent_to": "res", "bought_from": "res", "manual_in": "res", "kept_in": "res",
     "paid_from": "res",
 }
@@ -44205,6 +44893,10 @@ def main():
         return 0
     if cmd == "corpus":
         return cmd_corpus(rest)
+    if cmd == "anatomy":
+        return cmd_anatomy(rest)
+    if cmd == "workout":
+        return cmd_workout(rest)
     if cmd == "health":
         return cmd_health(rest)
     if cmd == "exe":
@@ -48196,6 +48888,276 @@ PT = {
     "go to any record, or make a draft": "ir a qualquer registro, ou criar um rascunho",
     "in a text: link a record as you write": "num texto: ligar um registro enquanto escreve",
     "what the open record may be tied to": "a que o registro aberto pode ser ligado",
+    # anatomy, training
+    "skeletal muscle": "músculo esquelético",
+    "the muscles moved at will, as a whole": "os músculos de movimento voluntário, em conjunto",
+    "sternocleidomastoid": "esternocleidomastóideo",
+    "turns and bends the head": "gira e inclina a cabeça",
+    "deltoid": "deltoide",
+    "raises the arm forwards, sideways and backwards": "eleva o braço para a frente, para o lado e para trás",
+    "pectoralis major": "peitoral maior",
+    "brings the arm forwards and across the chest": "leva o braço para a frente e por diante do peito",
+    "biceps brachii": "bíceps braquial",
+    "bends the elbow and turns the palm up": "dobra o cotovelo e vira a palma para cima",
+    "forearm flexors": "flexores do antebraço",
+    "bend the wrist and close the hand": "dobram o punho e fecham a mão",
+    "serratus anterior": "serrátil anterior",
+    "holds the shoulder blade to the ribs and carries it forwards": "prende a escápula às costelas e a leva para a frente",
+    "rectus abdominis": "reto do abdome",
+    "bends the trunk forwards and steadies the pelvis": "dobra o tronco para a frente e firma a pelve",
+    "external oblique": "oblíquo externo",
+    "turns the trunk and bends it sideways": "gira o tronco e o inclina para o lado",
+    "bends the hip; lies deep": "dobra o quadril; é profundo",
+    "sartorius": "sartório",
+    "bends the hip and the knee and turns the thigh outwards": "dobra o quadril e o joelho e gira a coxa para fora",
+    "quadriceps femoris": "quadríceps femoral",
+    "straightens the knee; four heads, one of them also bends the hip": "estende o joelho; quatro cabeças, uma delas também dobra o quadril",
+    "hip adductors": "adutores da coxa",
+    "bring the thigh towards the middle": "trazem a coxa para o meio",
+    "tibialis anterior": "tibial anterior",
+    "raises the foot": "levanta o pé",
+    "fibularis muscles": "fibulares",
+    "turn the sole outwards and steady the ankle": "viram a planta do pé para fora e firmam o tornozelo",
+    "trapezius": "trapézio",
+    "raises, draws back and lowers the shoulder blade": "eleva, recua e abaixa a escápula",
+    "infraspinatus": "infraespinal",
+    "turns the arm outwards and steadies the shoulder; part of the rotator cuff": "gira o braço para fora e firma o ombro; parte do manguito rotador",
+    "triceps brachii": "tríceps braquial",
+    "straightens the elbow": "estende o cotovelo",
+    "forearm extensors": "extensores do antebraço",
+    "raise the wrist and open the hand": "levantam o punho e abrem a mão",
+    "latissimus dorsi": "latíssimo do dorso",
+    "draws the arm down and back": "puxa o braço para baixo e para trás",
+    "erector spinae": "eretor da espinha",
+    "straightens the spine and holds it up; lies deep": "estende a coluna e a sustenta; é profundo",
+    "gluteus medius": "glúteo médio",
+    "takes the thigh outwards and keeps the pelvis level on one leg": "afasta a coxa e mantém a pelve nivelada sobre uma perna",
+    "gluteus maximus": "glúteo máximo",
+    "straightens the hip": "estende o quadril",
+    "hamstrings": "isquiotibiais",
+    "bend the knee and straighten the hip": "dobram o joelho e estendem o quadril",
+    "gastrocnemius": "gastrocnêmio",
+    "points the foot and helps to bend the knee": "aponta o pé e ajuda a dobrar o joelho",
+    "soleus": "sóleo",
+    "points the foot, above all with the knee bent": "aponta o pé, sobretudo com o joelho dobrado",
+    "Achilles tendon": "tendão do calcâneo",
+    "ties the calf to the heel": "liga a panturrilha ao calcanhar",
+    "a joint of the body": "uma articulação do corpo",
+    "skeleton": "esqueleto",
+    "the bones of the body, as a whole": "os ossos do corpo, em conjunto",
+    "a bone, or group of bones, of the body": "um osso, ou grupo de ossos, do corpo",
+    "an organ, or set of organs, of the body": "um órgão, ou conjunto de órgãos, do corpo",
+    "a region of the skin": "uma região da pele",
+    "temporomandibular joint": "articulação temporomandibular",
+    "shoulder joint": "articulação do ombro",
+    "elbow joint": "articulação do cotovelo",
+    "wrist joint": "articulação do punho",
+    "sacroiliac joint": "articulação sacroilíaca",
+    "hip joint": "articulação do quadril",
+    "knee joint": "articulação do joelho",
+    "ankle joint": "articulação do tornozelo",
+    "skull": "crânio",
+    "mandible": "mandíbula",
+    "clavicle": "clavícula",
+    "scapula": "escápula",
+    "sternum": "esterno",
+    "ribs": "costelas",
+    "cervical spine": "coluna cervical",
+    "thoracic spine": "coluna torácica",
+    "lumbar spine": "coluna lombar",
+    "sacrum and coccyx": "sacro e cóccix",
+    "hip bone": "osso do quadril",
+    "humerus": "úmero",
+    "radius": "rádio",
+    "bones of the hand": "ossos da mão",
+    "femur": "fêmur",
+    "patella": "patela",
+    "tibia": "tíbia",
+    "fibula": "fíbula",
+    "bones of the foot": "ossos do pé",
+    "brain": "cérebro",
+    "cerebellum": "cerebelo",
+    "eyes": "olhos",
+    "spinal cord": "medula espinal",
+    "peripheral nerves": "nervos periféricos",
+    "heart": "coração",
+    "blood vessels": "vasos sanguíneos",
+    "lungs": "pulmões",
+    "trachea and bronchi": "traqueia e brônquios",
+    "diaphragm": "diafragma",
+    "oesophagus": "esôfago",
+    "stomach": "estômago",
+    "liver": "fígado",
+    "gallbladder": "vesícula biliar",
+    "small intestine": "intestino delgado",
+    "large intestine": "intestino grosso",
+    "pancreas": "pâncreas",
+    "kidneys": "rins",
+    "bladder and ureters": "bexiga e ureteres",
+    "prostate": "próstata",
+    "testes": "testículos",
+    "pituitary gland": "hipófise",
+    "thyroid": "tireoide",
+    "adrenal glands": "suprarrenais",
+    "thymus": "timo",
+    "spleen": "baço",
+    "lymph nodes": "linfonodos",
+    "bone marrow": "medula óssea",
+    "scalp": "couro cabeludo",
+    "face": "rosto",
+    "ear": "orelha",
+    "front of the neck": "pescoço, face anterior",
+    "skin of the shoulder": "pele do ombro",
+    "skin of the chest": "pele do tórax",
+    "skin of the abdomen": "pele do abdome",
+    "armpit": "axila",
+    "front of the arm": "braço, face anterior",
+    "elbow crease": "dobra do cotovelo",
+    "front of the forearm": "antebraço, face anterior",
+    "palm of the hand": "palma da mão",
+    "groin": "virilha",
+    "genital region": "região genital",
+    "front of the thigh": "coxa, face anterior",
+    "skin of the knee": "pele do joelho",
+    "front of the leg": "perna, face anterior",
+    "top of the foot": "dorso do pé",
+    "nape": "nuca",
+    "skin of the upper back": "pele do dorso",
+    "skin of the lower back": "pele da região lombar",
+    "back of the arm": "braço, face posterior",
+    "skin of the elbow": "pele do cotovelo",
+    "back of the forearm": "antebraço, face posterior",
+    "back of the hand": "dorso da mão",
+    "buttock": "nádega",
+    "back of the thigh": "coxa, face posterior",
+    "knee crease": "dobra do joelho",
+    "skin of the calf": "pele da panturrilha",
+    "heel and sole": "calcanhar e planta do pé",
+    "Muscles": "Músculos",
+    "Joints and tendons": "Articulações e tendões",
+    "Bones": "Ossos",
+    "Organs": "Órgãos",
+    "Skin": "Pele",
+    "trained by": "treinado por", "helped by": "ajudado por",
+    "acted on by": "recebe a ação de",
+    "measured by": "medido por",
+    "trains": "treina",
+    "acts on": "age sobre",
+    "measured at": "medido em",
+    "anatomy": "anatomia",
+    "training": "treino",
+    "Training": "Treino",
+    "L": "E",
+    "R": "D",
+    "back": "costas",
+    "Muscle": "Músculo",
+    "Exercise": "Exercício",
+    "Exercises": "Exercícios",
+    "helps": "ajuda",
+    "the muscle it works": "o músculo que trabalha",
+    "bench press": "supino reto",
+    "incline bench press": "supino inclinado",
+    "dumbbell bench press": "supino com halteres",
+    "incline dumbbell press": "supino inclinado com halteres",
+    "dumbbell fly": "crucifixo",
+    "cable crossover": "crossover",
+    "machine chest press": "supino na máquina",
+    "push-up": "flexão de braço",
+    "dip": "paralelas",
+    "overhead press": "desenvolvimento com barra",
+    "dumbbell shoulder press": "desenvolvimento com halteres",
+    "lateral raise": "elevação lateral",
+    "front raise": "elevação frontal",
+    "reverse fly": "crucifixo inverso",
+    "external rotation": "rotação externa",
+    "shrug": "encolhimento",
+    "pull-up": "barra fixa",
+    "chin-up": "barra fixa supinada",
+    "lat pulldown": "puxada alta",
+    "barbell row": "remada curvada",
+    "one-arm dumbbell row": "remada unilateral",
+    "seated cable row": "remada baixa",
+    "barbell curl": "rosca direta",
+    "dumbbell curl": "rosca com halteres",
+    "alternating dumbbell curl": "rosca alternada",
+    "hammer curl": "rosca martelo",
+    "preacher curl": "rosca scott",
+    "concentration curl": "rosca concentrada",
+    "cable curl": "rosca na polia",
+    "incline dumbbell curl": "rosca inclinada",
+    "triceps pushdown": "tríceps na polia",
+    "lying triceps extension": "tríceps testa",
+    "overhead triceps extension": "tríceps francês",
+    "triceps kickback": "tríceps coice",
+    "close-grip bench press": "supino fechado",
+    "wrist curl": "rosca de punho",
+    "reverse wrist curl": "rosca de punho inversa",
+    "squat": "agachamento livre",
+    "front squat": "agachamento frontal",
+    "goblet squat": "agachamento goblet",
+    "hack squat": "agachamento hack",
+    "bulgarian split squat": "agachamento búlgaro",
+    "lunge": "avanço",
+    "leg extension": "cadeira extensora",
+    "leg curl": "mesa flexora",
+    "deadlift": "levantamento terra",
+    "romanian deadlift": "levantamento terra romeno",
+    "hip thrust": "elevação pélvica com barra",
+    "glute bridge": "ponte de glúteos",
+    "hip abduction": "cadeira abdutora",
+    "hip adduction": "cadeira adutora",
+    "standing calf raise": "panturrilha em pé",
+    "seated calf raise": "panturrilha sentado",
+    "back extension": "extensão lombar",
+    "crunch": "abdominal",
+    "plank": "prancha",
+    "side plank": "prancha lateral",
+    "hanging leg raise": "elevação de pernas na barra",
+    "cable woodchop": "rotação de tronco na polia",
+    "barbell": "barra",
+    "dumbbell": "halteres",
+    "cable": "polia",
+    "machine": "máquina",
+    "body only": "peso do corpo",
+    "e-z curl bar": "barra W",
+    "PART OF THE BODY": "PARTE DO CORPO",
+    "SESSIONS  (one per line:  2026-10-15  60 min  note;  or sets:  3x10 20kg)": "SESSÕES  (uma por linha:  2026-10-15  60 min  nota;  ou séries:  3x10 20kg)",
+    "TAKEN  (one per line:  2026-10-15  how much  note)": "TOMADAS  (uma por linha:  2026-10-15  quanto  nota)",
+    "Taken today: how much": "Tomei hoje: quanto",
+    "{id}: no part of the body is called “{part}”": "{id}: nenhuma parte do corpo se chama “{part}”",
+    "taken on {n} of the last 30 days": "tomado em {n} dos últimos 30 dias",
+    "Days taken, of the last 30": "Dias em que tomou, dos últimos 30",
+    "may move {name}": "pode alterar {name}",
+    "may be moved by {name}": "pode ser alterado por {name}",
+    "Acts on": "Age sobre",
+    "{n} part(s), {m} without a concept.": "{n} parte(s), {m} sem conceito.",
+    "usage: anatomy [{groups}] [--open [--lang en|pt] [--apply]]": "uso: anatomy [{groups}] [--open [--lang en|pt] [--apply]]",
+    "Opened as proposals: is:proposed shows them; sign-proposals signs them.": "Abertos como propostas: is:proposed os mostra; sign-proposals os assina.",
+    "line {n}: no sets in “{said}” (write e.g. 3x10 20kg)": "linha {n}: sem séries em “{said}” (escreva, p. ex., 3x10 20kg)",
+    "line {n}: no exercise called “{name}”.": "linha {n}: nenhum exercício se chama “{name}”.",
+    "Perhaps: {names}.": "Talvez: {names}.",
+    "Nothing to write down: one exercise a line, e.g.  {name} 3x10 20kg": "Nada a anotar: um exercício por linha, p. ex.  {name} 3x10 20kg",
+    "The day is written 2026-09-01.": "O dia se escreve 2026-09-01.",
+    "That day has not come yet.": "Esse dia ainda não chegou.",
+    "{n} exercise(s) written down on {date}, {m} new.": "{n} exercício(s) anotado(s) em {date}, {m} novo(s).",
+    "Sets by muscle: last 7 days, and a week's mean over 28": "Séries por músculo: últimos 7 dias, e a média semanal em 28",
+    "No exercise with sets yet: Base › Log a workout…": "Nenhum exercício com séries ainda: Base › Anotar um treino…",
+    "Sets by muscle, last 7 days": "Séries por músculo, últimos 7 dias",
+    "Sets, last 7 days": "Séries, últimos 7 dias",
+    "Sets a week, last 28 days": "Séries por semana, últimos 28 dias",
+    "Last time": "Última vez",
+    "One lift, estimated": "Carga máxima estimada",
+    "Per kg of weight": "Por kg de peso",
+    "Per kg of lean mass": "Por kg de massa magra",
+    "Lean mass (weight less fat): {b} kg on {d1}": "Massa magra (peso menos gordura): {b} kg em {d1}",
+    "; {a} kg on {d0}": "; {a} kg em {d0}",
+    "A set counts whole for the muscle it works and half for one it helps. For growth, the ACSM's 2026 position stand speaks of some {n} sets a week for each muscle group; the darkest ink is that much.": "Uma série conta inteira para o músculo que trabalha e meia para o que ajuda. Para crescer, a diretriz de 2026 do ACSM fala em cerca de {n} séries semanais por grupo muscular; a tinta mais escura é esse tanto.",
+    "Estimated by Epley's formula from sets of up to {n} repetitions; compare an exercise with itself. The last two columns need a weight, and a body fat of the same day, read within 90 days of the session: strength for each kilogram of lean mass is the nearest thing here to the quality of the muscle.": "Estimada pela fórmula de Epley, com séries de até {n} repetições; compare um exercício com ele mesmo. As duas últimas colunas pedem um peso, e uma gordura do mesmo dia, lidos a até 90 dias da sessão: a força por quilo de massa magra é o que há aqui de mais próximo da qualidade do músculo.",
+    "Log a workout…": "Anotar um treino…",
+    "Log a workout": "Anotar um treino",
+    "an exercise of the list": "um exercício da lista",
+    "Write down": "Anotar",
+    "One exercise a line, the sets after its name:  3x10 20kg   or   3x10 20kg, 1x8 22,5kg   or   3x40s": "Um exercício por linha, as séries depois do nome:  3x10 20kg   ou   3x10 20kg, 1x8 22,5kg   ou   3x40s",
 }
 
 if __name__ == "__main__":
